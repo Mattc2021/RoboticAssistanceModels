@@ -26,8 +26,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", choices=available_datasets(), default="refcoco")
     parser.add_argument("--split", default="train")
     parser.add_argument("--num-samples", type=int, default=5)
-    parser.add_argument("--data-dir", type=Path, default=None, help="TFDS cache directory (processed data)")
-    parser.add_argument("--manual-dir", type=Path, default=None, help="Directory with manually downloaded source files")
+    parser.add_argument("--refcoco-dir", type=Path, default=None, help="Directory with refcoco/refcoco+/refcocog annotation subfolders")
+    parser.add_argument("--coco-images-dir", type=Path, default=None, help="Directory with COCO 2014 training images")
     parser.add_argument("--save-images", action="store_true", help="Save annotated sample images")
     parser.add_argument("--output-dir", type=Path, default=_REPO_ROOT / "outputs")
     return parser.parse_args()
@@ -79,8 +79,8 @@ def main() -> None:
             load_refcoco(
                 args.dataset,
                 args.split,
-                data_dir=args.data_dir,
-                manual_dir=args.manual_dir,
+                refcoco_dir=args.refcoco_dir,
+                coco_images_dir=args.coco_images_dir,
                 max_samples=args.num_samples,
             )
         )

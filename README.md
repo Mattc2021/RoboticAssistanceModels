@@ -26,28 +26,34 @@ is required to run the test suite.
 
 ## Dataset setup (RefCOCO / RefCOCO+ / RefCOCOg)
 
-These datasets are not auto-downloadable. They are built from COCO 2014
-images plus RefCOCO annotations, both of which require manual acquisition:
+These datasets are not auto-downloadable and require manual acquisition:
 
 1. Follow the instructions at https://github.com/lichengunc/refer to obtain
-   the RefCOCO/RefCOCO+/RefCOCOg annotations, and prepare them into the
-   TensorFlow Datasets manual-download format described in the
-   [`ref_coco` TFDS catalog entry](https://www.tensorflow.org/datasets/catalog/ref_coco).
+   the RefCOCO/RefCOCO+/RefCOCOg annotations (`instances.json` and
+   `refs(<partition>).p` per dataset).
 2. Download the COCO 2014 training images from https://cocodataset.org/#download.
 3. Place the files under:
 
    ```
-   datasets/raw/refcoco/
-   ├── coco_train2014/       # COCO 2014 training images
-   └── <config>.json         # prepared annotations, e.g. refcoco.json
+   datasets/raw/
+   ├── coco/
+   │   └── train2014/               # COCO 2014 training images
+   └── refcoco/
+       ├── refcoco/{instances.json, refs(unc).p}
+       ├── refcoco+/{instances.json, refs(unc).p}
+       └── refcocog/{instances.json, refs(umd).p}
    ```
 
-If these files are missing, `scripts/inspect_refcoco.py` and
+`src/data/refcoco.py` parses this raw refer-toolkit format directly (pure
+Python — no pycocotools, no TensorFlow Datasets, no conversion step). TFDS
+ships an official `ref_coco` builder, but it requires `pycocotools` to
+decode instance-segmentation masks for every referring expression — a
+mandatory dependency (and a build-tooling headache on Windows) for a field
+`GroundingSample` doesn't use, so it isn't used here.
+
+If any of these files are missing, `scripts/inspect_refcoco.py` and
 `data.refcoco.load_refcoco` print exactly which files are missing and
 where they're expected, instead of crashing with a low-level stack trace.
-
-Processed/cached TFDS records are written to `datasets/processed/tfds/`
-and are also not checked into git.
 
 ## Running the inspection script
 
