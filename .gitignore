@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Seeing-Eye Rover dataset infra: large/generated data, not checked in
+datasets/raw/refcoco/
+datasets/raw/coco/
+datasets/processed/tfds/
+outputs/
+

@@ -1,0 +1,9 @@
+[project]
+name = "seeing-eye-rover"
+version = "0.1.0"
+description = "Dataset infrastructure and grounding pipeline for the Seeing-Eye Rover project."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
