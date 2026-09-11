@@ -7,6 +7,10 @@ Example (Day 2, zero-shot baseline):
 Example (Day 3, spatial/ordinal reranker vs. that same baseline):
     python scripts/evaluate_grounding.py --dataset refcoco --split val --reranker spatial \\
         --same-samples-from outputs/grounding/refcoco_val_n100_20260909_213002/predictions.csv
+
+Example (Day 3.75, v2 reranker vs. the full-split Day 3.5 run):
+    python scripts/evaluate_grounding.py --dataset refcoco --split val --reranker spatial_v2 \\
+        --compare-with-run outputs/grounding/refcoco_val_full_spatial_reranker_20260911_021347
 """
 from __future__ import annotations
 
@@ -32,7 +36,9 @@ from data.refcoco import available_datasets, load_refcoco  # noqa: E402
 from grounding.evaluate import (  # noqa: E402
     _percentile,
     comparison_rows,
+    comparison_v2_rows,
     expression_breakdown_rows,
+    fixed_regressions_rows,
     improvement_rows,
     latency_breakdown,
     oracle_recall_metrics,
@@ -45,9 +51,14 @@ from grounding.evaluate import (  # noqa: E402
     select_visualization_examples,
     spatial_subset_metrics,
 )
-from grounding.expression_parser import parse_expression  # noqa: E402
+from grounding.expression_parser import parse_expression, parse_expression_v2  # noqa: E402
 from grounding.grounding_dino import DEFAULT_CHECKPOINT, GroundingDINOModel  # noqa: E402
 from grounding.spatial_reranker import DEFAULT_CONFIDENCE_WEIGHT, DEFAULT_SPATIAL_WEIGHT, SpatialReranker  # noqa: E402
+from grounding.spatial_reranker_v2 import (  # noqa: E402
+    DEFAULT_CENTER_MODE,
+    DEFAULT_MIN_OVERRIDE_MARGIN,
+    SpatialRerankerV2,
+)
 from grounding.visualization import save_comparison_visualization, save_grounding_visualization  # noqa: E402
 from PIL import Image  # noqa: E402
 
@@ -85,6 +96,19 @@ EXPRESSION_BREAKDOWN_FIELDS = [
     "baseline_mean_iou", "reranked_mean_iou",
 ]
 
+COMPARISON_V2_FIELDS = [
+    "image_id", "expression", "target_noun", "expression_type", "parse_confidence",
+    "baseline_iou", "day3_5_iou", "day3_75_iou",
+    "day3_75_delta_vs_baseline", "day3_75_delta_vs_day3_5",
+    "baseline_candidate", "day3_5_candidate", "day3_75_candidate",
+    "filter_applied", "filter_fallback",
+    "num_candidates_before_filter", "num_candidates_after_filter",
+    "center_mode", "subregion_suppression_applied",
+    "reranker_applied", "reranker_override_margin", "result_vs_day3_5",
+]
+
+FIXED_REGRESSIONS_FIELDS = ["image_id", "expression", "baseline_iou", "day3_75_iou", "fix_category"]
+
 MAX_REGRESSION_VISUALIZATIONS = 50
 MAX_IMPROVEMENT_VISUALIZATIONS = 20
 
@@ -108,20 +132,34 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-name", default=None)
     parser.add_argument("--output-root", type=Path, default=_REPO_ROOT / "outputs" / "grounding")
 
-    parser.add_argument("--reranker", choices=["none", "spatial"], default="none")
+    parser.add_argument("--reranker", choices=["none", "spatial", "spatial_v2"], default="none")
     parser.add_argument(
         "--reranker-config",
         type=Path,
         default=_REPO_ROOT / "configs" / "grounding.yaml",
-        help="YAML file with grounding.reranker.{enabled,confidence_weight,spatial_weight}",
+        help="YAML file with grounding.reranker.* (v1) and grounding.reranker_v2.* (v2) settings",
     )
-    parser.add_argument("--confidence-weight", type=float, default=None, help="Overrides --reranker-config")
-    parser.add_argument("--spatial-weight", type=float, default=None, help="Overrides --reranker-config")
+    parser.add_argument("--confidence-weight", type=float, default=None, help="Overrides --reranker-config (frozen at 0.4 for the primary v2 run)")
+    parser.add_argument("--spatial-weight", type=float, default=None, help="Overrides --reranker-config (frozen at 0.6 for the primary v2 run)")
     parser.add_argument(
         "--same-samples-from",
         type=Path,
         default=None,
         help="A prior run's predictions.csv; re-evaluate exactly its (image_id, expression) rows",
+    )
+
+    # Day 3.75 (--reranker spatial_v2) only:
+    parser.add_argument("--min-override-margin", type=float, default=None, help="Overrides --reranker-config")
+    parser.add_argument("--ordinal-reranking-enabled", action=argparse.BooleanOptionalAction, default=None, help="Overrides --reranker-config; off by default")
+    parser.add_argument("--center-mode", choices=["cluster_2d", "horizontal_cluster"], default=None, help="Overrides --reranker-config")
+    parser.add_argument("--enable-candidate-filter", action=argparse.BooleanOptionalAction, default=None, help="Overrides --reranker-config")
+    parser.add_argument("--enable-subregion-suppression", action=argparse.BooleanOptionalAction, default=None, help="Overrides --reranker-config")
+    parser.add_argument(
+        "--compare-with-run",
+        type=Path,
+        default=None,
+        help="A prior reranker run's directory (must contain comparison.csv/regressions.csv); "
+        "enables comparison_v2.csv and fixed_regressions.csv",
     )
     return parser.parse_args()
 
@@ -138,6 +176,37 @@ def load_reranker_weights(config_path: Path | None, cli_confidence: float | None
     if cli_spatial is not None:
         weights["spatial_weight"] = cli_spatial
     return weights
+
+
+def load_v2_config(config_path: Path | None, args: argparse.Namespace) -> dict:
+    cfg_values = {
+        "min_override_margin": DEFAULT_MIN_OVERRIDE_MARGIN,
+        "ordinal_reranking_enabled": False,
+        "center_mode": DEFAULT_CENTER_MODE,
+        "enable_candidate_filter": True,
+        "enable_subregion_suppression": True,
+    }
+    if config_path and config_path.is_file():
+        data = yaml.safe_load(config_path.read_text()) or {}
+        cfg = ((data.get("grounding") or {}).get("reranker_v2")) or {}
+        for key in cfg_values:
+            if key in cfg:
+                cfg_values[key] = cfg[key]
+
+    if args.min_override_margin is not None:
+        cfg_values["min_override_margin"] = args.min_override_margin
+    if args.ordinal_reranking_enabled is not None:
+        cfg_values["ordinal_reranking_enabled"] = args.ordinal_reranking_enabled
+    if args.center_mode is not None:
+        cfg_values["center_mode"] = args.center_mode
+    if args.enable_candidate_filter is not None:
+        cfg_values["enable_candidate_filter"] = args.enable_candidate_filter
+    if args.enable_subregion_suppression is not None:
+        cfg_values["enable_subregion_suppression"] = args.enable_subregion_suppression
+
+    weights = load_reranker_weights(config_path, args.confidence_weight, args.spatial_weight)
+    cfg_values.update(weights)
+    return cfg_values
 
 
 def sample_split(dataset: str, split: str, limit: int | None, seed: int) -> list:
@@ -177,6 +246,28 @@ def load_samples_from_predictions_csv(path: Path, dataset: str, split: str) -> l
     return ordered
 
 
+def load_prior_comparison(run_dir: Path) -> dict[tuple[int, str], dict]:
+    """Load a prior reranker run's comparison.csv into a (image_id, expression) -> row lookup."""
+    path = run_dir / "comparison.csv"
+    lookup: dict[tuple[int, str], dict] = {}
+    with path.open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            lookup[(int(row["image_id"]), row["expression"])] = row
+    return lookup
+
+
+def load_prior_regressed_keys(run_dir: Path) -> set[tuple[int, str]]:
+    """Load a prior reranker run's regressions.csv (or *_v2 variant) as a key set."""
+    path = run_dir / "regressions.csv"
+    if not path.is_file():
+        path = run_dir / "regressions_v2.csv"
+    keys: set[tuple[int, str]] = set()
+    with path.open(encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            keys.add((int(row["image_id"]), row["expression"]))
+    return keys
+
+
 def main() -> None:
     args = parse_args()
 
@@ -193,8 +284,10 @@ def main() -> None:
         print(f"No samples found for {args.dataset}/{args.split}.")
         sys.exit(1)
 
+    is_reranking = args.reranker in ("spatial", "spatial_v2")
+
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    suffix = "spatial_reranker" if args.reranker == "spatial" else None
+    suffix = {"spatial": "spatial_reranker", "spatial_v2": "spatial_reranker_v2"}.get(args.reranker)
     size_label = "full" if args.limit is None and args.same_samples_from is None else f"n{len(samples)}"
     default_name = f"{args.dataset}_{args.split}_{size_label}" + (f"_{suffix}" if suffix else "") + f"_{timestamp}"
     run_name = args.run_name or default_name
@@ -213,10 +306,15 @@ def main() -> None:
 
     reranker = None
     weights = None
+    v2_config = None
     if args.reranker == "spatial":
         weights = load_reranker_weights(args.reranker_config, args.confidence_weight, args.spatial_weight)
         reranker = SpatialReranker(**weights)
         print(f"Reranker: spatial  confidence_weight={weights['confidence_weight']}  spatial_weight={weights['spatial_weight']}")
+    elif args.reranker == "spatial_v2":
+        v2_config = load_v2_config(args.reranker_config, args)
+        reranker = SpatialRerankerV2(**v2_config)
+        print(f"Reranker: spatial_v2  {v2_config}")
 
     evaluation = run_evaluation(model, samples, reranker=reranker)
 
@@ -233,13 +331,15 @@ def main() -> None:
         "timestamp_utc": timestamp,
         "reranker": args.reranker,
         "reranker_weights": weights,
+        "reranker_v2_config": v2_config,
         "same_samples_from": str(args.same_samples_from) if args.same_samples_from else None,
+        "compare_with_run": str(args.compare_with_run) if args.compare_with_run else None,
     }
     (run_dir / "config.json").write_text(json.dumps(config, indent=2))
 
     metrics = dict(evaluation.metrics)
     metrics.update(reranker_metrics(evaluation.results))
-    if args.reranker == "spatial":
+    if is_reranking:
         metrics["spatial_subset"] = spatial_subset_metrics(evaluation.results)
         metrics["ordinal_subset"] = ordinal_subset_metrics(evaluation.results)
         applied = metrics.get("reranker_applied_count", 0)
@@ -253,7 +353,8 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(predictions_to_rows(evaluation.results))
 
-    if args.reranker == "spatial":
+    reg_rows = []
+    if is_reranking:
         rows = comparison_rows(evaluation.results)
         with (run_dir / "comparison.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=COMPARISON_FIELDS)
@@ -261,7 +362,8 @@ def main() -> None:
             writer.writerows(rows)
 
         reg_rows = regression_rows(evaluation.results)
-        with (run_dir / "regressions.csv").open("w", newline="", encoding="utf-8") as f:
+        regressions_filename = "regressions_v2.csv" if args.reranker == "spatial_v2" else "regressions.csv"
+        with (run_dir / regressions_filename).open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=REGRESSION_FIELDS)
             writer.writeheader()
             writer.writerows(reg_rows)
@@ -283,10 +385,11 @@ def main() -> None:
         # it again here in isolation is safe and doesn't touch the frozen
         # reranking algorithm; it's the only way to separate "parsing" time
         # from "geometry + scoring" time within the reranker call.
+        parse_fn = parse_expression_v2 if args.reranker == "spatial_v2" else parse_expression
         parse_latencies = []
         for sample in samples:
             t0 = time.perf_counter()
-            parse_expression(sample.expression)
+            parse_fn(sample.expression)
             parse_latencies.append((time.perf_counter() - t0) * 1000.0)
 
         latency_report = latency_breakdown(evaluation.results)
@@ -297,6 +400,23 @@ def main() -> None:
         }
         (run_dir / "latency.json").write_text(json.dumps(latency_report, indent=2))
 
+    if args.reranker == "spatial_v2" and args.compare_with_run is not None:
+        prior_lookup = load_prior_comparison(args.compare_with_run)
+        v2_rows = comparison_v2_rows(evaluation.results, prior_lookup)
+        with (run_dir / "comparison_v2.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=COMPARISON_V2_FIELDS)
+            writer.writeheader()
+            writer.writerows(v2_rows)
+
+        prior_regressed_keys = load_prior_regressed_keys(args.compare_with_run)
+        fixed_rows = fixed_regressions_rows(evaluation.results, prior_regressed_keys)
+        with (run_dir / "fixed_regressions.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=FIXED_REGRESSIONS_FIELDS)
+            writer.writeheader()
+            writer.writerows(fixed_rows)
+
+        print(f"\nFixed {len(fixed_rows)}/{len(prior_regressed_keys)} regressions from {args.compare_with_run.name}")
+
     print("\nMetrics:")
     for key, value in metrics.items():
         print(f"  {key}: {value}")
@@ -305,7 +425,7 @@ def main() -> None:
         samples_dir = run_dir / "samples"
         saved = 0
 
-        if args.reranker == "spatial":
+        if is_reranking:
             num_regressed_to_save = min(len(reg_rows), MAX_REGRESSION_VISUALIZATIONS)
             buckets = select_comparison_examples(
                 evaluation.results,
@@ -365,8 +485,10 @@ def main() -> None:
         print(f"\nSaved {saved} visualization(s) to {samples_dir}")
 
     written = "config.json, metrics.json, predictions.csv"
-    if args.reranker == "spatial":
-        written += ", comparison.csv, regressions.csv, improvements.csv, expression_breakdown.csv, oracle_recall.json, latency.json"
+    if is_reranking:
+        written += ", comparison.csv, regressions(_v2).csv, improvements.csv, expression_breakdown.csv, oracle_recall.json, latency.json"
+    if args.reranker == "spatial_v2" and args.compare_with_run is not None:
+        written += ", comparison_v2.csv, fixed_regressions.csv"
     print(f"\nWrote {written} to {run_dir}")
 
 

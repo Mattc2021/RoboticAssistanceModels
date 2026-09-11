@@ -83,28 +83,31 @@ datasets/
 ├── processed/            # derived data (gitignored)
 outputs/
 ├── refcoco_samples/, refcoco_stats.json    # Day 1 inspection output (gitignored)
-└── grounding/                              # Day 2/3/3.5 grounding runs (gitignored)
+└── grounding/                              # Day 2/3/3.5/3.75 grounding runs (gitignored)
     ├── samples/<image_id>.png              # scripts/run_grounding.py output
     └── <run_name>/                         # scripts/evaluate_grounding.py output
         ├── config.json
         ├── metrics.json
         ├── predictions.csv
-        ├── comparison.csv                  # --reranker spatial only
-        ├── regressions.csv, improvements.csv        # Day 3.5 only, sorted by IoU delta
-        ├── expression_breakdown.csv                 # Day 3.5 only
-        ├── oracle_recall.json, latency.json         # Day 3.5 only
+        ├── comparison.csv                  # --reranker spatial or spatial_v2
+        ├── regressions(_v2).csv, improvements.csv   # Day 3.5+ only, sorted by IoU delta
+        ├── expression_breakdown.csv                 # Day 3.5+ only
+        ├── oracle_recall.json, latency.json         # Day 3.5+ only
+        ├── comparison_v2.csv, fixed_regressions.csv # Day 3.75 only, needs --compare-with-run
         ├── failure_analysis.csv            # Day 2, manual, after reviewing failures
         ├── analysis.md                     # Day 3+, manual, after reviewing the run
         ├── samples/                        # Day 2 (none) or Day 3 (spatial): good/medium/fail
         │                                   # or improved/regressed/unchanged
-        └── visualizations/                 # Day 3.5 (spatial): improvements/, regressions/
+        └── visualizations/                 # Day 3.5+: improvements/, regressions/
 scripts/                  # CLI entry points
 src/
 ├── data/                  # schemas, box utilities, RefCOCO loader
 ├── common/                # shared utilities (errors, etc.)
 ├── grounding/              # GroundingModel interface, Grounding DINO adapter,
-│                           # expression_parser.py + spatial_reranker.py (Day 3), eval/viz
-└── evaluation/             # grounding metrics (IoU, recall, etc.)
+│                           # expression_parser.py (v1 frozen + v2 additive),
+│                           # spatial_reranker.py (frozen) + spatial_reranker_v2.py,
+│                           # candidate_filter.py (Day 3.75), eval/viz
+└── evaluation/             # grounding metrics (IoU, recall, oracle recall, etc.)
 tests/                    # pytest suite
 ```
 
@@ -415,3 +418,96 @@ handling until a category/attribute consistency filter and a cluster-relative
 "center" are added. None of the four root causes require a heavier
 model/VLM — they're cheap, deterministic fixes. Full reasoning, including
 answers to all ten required analysis questions, is in `analysis.md`.
+
+---
+
+## Day 3.75 — Reranker robustness pass (v2)
+
+Implements the four fixes Day 3.5 identified, without touching the frozen
+Day 3/3.5 code path (`spatial_reranker.py`, `expression_parser.py`'s
+`parse_expression`/`SpatialConstraints`/`classify_expression` are untouched
+and stay byte-for-byte reproducible) — all v2 logic is additive, in new
+files/functions.
+
+**What's new:**
+- `src/grounding/candidate_filter.py` — rejects candidates whose label
+  isn't plausibly consistent with the expression's target noun (with a
+  small person-synonym group), and suppresses small sub-region boxes
+  heavily contained within a larger, similarly-labeled candidate. Both
+  fall back to the original candidate list rather than ever return empty.
+- `src/grounding/expression_parser.py` gains (additively) `parse_expression_v2`
+  (adds lt/rt/lhs/rhs/topmost/lowermost/centre to the vocabulary),
+  `extract_target_noun`/`extract_color_terms`/`extract_clothing_terms`,
+  and `classify_parse_confidence` (FULL/PARTIAL/NONE — a safety net for
+  vocabulary gaps not yet covered).
+- `src/grounding/spatial_reranker_v2.py` — `rerank_v2`/`SpatialRerankerV2`:
+  candidate filtering → sub-region suppression → cluster-relative "center"
+  (centroid of the candidate cluster, not the image's absolute (0.5, 0.5))
+  → a minimum override margin (0.05 default) before replacing the
+  detector's own top-1 → ordinal reranking gated off by default (still
+  parsed, for analysis, just not acted on).
+- Confidence/spatial weights (0.4/0.6) are unchanged from Day 3 — this is a
+  decision-logic change, not a weight-tuning change.
+
+```bash
+python scripts/evaluate_grounding.py --dataset refcoco --split val --reranker spatial_v2 \
+  --compare-with-run outputs/grounding/refcoco_val_full_spatial_reranker_20260911_021347
+```
+
+`--reranker spatial_v2` produces the same files as `spatial` (Day 3), plus
+(only when `--compare-with-run <prior run dir>` is given) `comparison_v2.csv`
+(baseline/prior-run/this-run three-way per-sample comparison) and
+`fixed_regressions.csv` (prior-run regressions no longer regressing here,
+with a best-guess `fix_category`). v2-specific knobs: `--min-override-margin`,
+`--ordinal-reranking-enabled`, `--center-mode {cluster_2d,horizontal_cluster}`,
+`--enable-candidate-filter`/`--enable-subregion-suppression` (all
+`--no-*` negatable), defaulting from `configs/grounding.yaml`'s
+`grounding.reranker_v2` section.
+
+### Result — all 10,834 samples, vs. the Day 3.5 baseline
+
+| Metric | A: Baseline | B: Day 3.5 | C: Day 3.75 |
+|---|---:|---:|---:|
+| Recall@0.5 | 0.502 | 0.590 | 0.580 |
+| Recall@0.75 | 0.446 | 0.528 | 0.519 |
+| Wrong-instance failures | 1,631 | 682 | 785 |
+| Reranker hurt count | — | 126 | **15** |
+| **Regression rate** | — | **9.1%** | **1.5%** |
+| Improvement rate | — | 86.6% | 95.0% |
+
+**Regression rate fell 83% in relative terms (9.1% → 1.5%), clearing the
+<5% target, while keeping ~90% of the Recall@0.5 gain** (0.078 of 0.088
+points over raw Grounding DINO). Of Day 3.5's 126 regressions, 113 (89.7%)
+are no longer regressions. Best-guess attribution of those fixes: semantic
+filtering (50), override margin (34), sub-region suppression (20),
+cluster-relative center (9). Full writeup:
+`outputs/grounding/refcoco_val_full_spatial_reranker_v2_20260911_032810/analysis.md`
+(gitignored; rerun the command above to regenerate).
+
+**Two things worth knowing before trusting this further:**
+- **Semantic filtering only works when Grounding DINO's phrase grounding
+  actually produces distinguishable per-candidate labels** — true for
+  compound expressions ("girl in middle with blonde hair") but not for
+  bare-noun single-phrase expressions, where every returned candidate
+  echoes the same single input span as its label (verified directly:
+  three candidates for *"the goat on the right"* all come back labeled
+  `"the goat"`, including the actual dog). That case is unchanged from
+  Day 3.5 (still -0.964 IoU) and needs a decomposed-prompt query
+  (`"goat. dog."`) to fix properly, not filtering on the label text alone.
+- **Cluster-relative center introduced 2 new regressions** (both "center"
+  expressions, 0 in Day 3.5): the cluster centroid is a plain mean over all
+  candidates, so when wrong candidates outnumber the correct one on one
+  side, the mean gets pulled toward them (verified on *"middle long black
+  controller"* among 6 remotes — 2 wrong candidates on the left pull the
+  centroid away from the correct 4th remote). A median-based centroid
+  would likely be more robust; net effect for center expressions is still
+  strongly positive (28 improved vs. 2 regressed, down from 18 regressed
+  in Day 3.5).
+
+**Recommendation:** ship this configuration (ordinal off; filtering,
+suppression, cluster-center, margin all on) — it's safe enough for the live
+demo per the decision rule (regression rate near/below 5%, accuracy close
+to Day 3.5, every remaining failure mode understood with a specific next
+fix, reranker compute still negligible ~0.09ms). Next most valuable
+information is the real camera distribution, not further offline RefCOCO
+tuning.

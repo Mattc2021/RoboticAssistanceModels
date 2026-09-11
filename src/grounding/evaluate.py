@@ -514,3 +514,110 @@ def latency_breakdown(results: list[InferenceResult]) -> dict:
         "spatial_reranking": stats(rerank_latencies),
         "end_to_end": stats(total_latencies),
     }
+
+
+# ---------------------------------------------------------------------------
+# Day 3.75: three-way (baseline / Day 3.5 / Day 3.75-v2) comparison. Reuses
+# the generic Day 3.5 fields on InferenceResult/RerankingResult(V2) above --
+# v2-only fields (target_noun, filter_result, etc.) are read defensively
+# with getattr since v1's RerankingResult doesn't have them.
+# ---------------------------------------------------------------------------
+
+
+def comparison_v2_rows(results: list[InferenceResult], prior_lookup: dict[tuple[int, str], dict]) -> list[dict]:
+    """Per-sample baseline vs. prior-run (e.g. Day 3.5) vs. this run.
+
+    `prior_lookup` maps (image_id, expression) -> that prior run's
+    comparison.csv row (loaded by the caller); samples with no match get
+    `day3_5_iou=None` rather than being dropped.
+    """
+    rows = []
+    for r in _with_rerank(results):
+        rr = r.reranking_result
+        key = (r.sample.image_id, r.sample.expression)
+        prior = prior_lookup.get(key)
+
+        baseline_top = r.pre_rerank_predictions[0] if r.pre_rerank_predictions else None
+        current_top = r.predictions[0] if r.predictions else None
+        baseline_iou = r.baseline_metrics.top1_iou
+        day3_75_iou = r.metrics.top1_iou
+        day3_5_iou = float(prior["reranked_top1_iou"]) if prior else None
+
+        filter_result = getattr(rr, "filter_result", None)
+        target_noun = getattr(rr, "target_noun", None)
+        parse_confidence = getattr(rr, "parse_confidence", None)
+
+        rows.append(
+            {
+                "image_id": r.sample.image_id,
+                "expression": r.sample.expression,
+                "target_noun": target_noun,
+                "expression_type": classify_expression(r.sample.expression, rr.constraints).value,
+                "parse_confidence": parse_confidence.value if parse_confidence is not None else None,
+                "baseline_iou": baseline_iou,
+                "day3_5_iou": day3_5_iou,
+                "day3_75_iou": day3_75_iou,
+                "day3_75_delta_vs_baseline": day3_75_iou - baseline_iou,
+                "day3_75_delta_vs_day3_5": (day3_75_iou - day3_5_iou) if day3_5_iou is not None else None,
+                "baseline_candidate": _fmt_box(baseline_top.bbox_xyxy) if baseline_top else None,
+                "day3_5_candidate": prior["reranked_selected_candidate"] if prior else None,
+                "day3_75_candidate": _fmt_box(current_top.bbox_xyxy) if current_top else None,
+                "filter_applied": filter_result.filter_applied if filter_result else None,
+                "filter_fallback": filter_result.filter_fallback if filter_result else None,
+                "num_candidates_before_filter": getattr(rr, "candidate_count_before_filter", None),
+                "num_candidates_after_filter": getattr(rr, "candidate_count_after_filter", None),
+                "center_mode": getattr(rr, "center_mode", None),
+                "subregion_suppression_applied": bool(getattr(rr, "subregion_suppressed_indices", [])),
+                "reranker_applied": rr.reranking_applied,
+                "reranker_override_margin": getattr(rr, "override_margin", None),
+                "result_vs_day3_5": (
+                    _classify_result(day3_75_iou - day3_5_iou) if day3_5_iou is not None else None
+                ),
+            }
+        )
+    return rows
+
+
+def _classify_fix(result: InferenceResult) -> str:
+    """Best-guess (not certain) label for which v2 mechanism stopped a regression."""
+    from grounding.expression_parser import parse_expression as parse_expression_v1
+
+    rr = result.reranking_result
+    filter_result = getattr(rr, "filter_result", None)
+    if filter_result is not None and filter_result.filter_applied:
+        return "semantic filtering"
+    if getattr(rr, "subregion_suppressed_indices", None):
+        return "sub-region suppression"
+    if rr.constraints.center:
+        return "cluster-relative center"
+    v1_constraints = parse_expression_v1(result.sample.expression)
+    if not v1_constraints.supported and rr.constraints.supported:
+        return "vocabulary expansion"
+    if getattr(rr, "margin_met", None) is False:
+        return "override margin"
+    return "other"
+
+
+def fixed_regressions_rows(
+    results: list[InferenceResult],
+    prior_regressed_keys: set[tuple[int, str]],
+) -> list[dict]:
+    """Prior-run (e.g. Day 3.5) regressions that are no longer regressions here."""
+    rows = []
+    for r in _with_rerank(results):
+        key = (r.sample.image_id, r.sample.expression)
+        if key not in prior_regressed_keys:
+            continue
+        delta_vs_baseline = _delta(r)
+        if delta_vs_baseline < -_IOU_TIE_EPSILON:
+            continue  # still a regression here too -- not fixed
+        rows.append(
+            {
+                "image_id": r.sample.image_id,
+                "expression": r.sample.expression,
+                "baseline_iou": r.baseline_metrics.top1_iou,
+                "day3_75_iou": r.metrics.top1_iou,
+                "fix_category": _classify_fix(r),
+            }
+        )
+    return rows

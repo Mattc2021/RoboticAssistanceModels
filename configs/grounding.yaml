@@ -6,3 +6,13 @@ grounding:
     enabled: true
     confidence_weight: 0.4
     spatial_weight: 0.6
+
+  # Day 3.75 (src/grounding/spatial_reranker_v2.py). Confidence/spatial
+  # weights above stay frozen -- these are the new decision-logic knobs
+  # added to reduce the Day 3.5 full-split regression rate (9.1%).
+  reranker_v2:
+    min_override_margin: 0.05
+    ordinal_reranking_enabled: false
+    center_mode: cluster_2d  # or horizontal_cluster
+    enable_candidate_filter: true
+    enable_subregion_suppression: true
