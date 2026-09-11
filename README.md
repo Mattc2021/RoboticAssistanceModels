@@ -99,7 +99,13 @@ outputs/
         ├── samples/                        # Day 2 (none) or Day 3 (spatial): good/medium/fail
         │                                   # or improved/regressed/unchanged
         └── visualizations/                 # Day 3.5+: improvements/, regressions/
-scripts/                  # CLI entry points
+└── live_grounding/                     # Day 4 live-camera sessions (gitignored)
+    └── session_<timestamp>/
+        ├── session_log.csv             # one row per ok/fail judgment
+        ├── live_metrics.json           # scripts/summarize_live_session.py output
+        └── screenshots/<timestamp>/    # raw.jpg, annotated.jpg, info.json (S key)
+scripts/                  # CLI entry points, incl. live_grounding.py (Day 4)
+│                         # and summarize_live_session.py
 src/
 ├── data/                  # schemas, box utilities, RefCOCO loader
 ├── common/                # shared utilities (errors, etc.)
@@ -511,3 +517,98 @@ to Day 3.5, every remaining failure mode understood with a specific next
 fix, reranker compute still negligible ~0.09ms). Next most valuable
 information is the real camera distribution, not further offline RefCOCO
 tuning.
+
+---
+
+## Day 4 — Live camera grounding
+
+Moves the exact same Day 3.75 pipeline (Grounding DINO + `SpatialRerankerV2`,
+imported and called directly — not reimplemented) onto a live webcam feed.
+Type a prompt, see the target highlighted continuously; change the prompt
+without restarting or reloading the model.
+
+```bash
+python scripts/live_grounding.py --camera 0
+python scripts/live_grounding.py --camera 0 --prompt "red backpack"
+```
+
+**Controls** — typed text goes to the terminal (so it doesn't fight the
+video window for keyboard focus), single-key toggles go to the video window:
+
+| Terminal (type + Enter) | | Video window (key) | |
+|---|---|---|---|
+| *(any other text)* | sets the new prompt | `s` | save a screenshot (raw + annotated + JSON) |
+| `ok [n]` | log the current target as correct (`n` = optional competing-object count) | `d` | toggle the all-candidates debug overlay |
+| `fail <category> [n]` | log it wrong — category one of `NO_DETECTION`, `WRONG_CATEGORY`, `WRONG_INSTANCE`, `BAD_BOX`, `SPATIAL_FAILURE`, `ATTRIBUTE_FAILURE`, `FLICKER`, `OTHER` | `q` / `ESC` | quit |
+| `quit` / `exit` | stop | | |
+
+Every `ok`/`fail` judgment (not every frame — a "command," matching the
+spec) is appended to `outputs/live_grounding/session_<timestamp>/session_log.csv`;
+summarize a session with:
+
+```bash
+python scripts/summarize_live_session.py outputs/live_grounding/session_<timestamp>
+```
+
+which computes and writes `live_metrics.json`: overall/single-object/multi-
+instance/spatial-command success rates, failed-detection rate, wrong-
+instance rate, median/P95 latency, effective FPS, and a failure-category
+breakdown.
+
+**Frame strategy**: a background thread continuously reads the camera into
+a single latest-frame slot (no queue) — the main loop always processes
+whatever is newest, so a 30 FPS camera feeding a ~7 FPS model never
+backs up a growing queue of stale frames, per the live/robotics
+frame-freshness requirement.
+
+**Defaults match the frozen Day 3.75 configuration** exactly: `grounding-dino-tiny`,
+confidence threshold 0.3, `confidence_weight=0.4`, `spatial_weight=0.6`,
+`min_override_margin=0.05`, ordinal reranking off, candidate filtering +
+sub-region suppression + cluster-relative center all on. All are CLI-overridable
+(`--confidence-weight`, `--min-override-margin`, `--ordinal-reranking-enabled`,
+`--center-mode`, etc.) — see `python scripts/live_grounding.py --help`.
+
+**Other flags**: `--width`/`--height`/`--fps` (requested, not hard-coded —
+actual achieved values are printed at startup since they're camera-dependent),
+`--debug-candidates` (start with the debug overlay on), `--no-display`
+(headless — no cv2 window; for a machine with no GUI, e.g. eventually the
+rover itself), `--max-frames N` (auto-exit after N inference cycles —
+used for automated testing; also useful for a scripted/headless run).
+
+### What I could verify myself, and what needs you
+
+I don't have a physical camera pointed at a real scene in this environment
+(a camera device is enumerable and returns frames, but they're solid black —
+no lighting/objects set up here) or hands to arrange a physical test scene.
+What I verified directly:
+- the app loads the model once, opens the camera, runs the full
+  detect→filter→suppress→rerank pipeline, renders both overlay modes, saves
+  screenshots with correct JSON sidecars, and exits cleanly, using
+  `--max-frames`/`--no-display` for bounded automated runs (including
+  against the real, if blank, camera feed)
+- `summarize_live_session.py`'s metrics computation, against synthetic
+  session data
+- 26 unit tests covering terminal-command parsing, overlay rendering,
+  screenshot saving, and the summarizer's metrics math (150 tests total)
+
+**What still needs a real run on your machine**: sections 10-13 and 17 of
+the Day 4 spec — building an actual physical test scene (backpack, water
+bottle, shoe, chair, book, cup, person, with duplicates for instance
+disambiguation), running the spatial/attribute/known-failure test commands
+against it, and the ~50-100 command live evaluation. Run
+`python scripts/live_grounding.py --camera 0`, work through those prompts,
+type `ok`/`fail <category>` after each, then run the summarizer. I can't
+fabricate that data — it requires your camera, your room, and your
+judgment call on each result.
+
+### Day 4 questions
+
+Answerable only after that real session (see `outputs/live_grounding/session_<timestamp>/live_metrics.json`
+plus a look at the saved screenshots and failure log):
+does Grounding DINO generalize from RefCOCO to your physical environment;
+does the reranker still help on real images; is latency acceptable for
+search/navigation; which real objects are consistently difficult; do
+detections flicker frame-to-frame (and is tracking needed); are color
+attributes reliable; is the model ready for the rover camera; and what's
+a detector failure vs. a reranker failure. Record the answers here or in
+a session-specific `analysis.md` once you've run it.
