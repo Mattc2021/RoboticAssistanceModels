@@ -53,7 +53,7 @@ class SpatialConstraints:
 
 
 class ExpressionStatus(str, Enum):
-    VALID = "VALID"
+    STANDARD = "STANDARD"
     SPATIAL = "SPATIAL"
     ORDINAL = "ORDINAL"
     AMBIGUOUS = "AMBIGUOUS"
@@ -177,4 +177,4 @@ def classify_expression(text: str, constraints: SpatialConstraints) -> Expressio
         return ExpressionStatus.SPATIAL
     if any(hint in lowered for hint in _UNSUPPORTED_HINTS):
         return ExpressionStatus.UNSUPPORTED
-    return ExpressionStatus.VALID
+    return ExpressionStatus.STANDARD

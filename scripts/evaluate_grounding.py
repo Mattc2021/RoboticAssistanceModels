@@ -14,7 +14,9 @@ import argparse
 import csv
 import json
 import random
+import statistics
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,13 +30,22 @@ if str(_SRC_DIR) not in sys.path:
 from common.errors import DatasetSourceMissingError  # noqa: E402
 from data.refcoco import available_datasets, load_refcoco  # noqa: E402
 from grounding.evaluate import (  # noqa: E402
+    _percentile,
     comparison_rows,
+    expression_breakdown_rows,
+    improvement_rows,
+    latency_breakdown,
+    oracle_recall_metrics,
+    ordinal_subset_metrics,
     predictions_to_rows,
+    regression_rows,
     reranker_metrics,
     run_evaluation,
     select_comparison_examples,
     select_visualization_examples,
+    spatial_subset_metrics,
 )
+from grounding.expression_parser import parse_expression  # noqa: E402
 from grounding.grounding_dino import DEFAULT_CHECKPOINT, GroundingDINOModel  # noqa: E402
 from grounding.spatial_reranker import DEFAULT_CONFIDENCE_WEIGHT, DEFAULT_SPATIAL_WEIGHT, SpatialReranker  # noqa: E402
 from grounding.visualization import save_comparison_visualization, save_grounding_visualization  # noqa: E402
@@ -56,12 +67,38 @@ COMPARISON_FIELDS = [
     "detector_confidence", "spatial_score", "final_score", "result",
 ]
 
+REGRESSION_FIELDS = [
+    "image_id", "expression", "baseline_iou", "reranked_iou", "iou_delta",
+    "baseline_candidate", "reranked_candidate", "parsed_constraints",
+    "baseline_confidence", "reranked_confidence", "spatial_score", "failure_reason",
+]
+
+IMPROVEMENT_FIELDS = [
+    "image_id", "expression", "baseline_iou", "reranked_iou", "iou_delta",
+    "baseline_candidate", "reranked_candidate", "parsed_constraints",
+    "baseline_confidence", "reranked_confidence", "spatial_score",
+]
+
+EXPRESSION_BREAKDOWN_FIELDS = [
+    "expression_type", "sample_count",
+    "baseline_recall_at_50", "reranked_recall_at_50",
+    "baseline_mean_iou", "reranked_mean_iou",
+]
+
+MAX_REGRESSION_VISUALIZATIONS = 50
+MAX_IMPROVEMENT_VISUALIZATIONS = 20
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset", choices=available_datasets(), default="refcoco")
     parser.add_argument("--split", default="val")
-    parser.add_argument("--limit", type=int, default=100, help="Number of samples to evaluate")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Number of samples to evaluate (random subset). Omit to evaluate the full split.",
+    )
     parser.add_argument("--device", default=None, help="'cuda' or 'cpu'; default: cuda if available")
     parser.add_argument("--confidence-threshold", type=float, default=0.3)
     parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
@@ -103,7 +140,7 @@ def load_reranker_weights(config_path: Path | None, cli_confidence: float | None
     return weights
 
 
-def sample_split(dataset: str, split: str, limit: int, seed: int) -> list:
+def sample_split(dataset: str, split: str, limit: int | None, seed: int) -> list:
     all_samples = list(load_refcoco(dataset, split))
     if limit is not None and limit < len(all_samples):
         return random.Random(seed).sample(all_samples, limit)
@@ -158,7 +195,8 @@ def main() -> None:
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     suffix = "spatial_reranker" if args.reranker == "spatial" else None
-    default_name = f"{args.dataset}_{args.split}_n{len(samples)}" + (f"_{suffix}" if suffix else "") + f"_{timestamp}"
+    size_label = "full" if args.limit is None and args.same_samples_from is None else f"n{len(samples)}"
+    default_name = f"{args.dataset}_{args.split}_{size_label}" + (f"_{suffix}" if suffix else "") + f"_{timestamp}"
     run_name = args.run_name or default_name
     run_dir = args.output_root / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -201,6 +239,13 @@ def main() -> None:
 
     metrics = dict(evaluation.metrics)
     metrics.update(reranker_metrics(evaluation.results))
+    if args.reranker == "spatial":
+        metrics["spatial_subset"] = spatial_subset_metrics(evaluation.results)
+        metrics["ordinal_subset"] = ordinal_subset_metrics(evaluation.results)
+        applied = metrics.get("reranker_applied_count", 0)
+        hurt = metrics.get("reranker_hurt_count", 0)
+        metrics["regression_rate"] = (hurt / applied) if applied else 0.0
+        metrics["improvement_rate"] = (metrics.get("reranker_improved_count", 0) / applied) if applied else 0.0
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2))
 
     with (run_dir / "predictions.csv").open("w", newline="", encoding="utf-8") as f:
@@ -215,6 +260,43 @@ def main() -> None:
             writer.writeheader()
             writer.writerows(rows)
 
+        reg_rows = regression_rows(evaluation.results)
+        with (run_dir / "regressions.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=REGRESSION_FIELDS)
+            writer.writeheader()
+            writer.writerows(reg_rows)
+
+        imp_rows = improvement_rows(evaluation.results)
+        with (run_dir / "improvements.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=IMPROVEMENT_FIELDS)
+            writer.writeheader()
+            writer.writerows(imp_rows)
+
+        with (run_dir / "expression_breakdown.csv").open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=EXPRESSION_BREAKDOWN_FIELDS)
+            writer.writeheader()
+            writer.writerows(expression_breakdown_rows(evaluation.results))
+
+        (run_dir / "oracle_recall.json").write_text(json.dumps(oracle_recall_metrics(evaluation.results), indent=2))
+
+        # Expression parsing is a pure, side-effect-free function -- timing
+        # it again here in isolation is safe and doesn't touch the frozen
+        # reranking algorithm; it's the only way to separate "parsing" time
+        # from "geometry + scoring" time within the reranker call.
+        parse_latencies = []
+        for sample in samples:
+            t0 = time.perf_counter()
+            parse_expression(sample.expression)
+            parse_latencies.append((time.perf_counter() - t0) * 1000.0)
+
+        latency_report = latency_breakdown(evaluation.results)
+        latency_report["expression_parsing"] = {
+            "p50_ms": _percentile(parse_latencies, 50),
+            "p95_ms": _percentile(parse_latencies, 95),
+            "mean_ms": statistics.fmean(parse_latencies) if parse_latencies else 0.0,
+        }
+        (run_dir / "latency.json").write_text(json.dumps(latency_report, indent=2))
+
     print("\nMetrics:")
     for key, value in metrics.items():
         print(f"  {key}: {value}")
@@ -224,13 +306,19 @@ def main() -> None:
         saved = 0
 
         if args.reranker == "spatial":
+            num_regressed_to_save = min(len(reg_rows), MAX_REGRESSION_VISUALIZATIONS)
             buckets = select_comparison_examples(
                 evaluation.results,
-                num_improved=max(args.num_visualizations, 10),
-                num_regressed=max(args.num_visualizations, 10),
-                num_unchanged=min(args.num_visualizations, 5),
+                num_improved=MAX_IMPROVEMENT_VISUALIZATIONS,
+                num_regressed=num_regressed_to_save,
+                num_unchanged=0,
             )
+            viz_dir = run_dir / "visualizations"
+            folder_by_bucket = {"improved": viz_dir / "improvements", "regressed": viz_dir / "regressions"}
             for bucket_name, bucket_results in buckets.items():
+                if bucket_name not in folder_by_bucket:
+                    continue
+                out_dir = folder_by_bucket[bucket_name]
                 for rank, result in enumerate(bucket_results, start=1):
                     image = Image.open(result.sample.image_path).convert("RGB")
                     rr = result.reranking_result
@@ -240,7 +328,7 @@ def main() -> None:
                         f"h={rr.constraints.horizontal} v={rr.constraints.vertical} "
                         f"ordinal={rr.constraints.ordinal}/{rr.constraints.ordinal_direction} center={rr.constraints.center}"
                     )
-                    out_path = samples_dir / f"{bucket_name}_{rank:02d}_{result.sample.image_id}.png"
+                    out_path = out_dir / f"{rank:03d}_{result.sample.image_id}.png"
                     save_comparison_visualization(
                         image,
                         expression=result.sample.expression,
@@ -253,6 +341,7 @@ def main() -> None:
                         out_path=out_path,
                     )
                     saved += 1
+            samples_dir = viz_dir
         else:
             buckets = select_visualization_examples(
                 evaluation.results,
@@ -275,7 +364,9 @@ def main() -> None:
 
         print(f"\nSaved {saved} visualization(s) to {samples_dir}")
 
-    written = "config.json, metrics.json, predictions.csv" + (", comparison.csv" if args.reranker == "spatial" else "")
+    written = "config.json, metrics.json, predictions.csv"
+    if args.reranker == "spatial":
+        written += ", comparison.csv, regressions.csv, improvements.csv, expression_breakdown.csv, oracle_recall.json, latency.json"
     print(f"\nWrote {written} to {run_dir}")
 
 

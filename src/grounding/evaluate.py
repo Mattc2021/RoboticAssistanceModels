@@ -4,8 +4,10 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass
 
+from tqdm import tqdm
+
 from data.schemas import GroundingSample
-from evaluation.grounding_metrics import recall_at
+from evaluation.grounding_metrics import iou_xyxy, oracle_recall_at_k, recall_at
 from grounding.base import GroundingModel
 from grounding.expression_parser import ExpressionStatus, classify_expression
 from grounding.inference import InferenceResult, RerankerFn, run_inference
@@ -36,7 +38,10 @@ def run_evaluation(
     `metrics` dict reflects whichever ranking is active (reranked if given),
     matching Day 2's meaning when no reranker is passed.
     """
-    results = [run_inference(model, sample, reranker=reranker) for sample in samples]
+    results = [
+        run_inference(model, sample, reranker=reranker)
+        for sample in tqdm(samples, desc="Evaluating", unit="sample")
+    ]
     metrics = aggregate_metrics(results, model=model)
     return EvaluationResults(results=results, metrics=metrics)
 
@@ -293,4 +298,219 @@ def select_comparison_examples(
         "improved": improved[:num_improved],
         "regressed": regressed[:num_regressed],
         "unchanged": unchanged[:num_unchanged],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Day 3.5: full-split validation reporting (oracle recall, subset breakdowns,
+# regression/improvement CSVs, latency isolation). None of this changes the
+# reranking algorithm itself -- it only reports on it more thoroughly.
+# ---------------------------------------------------------------------------
+
+
+def _delta(r: InferenceResult) -> float:
+    return r.metrics.top1_iou - r.baseline_metrics.top1_iou
+
+
+def _with_rerank(results: list[InferenceResult]) -> list[InferenceResult]:
+    return [r for r in results if r.reranking_result is not None and r.baseline_metrics is not None]
+
+
+def regression_rows(results: list[InferenceResult]) -> list[dict]:
+    """Samples where reranking made top1_iou worse (reranked_iou < baseline_iou)."""
+    rows = []
+    for r in _with_rerank(results):
+        delta = _delta(r)
+        if delta >= -_IOU_TIE_EPSILON:
+            continue
+        rr = r.reranking_result
+        baseline_top = r.pre_rerank_predictions[0] if r.pre_rerank_predictions else None
+        reranked_top = r.predictions[0] if r.predictions else None
+        rows.append(
+            {
+                "image_id": r.sample.image_id,
+                "expression": r.sample.expression,
+                "baseline_iou": r.baseline_metrics.top1_iou,
+                "reranked_iou": r.metrics.top1_iou,
+                "iou_delta": delta,
+                "baseline_candidate": _fmt_box(baseline_top.bbox_xyxy) if baseline_top else None,
+                "reranked_candidate": _fmt_box(reranked_top.bbox_xyxy) if reranked_top else None,
+                "parsed_constraints": (
+                    f"h={rr.constraints.horizontal} v={rr.constraints.vertical} "
+                    f"ordinal={rr.constraints.ordinal}/{rr.constraints.ordinal_direction} center={rr.constraints.center}"
+                ),
+                "baseline_confidence": baseline_top.score if baseline_top else None,
+                "reranked_confidence": reranked_top.score if reranked_top else None,
+                "spatial_score": rr.spatial_score,
+                "failure_reason": "",  # filled in manually after visual review, see analysis.md
+            }
+        )
+    rows.sort(key=lambda row: row["iou_delta"])  # most-negative (worst) first
+    return rows
+
+
+def improvement_rows(results: list[InferenceResult]) -> list[dict]:
+    """Samples where reranking made top1_iou better, sorted by biggest gain first."""
+    rows = []
+    for r in _with_rerank(results):
+        delta = _delta(r)
+        if delta <= _IOU_TIE_EPSILON:
+            continue
+        rr = r.reranking_result
+        baseline_top = r.pre_rerank_predictions[0] if r.pre_rerank_predictions else None
+        reranked_top = r.predictions[0] if r.predictions else None
+        rows.append(
+            {
+                "image_id": r.sample.image_id,
+                "expression": r.sample.expression,
+                "baseline_iou": r.baseline_metrics.top1_iou,
+                "reranked_iou": r.metrics.top1_iou,
+                "iou_delta": delta,
+                "baseline_candidate": _fmt_box(baseline_top.bbox_xyxy) if baseline_top else None,
+                "reranked_candidate": _fmt_box(reranked_top.bbox_xyxy) if reranked_top else None,
+                "parsed_constraints": (
+                    f"h={rr.constraints.horizontal} v={rr.constraints.vertical} "
+                    f"ordinal={rr.constraints.ordinal}/{rr.constraints.ordinal_direction} center={rr.constraints.center}"
+                ),
+                "baseline_confidence": baseline_top.score if baseline_top else None,
+                "reranked_confidence": reranked_top.score if reranked_top else None,
+                "spatial_score": rr.spatial_score,
+            }
+        )
+    rows.sort(key=lambda row: row["iou_delta"], reverse=True)
+    return rows
+
+
+def oracle_recall_metrics(results: list[InferenceResult], ks: tuple[int, ...] = (1, 3, 5)) -> dict:
+    """Fraction of samples where any of the detector's top-k candidates hits GT.
+
+    Uses the raw (pre-rerank, confidence-ordered) candidates -- this
+    measures Grounding DINO's own candidate *generation*, independent of
+    any reranking, so it can be compared against top-1 recall to tell
+    generation failures apart from ranking failures.
+    """
+    out = {}
+    for k in ks:
+        hits = 0
+        for r in results:
+            candidates = r.pre_rerank_predictions if r.pre_rerank_predictions is not None else r.predictions
+            if oracle_recall_at_k(r.sample.bbox_xyxy, candidates, k):
+                hits += 1
+        out[f"oracle_recall_at_{k}"] = hits / len(results) if results else 0.0
+    return out
+
+
+def _spatial_group(constraints) -> str | None:
+    has_h = constraints.horizontal is not None
+    has_v = constraints.vertical is not None
+    if has_h and has_v:
+        return "combined"
+    if has_h:
+        return constraints.horizontal
+    if has_v:
+        return constraints.vertical
+    if constraints.center:
+        return "center"
+    return None
+
+
+def spatial_subset_metrics(results: list[InferenceResult]) -> dict[str, dict]:
+    """Per-constraint-group (left/right/top/bottom/center/combined) breakdown."""
+    with_rerank = _with_rerank(results)
+    groups: dict[str, list[InferenceResult]] = {}
+    for r in with_rerank:
+        group = _spatial_group(r.reranking_result.constraints)
+        if group is None or r.reranking_result.constraints.ordinal is not None:
+            continue
+        groups.setdefault(group, []).append(r)
+
+    out = {}
+    for name, subset in groups.items():
+        baseline_ious = [r.baseline_metrics.top1_iou for r in subset]
+        reranked_ious = [r.metrics.top1_iou for r in subset]
+        deltas = [_delta(r) for r in subset]
+        out[name] = {
+            "sample_count": len(subset),
+            "baseline_recall_at_50": recall_at(baseline_ious, 0.5),
+            "reranked_recall_at_50": recall_at(reranked_ious, 0.5),
+            "baseline_recall_at_75": recall_at(baseline_ious, 0.75),
+            "reranked_recall_at_75": recall_at(reranked_ious, 0.75),
+            "mean_iou_delta": statistics.fmean(deltas) if deltas else 0.0,
+            "num_improved": sum(1 for d in deltas if d > _IOU_TIE_EPSILON),
+            "num_regressed": sum(1 for d in deltas if d < -_IOU_TIE_EPSILON),
+        }
+    return out
+
+
+def ordinal_subset_metrics(results: list[InferenceResult]) -> dict:
+    """Breakdown restricted to samples with a resolvable ordinal constraint."""
+    with_rerank = _with_rerank(results)
+    ordinal = [r for r in with_rerank if r.reranking_result.constraints.ordinal is not None]
+    unresolvable = [r for r in ordinal if "ordinal_unresolvable" in r.reranking_result.reason]
+
+    baseline_ious = [r.baseline_metrics.top1_iou for r in ordinal]
+    reranked_ious = [r.metrics.top1_iou for r in ordinal]
+    deltas = [_delta(r) for r in ordinal]
+
+    return {
+        "resolvable_ordinal_count": len(ordinal),
+        "baseline_recall_at_50": recall_at(baseline_ious, 0.5),
+        "reranked_recall_at_50": recall_at(reranked_ious, 0.5),
+        "baseline_mean_iou": statistics.fmean(baseline_ious) if baseline_ious else 0.0,
+        "reranked_mean_iou": statistics.fmean(reranked_ious) if reranked_ious else 0.0,
+        "num_improved": sum(1 for d in deltas if d > _IOU_TIE_EPSILON),
+        "num_regressed": sum(1 for d in deltas if d < -_IOU_TIE_EPSILON),
+        "unresolvable_ordinal_count": len(unresolvable),
+    }
+
+
+def expression_breakdown_rows(results: list[InferenceResult]) -> list[dict]:
+    """One row per ExpressionStatus category (STANDARD/SPATIAL/ORDINAL/AMBIGUOUS/UNSUPPORTED)."""
+    with_rerank = _with_rerank(results)
+    groups: dict[str, list[InferenceResult]] = {status.value: [] for status in ExpressionStatus}
+    for r in with_rerank:
+        status = classify_expression(r.sample.expression, r.reranking_result.constraints)
+        groups[status.value].append(r)
+
+    rows = []
+    for name, subset in groups.items():
+        baseline_ious = [r.baseline_metrics.top1_iou for r in subset]
+        reranked_ious = [r.metrics.top1_iou for r in subset]
+        rows.append(
+            {
+                "expression_type": name,
+                "sample_count": len(subset),
+                "baseline_recall_at_50": recall_at(baseline_ious, 0.5),
+                "reranked_recall_at_50": recall_at(reranked_ious, 0.5),
+                "baseline_mean_iou": statistics.fmean(baseline_ious) if baseline_ious else 0.0,
+                "reranked_mean_iou": statistics.fmean(reranked_ious) if reranked_ious else 0.0,
+            }
+        )
+    return rows
+
+
+def latency_breakdown(results: list[InferenceResult]) -> dict:
+    """Isolate Grounding DINO inference time from reranking time.
+
+    `metrics.latency_ms` is always model-only (timed around `model.predict`
+    alone, in `run_inference`); reranker latency is timed separately around
+    just the reranker call. Neither includes CSV writing or visualization.
+    """
+    model_latencies = [r.metrics.latency_ms for r in results]
+    rerank_latencies = [r.reranker_latency_ms for r in results if r.reranker_latency_ms is not None]
+    total_latencies = [
+        r.metrics.latency_ms + (r.reranker_latency_ms or 0.0) for r in results
+    ]
+
+    def stats(values: list[float]) -> dict:
+        return {
+            "p50_ms": _percentile(values, 50),
+            "p95_ms": _percentile(values, 95),
+            "mean_ms": statistics.fmean(values) if values else 0.0,
+        }
+
+    return {
+        "model_inference": stats(model_latencies),
+        "spatial_reranking": stats(rerank_latencies),
+        "end_to_end": stats(total_latencies),
     }

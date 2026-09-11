@@ -23,6 +23,7 @@ class InferenceResult:
     pre_rerank_predictions: list[GroundingPrediction] | None = None
     baseline_metrics: SampleMetrics | None = None
     reranking_result: RerankingResult | None = None
+    reranker_latency_ms: float | None = None
 
 
 def run_inference(
@@ -52,9 +53,13 @@ def run_inference(
         return InferenceResult(sample=sample, predictions=raw_predictions, metrics=metrics)
 
     baseline_metrics = evaluate_sample(sample.bbox_xyxy, raw_predictions, latency_ms)
+
+    rerank_start = time.perf_counter()
     predictions, reranking_result = reranker(
         raw_predictions, sample.expression, image_width=image.width, image_height=image.height
     )
+    reranker_latency_ms = (time.perf_counter() - rerank_start) * 1000.0
+
     # The reranker has already decided the final order; re-ranking by raw
     # confidence here (the default) would silently discard that decision.
     metrics = evaluate_sample(sample.bbox_xyxy, predictions, latency_ms, assume_sorted=True)
@@ -66,4 +71,5 @@ def run_inference(
         pre_rerank_predictions=raw_predictions,
         baseline_metrics=baseline_metrics,
         reranking_result=reranking_result,
+        reranker_latency_ms=reranker_latency_ms,
     )

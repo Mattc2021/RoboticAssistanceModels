@@ -61,6 +61,26 @@ def best_iou(gt_box: BoxXYXY, predictions: list[GroundingPrediction]) -> float:
     return max(iou_xyxy(gt_box, p.bbox_xyxy) for p in predictions)
 
 
+def oracle_recall_at_k(
+    gt_box: BoxXYXY,
+    predictions: list[GroundingPrediction],
+    k: int,
+    *,
+    threshold: float = 0.5,
+) -> bool:
+    """True if any of the top-k (by detector confidence) candidates hits GT.
+
+    Separates candidate-*generation* capability (did the detector even
+    produce a good box, anywhere in its top k) from candidate-*ranking*
+    (did it end up in position 1). Always ranks by confidence regardless of
+    any downstream reranking, since this measures the detector alone.
+    """
+    if not predictions:
+        return False
+    top_k = rank_predictions(predictions)[:k]
+    return any(iou_xyxy(gt_box, p.bbox_xyxy) >= threshold for p in top_k)
+
+
 def recall_at(ious: list[float], threshold: float) -> float:
     """Fraction of (per-sample) IoU values at/above `threshold`. 0.0 if empty."""
     if not ious:

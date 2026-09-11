@@ -93,9 +93,9 @@ def test_ambiguous_expressions(text):
     assert classify_expression(text, c) == ExpressionStatus.AMBIGUOUS
 
 
-def test_valid_expression_status():
+def test_standard_expression_status():
     c = parse_expression("woman wearing a red shirt")
-    assert classify_expression("woman wearing a red shirt", c) == ExpressionStatus.VALID
+    assert classify_expression("woman wearing a red shirt", c) == ExpressionStatus.STANDARD
 
 
 def test_spatial_expression_status():

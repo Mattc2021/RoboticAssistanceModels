@@ -83,16 +83,21 @@ datasets/
 ├── processed/            # derived data (gitignored)
 outputs/
 ├── refcoco_samples/, refcoco_stats.json    # Day 1 inspection output (gitignored)
-└── grounding/                              # Day 2/3 grounding runs (gitignored)
+└── grounding/                              # Day 2/3/3.5 grounding runs (gitignored)
     ├── samples/<image_id>.png              # scripts/run_grounding.py output
     └── <run_name>/                         # scripts/evaluate_grounding.py output
         ├── config.json
         ├── metrics.json
         ├── predictions.csv
-        ├── comparison.csv                  # Day 3 only (--reranker spatial)
+        ├── comparison.csv                  # --reranker spatial only
+        ├── regressions.csv, improvements.csv        # Day 3.5 only, sorted by IoU delta
+        ├── expression_breakdown.csv                 # Day 3.5 only
+        ├── oracle_recall.json, latency.json         # Day 3.5 only
         ├── failure_analysis.csv            # Day 2, manual, after reviewing failures
-        ├── analysis.md                     # Day 3, manual, after reviewing comparison.csv
-        └── samples/                        # good/medium/fail, or improved/regressed/unchanged
+        ├── analysis.md                     # Day 3+, manual, after reviewing the run
+        ├── samples/                        # Day 2 (none) or Day 3 (spatial): good/medium/fail
+        │                                   # or improved/regressed/unchanged
+        └── visualizations/                 # Day 3.5 (spatial): improvements/, regressions/
 scripts/                  # CLI entry points
 src/
 ├── data/                  # schemas, box utilities, RefCOCO loader
@@ -328,3 +333,85 @@ scale. A few remaining failures are outside this feature's scope entirely
 (reading text like "N177XY plane", attribute judgments like "bare legs",
 or vocabulary gaps like "topmost" not being in the supported word list) —
 see `analysis.md` for the full breakdown.
+
+---
+
+## Day 3.5 — Full RefCOCO validation benchmark
+
+The 100-sample Day 3 result (zero regressions) was flagged as encouraging
+but not a guarantee at scale. Day 3.5 validates the exact same frozen
+configuration (checkpoint, threshold, `confidence_weight=0.4`,
+`spatial_weight=0.6`, unmodified expression parser/reranker) against the
+**entire RefCOCO val split — all 10,834 expressions**, not a subsample.
+
+```bash
+python scripts/evaluate_grounding.py --dataset refcoco --split val --reranker spatial
+```
+
+Omitting `--limit` evaluates the full split (a ~25-30 min run on a modern
+GPU; a `tqdm` progress bar tracks it). This produces the same files as a
+Day 3 run, plus, only for `--reranker spatial`: `regressions.csv` /
+`improvements.csv` (per-sample, sorted by IoU delta), `expression_breakdown.csv`
+(STANDARD/SPATIAL/ORDINAL/AMBIGUOUS/UNSUPPORTED), `oracle_recall.json`
+(Recall@1/3/5 using the detector's own top-k, independent of reranking —
+separates candidate-generation failures from candidate-ranking failures),
+`latency.json` (model inference vs. reranking time, isolated), and
+`metrics.json` gains `spatial_subset`/`ordinal_subset` breakdowns plus
+`regression_rate`/`improvement_rate`. Visualizations go to
+`visualizations/improvements/` (top 20) and `visualizations/regressions/`
+(up to 50, worst first) instead of Day 3's flat `samples/`.
+
+### Result — all 10,834 samples
+
+| Metric | Baseline | Reranker | Delta |
+|---|---:|---:|---:|
+| Recall@0.5 | 0.502 | 0.590 | **+0.088** |
+| Recall@0.75 | 0.446 | 0.528 | **+0.082** |
+| Mean top-1 IoU | 0.503 | 0.580 | **+0.078** |
+| Spatial-only Recall@0.5 (n≈5,700) | 0.410 | 0.574 | **+0.164** |
+| Ordinal-only Recall@0.5 (n=267) | 0.180 | 0.180 | **0.000 (net wash)** |
+| Wrong-instance failures | 1,631 | 682 | **-949 (-58%)** |
+| Oracle Recall@1 / @3 / @5 | 0.502 / 0.649 / 0.652 | — | — |
+
+Reranking changed the top-1 pick on 1,384/10,834 samples (12.8%): **1,199
+improved, 126 hurt (9.1% regression rate), 59 unchanged**. Full writeup:
+`outputs/grounding/refcoco_val_full_spatial_reranker_20260911_021347/analysis.md`
+(gitignored; rerun the command above to regenerate).
+
+**The 100-sample result held up directionally but the "zero regressions"
+finding did not** — regression rate is 9.1%, above the ~5% target. Manual
+review of the worst regressions (with saved visualizations) found four
+concrete, fixable root causes, not a fundamental flaw:
+
+1. **No category/attribute consistency check** — a candidate is reordered by
+   geometry alone even if it's a completely wrong object. *"the goat on the
+   right"*: Grounding DINO's own low-confidence dog detection wins for
+   being further right (IoU 0.96 → 0.00). This also explains why ordinal
+   reasoning nets to zero: *"woman in white, 2nd from right"* counts a
+   person not wearing white because nothing filters candidates against the
+   full expression before counting positions.
+2. **Box-quality-blind geometry** — a small sub-region box (e.g. just a
+   beard) can be centered further in the requested direction than the
+   correct full-object box and wins purely on center position (IoU 0.99 → 0.02).
+3. **"Center"/"middle" uses the photo's absolute center**, not the
+   candidate cluster's center — wrong reference frame for how people
+   actually use "middle X" (IoU 0.96 → 0.04 on *"middle fruit"*).
+4. **Vocabulary gaps drop half a constraint silently** — "rt" isn't
+   recognized as "right", so *"tan cake at upper rt"* only parses
+   `vertical=top` and loses the disambiguating direction.
+
+These line up exactly with the per-direction regression rates: **right
+(5.0%) and left (7.7%)** are clean; **top (27.4%) and center (17.0%)**
+concentrate causes #3/#4. Oracle Recall@5 (0.652) vs. Oracle@1 (0.502)
+shows the reranker recovers ~59% of available ranking-only headroom, and
+that **~85% of all remaining error is a candidate-*generation* ceiling**
+(the correct box isn't in the detector's top 5 at all) rather than a
+ranking problem — not fixable by any reranker, deterministic or learned.
+
+**Recommendation:** enable for left/right/bottom/combined constraints now
+(5-11% regression rate among changed samples, strongly net positive); hold
+off on ordinal reasoning (net zero benefit) and reconsider center-constraint
+handling until a category/attribute consistency filter and a cluster-relative
+"center" are added. None of the four root causes require a heavier
+model/VLM — they're cheap, deterministic fixes. Full reasoning, including
+answers to all ten required analysis questions, is in `analysis.md`.
