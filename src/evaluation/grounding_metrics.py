@@ -39,11 +39,18 @@ def rank_predictions(predictions: list[GroundingPrediction]) -> list[GroundingPr
     return sorted(predictions, key=lambda p: p.score, reverse=True)
 
 
-def top1_iou(gt_box: BoxXYXY, predictions: list[GroundingPrediction]) -> float:
-    """IoU of the single highest-confidence prediction against GT, or 0.0 if none."""
+def top1_iou(gt_box: BoxXYXY, predictions: list[GroundingPrediction], *, assume_sorted: bool = False) -> float:
+    """IoU of the "top-1" prediction against GT, or 0.0 if none.
+
+    By default, top-1 means highest-confidence regardless of input order
+    (robust to an unsorted list). Pass `assume_sorted=True` to instead trust
+    `predictions[0]` as-is -- required when a caller (e.g. the spatial
+    reranker) has deliberately reordered candidates by something other than
+    raw confidence; re-ranking by score here would silently undo that.
+    """
     if not predictions:
         return 0.0
-    top = rank_predictions(predictions)[0]
+    top = predictions[0] if assume_sorted else rank_predictions(predictions)[0]
     return iou_xyxy(gt_box, top.bbox_xyxy)
 
 
@@ -88,13 +95,16 @@ def evaluate_sample(
     gt_box: BoxXYXY,
     predictions: list[GroundingPrediction],
     latency_ms: float,
+    *,
+    assume_sorted: bool = False,
 ) -> SampleMetrics:
     """Compute all per-sample metrics for one grounding prediction.
 
     A model producing zero boxes is a failed sample, not an excluded one:
-    its IoUs are 0.0 and both success flags are False.
+    its IoUs are 0.0 and both success flags are False. See `top1_iou` for
+    `assume_sorted`.
     """
-    t1_iou = top1_iou(gt_box, predictions)
+    t1_iou = top1_iou(gt_box, predictions, assume_sorted=assume_sorted)
     b_iou = best_iou(gt_box, predictions)
     return SampleMetrics(
         top1_iou=t1_iou,

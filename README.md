@@ -76,26 +76,30 @@ copies of the sampled images (box + expression drawn on top) are saved to
 ## Folder locations
 
 ```
-configs/                  # run/dataset configuration
+configs/
+└── grounding.yaml         # Day 3 reranker weights (confidence_weight, spatial_weight)
 datasets/
 ├── raw/                  # manually-acquired source data (gitignored, see above)
 ├── processed/            # derived data (gitignored)
 outputs/
 ├── refcoco_samples/, refcoco_stats.json    # Day 1 inspection output (gitignored)
-└── grounding/                              # Day 2 grounding runs (gitignored)
+└── grounding/                              # Day 2/3 grounding runs (gitignored)
     ├── samples/<image_id>.png              # scripts/run_grounding.py output
     └── <run_name>/                         # scripts/evaluate_grounding.py output
         ├── config.json
         ├── metrics.json
         ├── predictions.csv
-        ├── failure_analysis.csv            # manual, written after reviewing failures
-        └── samples/                        # good/medium/fail visualizations
+        ├── comparison.csv                  # Day 3 only (--reranker spatial)
+        ├── failure_analysis.csv            # Day 2, manual, after reviewing failures
+        ├── analysis.md                     # Day 3, manual, after reviewing comparison.csv
+        └── samples/                        # good/medium/fail, or improved/regressed/unchanged
 scripts/                  # CLI entry points
 src/
-├── data/                 # schemas, box utilities, RefCOCO loader
+├── data/                  # schemas, box utilities, RefCOCO loader
 ├── common/                # shared utilities (errors, etc.)
-├── grounding/             # GroundingModel interface, Grounding DINO adapter, eval/viz
-└── evaluation/            # grounding metrics (IoU, recall, etc.)
+├── grounding/              # GroundingModel interface, Grounding DINO adapter,
+│                           # expression_parser.py + spatial_reranker.py (Day 3), eval/viz
+└── evaluation/             # grounding metrics (IoU, recall, etc.)
 tests/                    # pytest suite
 ```
 
@@ -234,3 +238,93 @@ Full run artifacts (predictions.csv, metrics.json, visualizations) live under
   RefCOCO-specific training has been done, by design (Day 2 scope).
 - **CPU inference is much slower** (not benchmarked here); expect this to be
   the bottleneck for any real-time on-rover use without a GPU.
+
+---
+
+## Day 3 — Spatial/ordinal reranker
+
+Day 2's dominant failure mode was **wrong instance, right category**:
+expressions like "bottom right woman" or "2nd duck from right" get matched
+to the right kind of object, but Grounding DINO has no spatial or counting
+reasoning to pick the *correct one* among several. Day 3 adds a small,
+deterministic reranker on top of Grounding DINO's own candidates to address
+exactly that — no fine-tuning, no LLM, no new model.
+
+**Design:** `src/grounding/expression_parser.py` extracts spatial
+(left/right/top/bottom/center) and ordinal ("2nd from right") constraints
+from an expression using a fixed regex vocabulary — expressions outside it
+come back `supported=False`. `src/grounding/spatial_reranker.py` scores
+each of Grounding DINO's *already-detected, already-thresholded* candidates
+geometrically (normalized box center vs. image size) and combines that with
+the detector's own confidence:
+
+```
+final_score = confidence_weight * detector_confidence + spatial_weight * spatial_score
+```
+
+Ordinal expressions instead sort candidates left-to-right/right-to-left and
+pick the Nth directly (falling back to the original ranking, and recording
+`ordinal_unresolvable`, if fewer candidates exist than requested — never
+crashing). Unsupported expressions, single-candidate cases, and a disabled
+reranker are all no-ops that reproduce Grounding DINO's own ranking exactly
+— this is regression-tested.
+
+**Weights** live in `configs/grounding.yaml` (`confidence_weight: 0.4`,
+`spatial_weight: 0.6` by default) and can be overridden per-run with
+`--confidence-weight`/`--spatial-weight`.
+
+### Running the comparison
+
+```bash
+python scripts/evaluate_grounding.py --dataset refcoco --split val \
+  --reranker spatial \
+  --same-samples-from outputs/grounding/refcoco_val_n100_20260909_213002/predictions.csv
+```
+
+`--same-samples-from` re-evaluates exactly the (image_id, expression) pairs
+from a prior run's `predictions.csv`, so the reranker and the Day 2 baseline
+are compared on identical examples, identical checkpoint, identical
+threshold — the only variable is candidate selection. `--reranker none`
+(the default) reproduces the Day 2 script exactly, unchanged.
+
+A reranker run additionally writes:
+- `comparison.csv` — one row per sample: baseline vs. reranked box/IoU, the
+  parsed constraints, and a per-sample `result` of `IMPROVED`/`HURT`/`UNCHANGED`.
+- extra `metrics.json` fields: `reranker_applied_count`,
+  `spatial_/ordinal_/ambiguous_expression_count`,
+  `reranker_improved_/hurt_/unchanged_count`,
+  `mean_iou_improvement_when_applied`, `spatial_only_recall_at_50_*`,
+  `ordinal_only_recall_at_50_*`, `baseline_/reranked_recall_at_*`,
+  `baseline_/reranked_wrong_instance_failure_count`.
+- `samples/` visualizations bucketed by `improved`/`regressed`/`unchanged`
+  (GT in green, baseline pick in red, reranked pick in cyan) instead of Day
+  2's absolute good/medium/fail buckets.
+- `analysis.md` (written manually after reviewing the comparison) with the
+  full interpretation.
+
+### Result (same 100 RefCOCO val samples as the Day 2 baseline)
+
+| Metric | Baseline | Reranker | Delta |
+|---|---:|---:|---:|
+| Recall@0.5 | 0.47 | 0.61 | **+0.14** |
+| Recall@0.75 | 0.41 | 0.55 | **+0.14** |
+| Mean top-1 IoU | 0.490 | 0.613 | **+0.123** |
+| Spatial-only Recall@0.5 (n=50) | 0.34 | 0.62 | **+0.28** |
+| Ordinal-only Recall@0.5 (n=2) | 0.50 | 0.50 | 0.00 |
+| Wrong-instance failures | 19 | 5 | **-14** |
+
+Reranking changed the top-1 pick on 15/100 samples — **all 15 improved,
+zero regressed**. The motivating motorcycle-style case is fixed directly:
+*"motorcycle on left"* went from IoU 0.00 (wrong motorcycle, tied
+confidence) to IoU 0.98 (correct one, same underlying detections). Full
+writeup: `outputs/grounding/refcoco_val_n100_spatial_reranker_20260911_015615/analysis.md`
+(gitignored; rerun the command above to regenerate).
+
+**Caveats:** only 100 samples and only 15 actually reranked — "zero
+regressions" is encouraging, not a guarantee at scale; the full val split
+should be run before relying on this in a larger pipeline. Ordinal
+reasoning has only 2 samples to judge from here and remains untested at
+scale. A few remaining failures are outside this feature's scope entirely
+(reading text like "N177XY plane", attribute judgments like "bare legs",
+or vocabulary gaps like "topmost" not being in the supported word list) —
+see `analysis.md` for the full breakdown.

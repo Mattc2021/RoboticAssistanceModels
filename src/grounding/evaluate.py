@@ -7,11 +7,14 @@ from dataclasses import dataclass
 from data.schemas import GroundingSample
 from evaluation.grounding_metrics import recall_at
 from grounding.base import GroundingModel
-from grounding.inference import InferenceResult, run_inference
+from grounding.expression_parser import ExpressionStatus, classify_expression
+from grounding.inference import InferenceResult, RerankerFn, run_inference
 
 # IoU bucket boundaries for visualization/failure-analysis selection.
 GOOD_IOU_THRESHOLD = 0.75
 MEDIUM_IOU_THRESHOLD = 0.25
+
+_IOU_TIE_EPSILON = 1e-9
 
 
 @dataclass(frozen=True)
@@ -20,9 +23,20 @@ class EvaluationResults:
     metrics: dict
 
 
-def run_evaluation(model: GroundingModel, samples: list[GroundingSample]) -> EvaluationResults:
-    """Run `model` over every sample, retaining zero-detection failures."""
-    results = [run_inference(model, sample) for sample in samples]
+def run_evaluation(
+    model: GroundingModel,
+    samples: list[GroundingSample],
+    *,
+    reranker: RerankerFn | None = None,
+) -> EvaluationResults:
+    """Run `model` over every sample, retaining zero-detection failures.
+
+    Passing `reranker` reorders each sample's predictions and additionally
+    records baseline (pre-rerank) metrics for comparison; the returned
+    `metrics` dict reflects whichever ranking is active (reranked if given),
+    matching Day 2's meaning when no reranker is passed.
+    """
+    results = [run_inference(model, sample, reranker=reranker) for sample in samples]
     metrics = aggregate_metrics(results, model=model)
     return EvaluationResults(results=results, metrics=metrics)
 
@@ -134,3 +148,149 @@ def predictions_to_rows(results: list[InferenceResult]) -> list[dict]:
             }
         )
     return rows
+
+
+def _fmt_box(box) -> str:
+    return "[" + ", ".join(f"{v:.1f}" for v in box) + "]"
+
+
+def _classify_result(delta: float) -> str:
+    if delta > _IOU_TIE_EPSILON:
+        return "IMPROVED"
+    if delta < -_IOU_TIE_EPSILON:
+        return "HURT"
+    return "UNCHANGED"
+
+
+def comparison_rows(results: list[InferenceResult]) -> list[dict]:
+    """Per-sample baseline-vs-reranked comparison rows (comparison.csv).
+
+    Only samples a reranker actually ran on (i.e. `run_evaluation` was
+    called with `reranker=...`) produce a row.
+    """
+    rows = []
+    for r in results:
+        if r.reranking_result is None or r.baseline_metrics is None:
+            continue
+
+        rr = r.reranking_result
+        baseline_top = r.pre_rerank_predictions[0] if r.pre_rerank_predictions else None
+        reranked_top = r.predictions[0] if r.predictions else None
+        delta = r.metrics.top1_iou - r.baseline_metrics.top1_iou
+
+        rows.append(
+            {
+                "image_id": r.sample.image_id,
+                "expression": r.sample.expression,
+                "expression_type": classify_expression(r.sample.expression, rr.constraints).value,
+                "baseline_top1_iou": r.baseline_metrics.top1_iou,
+                "reranked_top1_iou": r.metrics.top1_iou,
+                "iou_delta": delta,
+                "baseline_selected_candidate": _fmt_box(baseline_top.bbox_xyxy) if baseline_top else None,
+                "reranked_selected_candidate": _fmt_box(reranked_top.bbox_xyxy) if reranked_top else None,
+                "reranker_applied": rr.reranking_applied,
+                "parsed_horizontal": rr.constraints.horizontal,
+                "parsed_vertical": rr.constraints.vertical,
+                "parsed_ordinal": rr.constraints.ordinal,
+                "parsed_ordinal_direction": rr.constraints.ordinal_direction,
+                "detector_confidence": rr.detector_confidence,
+                "spatial_score": rr.spatial_score,
+                "final_score": rr.final_score,
+                "result": _classify_result(delta),
+            }
+        )
+    return rows
+
+
+def _wrong_instance_count(results: list[InferenceResult], metric_attr: str) -> int:
+    """Samples where the correct box was detected (best_iou>=0.5) but not ranked top-1."""
+    count = 0
+    for r in results:
+        metrics = getattr(r, metric_attr)
+        if metrics is not None and metrics.best_iou >= 0.5 and metrics.top1_iou < 0.5:
+            count += 1
+    return count
+
+
+def reranker_metrics(results: list[InferenceResult]) -> dict:
+    """Day 3 comparison metrics; empty dict if no sample used a reranker."""
+    with_rerank = [r for r in results if r.reranking_result is not None and r.baseline_metrics is not None]
+    if not with_rerank:
+        return {}
+
+    applied = [r for r in with_rerank if r.reranking_result.reranking_applied]
+    spatial = [
+        r
+        for r in with_rerank
+        if r.reranking_result.constraints.ordinal is None
+        and (r.reranking_result.constraints.horizontal or r.reranking_result.constraints.vertical or r.reranking_result.constraints.center)
+    ]
+    ordinal = [r for r in with_rerank if r.reranking_result.constraints.ordinal is not None]
+    ambiguous = [
+        r
+        for r in with_rerank
+        if classify_expression(r.sample.expression, r.reranking_result.constraints) == ExpressionStatus.AMBIGUOUS
+    ]
+
+    deltas = [r.metrics.top1_iou - r.baseline_metrics.top1_iou for r in with_rerank]
+    improved = sum(1 for d in deltas if d > _IOU_TIE_EPSILON)
+    hurt = sum(1 for d in deltas if d < -_IOU_TIE_EPSILON)
+    unchanged = len(deltas) - improved - hurt
+
+    applied_deltas = [
+        r.metrics.top1_iou - r.baseline_metrics.top1_iou for r in with_rerank if r.reranking_result.reranking_applied
+    ]
+
+    def recall_subset(subset: list[InferenceResult], threshold: float, attr: str) -> float:
+        ious = [getattr(r, attr).top1_iou for r in subset]
+        return recall_at(ious, threshold)
+
+    baseline_ious = [r.baseline_metrics.top1_iou for r in with_rerank]
+    reranked_ious = [r.metrics.top1_iou for r in with_rerank]
+
+    return {
+        "reranker_applied_count": len(applied),
+        "spatial_expression_count": len(spatial),
+        "ordinal_expression_count": len(ordinal),
+        "ambiguous_expression_count": len(ambiguous),
+        "reranker_improved_count": improved,
+        "reranker_hurt_count": hurt,
+        "reranker_unchanged_count": unchanged,
+        "mean_iou_improvement_when_applied": statistics.fmean(applied_deltas) if applied_deltas else 0.0,
+        "spatial_only_recall_at_50_baseline": recall_subset(spatial, 0.5, "baseline_metrics"),
+        "spatial_only_recall_at_50_reranked": recall_subset(spatial, 0.5, "metrics"),
+        "ordinal_only_recall_at_50_baseline": recall_subset(ordinal, 0.5, "baseline_metrics"),
+        "ordinal_only_recall_at_50_reranked": recall_subset(ordinal, 0.5, "metrics"),
+        "baseline_mean_top1_iou": statistics.fmean(baseline_ious),
+        "reranked_mean_top1_iou": statistics.fmean(reranked_ious),
+        "baseline_recall_at_50": recall_at(baseline_ious, 0.5),
+        "reranked_recall_at_50": recall_at(reranked_ious, 0.5),
+        "baseline_recall_at_75": recall_at(baseline_ious, 0.75),
+        "reranked_recall_at_75": recall_at(reranked_ious, 0.75),
+        "baseline_wrong_instance_failure_count": _wrong_instance_count(with_rerank, "baseline_metrics"),
+        "reranked_wrong_instance_failure_count": _wrong_instance_count(with_rerank, "metrics"),
+    }
+
+
+def select_comparison_examples(
+    results: list[InferenceResult],
+    *,
+    num_improved: int = 10,
+    num_regressed: int = 10,
+    num_unchanged: int = 5,
+) -> dict[str, list[InferenceResult]]:
+    """Bucket reranked results by IoU delta for side-by-side visualization."""
+    with_rerank = [r for r in results if r.reranking_result is not None and r.baseline_metrics is not None]
+
+    def delta(r: InferenceResult) -> float:
+        return r.metrics.top1_iou - r.baseline_metrics.top1_iou
+
+    improved = sorted((r for r in with_rerank if delta(r) > _IOU_TIE_EPSILON), key=delta, reverse=True)
+    regressed = sorted((r for r in with_rerank if delta(r) < -_IOU_TIE_EPSILON), key=delta)
+    unchanged = [r for r in with_rerank if abs(delta(r)) <= _IOU_TIE_EPSILON]
+
+    return {
+        "improved": improved[:num_improved],
+        "regressed": regressed[:num_regressed],
+        "unchanged": unchanged[:num_unchanged],
+    }

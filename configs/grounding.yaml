@@ -1,0 +1,8 @@
+# Default weights for the spatial/ordinal reranker
+# (src/grounding/spatial_reranker.py). Override any of these on the CLI:
+# scripts/evaluate_grounding.py --confidence-weight / --spatial-weight.
+grounding:
+  reranker:
+    enabled: true
+    confidence_weight: 0.4
+    spatial_weight: 0.6

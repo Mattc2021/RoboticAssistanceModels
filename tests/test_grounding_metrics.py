@@ -114,3 +114,20 @@ def test_evaluate_sample_successful_detection():
     assert metrics.success_50 is True
     assert metrics.success_75 is True
     assert metrics.num_false_positives == 0
+
+
+def test_top1_iou_assume_sorted_trusts_given_order():
+    # Regression test: a reranker that reorders candidates by something
+    # other than confidence must have that order respected, not silently
+    # overridden by re-sorting on raw confidence.
+    gt = (0.0, 0.0, 10.0, 10.0)
+    predictions = [
+        pred((0.0, 0.0, 10.0, 10.0), score=0.4),  # reranked to #1, perfect match
+        pred((20.0, 20.0, 30.0, 30.0), score=0.9),  # highest confidence, no overlap
+    ]
+    assert top1_iou(gt, predictions, assume_sorted=False) == 0.0  # default: still confidence-ranked
+    assert top1_iou(gt, predictions, assume_sorted=True) == pytest.approx(1.0)
+
+    metrics = evaluate_sample(gt, predictions, latency_ms=5.0, assume_sorted=True)
+    assert metrics.top1_iou == pytest.approx(1.0)
+    assert metrics.success_50 is True
