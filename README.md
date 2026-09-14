@@ -77,7 +77,10 @@ copies of the sampled images (box + expression drawn on top) are saved to
 
 ```
 configs/
-└── grounding.yaml         # Day 3 reranker weights (confidence_weight, spatial_weight)
+├── grounding.yaml         # reranker weights (Day 3) + reranker_v2/tracking settings (Day 3.75/4.75)
+└── datasets.yaml          # Day 4.75: machine-readable dataset registry (see docs/datasets.md)
+docs/
+└── datasets.md            # Day 4.75: dataset rationale/strategy (companion to configs/datasets.yaml)
 datasets/
 ├── raw/                  # manually-acquired source data (gitignored, see above)
 ├── processed/            # derived data (gitignored)
@@ -99,13 +102,18 @@ outputs/
         ├── samples/                        # Day 2 (none) or Day 3 (spatial): good/medium/fail
         │                                   # or improved/regressed/unchanged
         └── visualizations/                 # Day 3.5+: improvements/, regressions/
-└── live_grounding/                     # Day 4 live-camera sessions (gitignored)
-    └── session_<timestamp>/
-        ├── session_log.csv             # one row per ok/fail judgment
-        ├── live_metrics.json           # scripts/summarize_live_session.py output
-        └── screenshots/<timestamp>/    # raw.jpg, annotated.jpg, info.json (S key)
-scripts/                  # CLI entry points, incl. live_grounding.py (Day 4)
-│                         # and summarize_live_session.py
+├── live_grounding/                     # Day 4 live-camera sessions (gitignored, pre-tracking)
+│   └── session_<timestamp>/
+│       ├── session_log.csv             # one row per ok/fail judgment
+│       ├── live_metrics.json           # scripts/summarize_live_session.py output
+│       └── screenshots/<timestamp>/    # raw.jpg, annotated.jpg, info.json (S key)
+└── live_tracking/                      # Day 4.75: live_grounding.py now writes here (gitignored)
+    └── tracking_<timestamp>/
+        ├── config.yaml, frames.csv, events.csv, failures.csv, summary.json
+        ├── screenshots/<timestamp>/    # raw.jpg, annotated.jpg, info.json (S key)
+        └── videos/session.mp4
+scripts/                  # CLI entry points: live_grounding.py (Day 4.75, tracking-integrated),
+│                         # summarize_live_session.py (Day 4), summarize_tracking_session.py (Day 4.75)
 src/
 ├── data/                  # schemas, box utilities, RefCOCO loader
 ├── common/                # shared utilities (errors, etc.)
@@ -113,7 +121,9 @@ src/
 │                           # expression_parser.py (v1 frozen + v2 additive),
 │                           # spatial_reranker.py (frozen) + spatial_reranker_v2.py,
 │                           # candidate_filter.py (Day 3.75), eval/viz
-└── evaluation/             # grounding metrics (IoU, recall, oracle recall, etc.)
+├── evaluation/             # grounding metrics (IoU, recall, oracle recall, etc.)
+└── tracking/               # Day 4.75: base_tracker.py, opencv_tracker.py (CSRT),
+                             # target_manager.py (state machine + TargetObservation), metrics.py
 tests/                    # pytest suite
 ```
 
@@ -575,32 +585,6 @@ actual achieved values are printed at startup since they're camera-dependent),
 rover itself), `--max-frames N` (auto-exit after N inference cycles —
 used for automated testing; also useful for a scripted/headless run).
 
-### What I could verify myself, and what needs you
-
-I don't have a physical camera pointed at a real scene in this environment
-(a camera device is enumerable and returns frames, but they're solid black —
-no lighting/objects set up here) or hands to arrange a physical test scene.
-What I verified directly:
-- the app loads the model once, opens the camera, runs the full
-  detect→filter→suppress→rerank pipeline, renders both overlay modes, saves
-  screenshots with correct JSON sidecars, and exits cleanly, using
-  `--max-frames`/`--no-display` for bounded automated runs (including
-  against the real, if blank, camera feed)
-- `summarize_live_session.py`'s metrics computation, against synthetic
-  session data
-- 26 unit tests covering terminal-command parsing, overlay rendering,
-  screenshot saving, and the summarizer's metrics math (150 tests total)
-
-**What still needs a real run on your machine**: sections 10-13 and 17 of
-the Day 4 spec — building an actual physical test scene (backpack, water
-bottle, shoe, chair, book, cup, person, with duplicates for instance
-disambiguation), running the spatial/attribute/known-failure test commands
-against it, and the ~50-100 command live evaluation. Run
-`python scripts/live_grounding.py --camera 0`, work through those prompts,
-type `ok`/`fail <category>` after each, then run the summarizer. I can't
-fabricate that data — it requires your camera, your room, and your
-judgment call on each result.
-
 ### Day 4 questions
 
 Answerable only after that real session (see `outputs/live_grounding/session_<timestamp>/live_metrics.json`
@@ -612,3 +596,148 @@ detections flicker frame-to-frame (and is tracking needed); are color
 attributes reliable; is the model ready for the rover camera; and what's
 a detector failure vs. a reranker failure. Record the answers here or in
 a session-specific `analysis.md` once you've run it.
+
+**Update:** a real 5-command session now exists
+(`outputs/live_grounding/session_20260914_001821/`, not committed) —
+"silver coin", "blue scissors" (correctly picked over a second, white pair
+of scissors in the same frame), "water bottle", "green water bottle",
+"plaque", all marked SUCCESS. Latency (148-183ms inference) matched the
+RefCOCO benchmark closely, color-attribute discrimination worked on a real
+multi-instance case, and object categories well outside COCO's 80 classes
+(a coin, a plaque) were still found. This is a genuinely encouraging early
+signal, not the full 50-100 command evaluation the spec calls for — n=5,
+one room, informal. Still open: the full test matrix, flicker/tracking
+need, and systematic failure characterization.
+
+---
+
+## Day 4.75 — Persistent target tracking + dataset registry
+
+Extends the live pipeline so a selected target can be acquired once,
+tracked across frames without rerunning Grounding DINO every frame,
+detected as lost, and reacquired — instead of Day 4's independent
+per-frame inference. Also adds a project-wide dataset registry.
+
+### Tracking architecture
+
+```
+prompt → Grounding DINO → Day 3.75 reranker → tracker (CSRT) → target
+                ↑                                    │
+                └──────── periodic verification ──────┘
+                              (every ~500ms)
+```
+
+- `src/tracking/base_tracker.py` — a `TargetTracker` interface
+  (`initialize`/`update`/`reset`/`active`) so the app never depends on one
+  tracker implementation.
+- `src/tracking/opencv_tracker.py` — `OpenCVCSRTTracker`, the spec's
+  preferred starting point (accuracy/robustness over raw FPS; tracker
+  comparison is explicitly out of scope for this pass). Requires
+  `opencv-contrib-python`, not plain `opencv-python` — CSRT/KCF live in the
+  contrib module.
+- `src/tracking/target_manager.py` — the state machine: `NO_TARGET →
+  ACQUIRING → TRACKING ⇄ VERIFYING → LOST → REACQUIRING`. Grounding DINO
+  only runs on acquisition, periodic verification (re-seeding the tracker
+  with a fresh box to correct drift when a candidate is IoU-consistent with
+  where the tracker thinks the target is), and reacquisition after loss —
+  not every frame. A new prompt always resets the tracker and starts a
+  fresh `target_id`; reacquisition after temporary loss keeps the *same*
+  `target_id`. `TargetObservation` is the stable perception→navigation
+  contract (with `depth_m`/`position_*_xyz` fields reserved, unused, for
+  the future RGB-D stage); `StepInfo` carries the extra per-frame
+  diagnostics (latencies, verification/reacquisition flags, jitter,
+  identity-switch) for logging without bloating that contract.
+- `src/tracking/metrics.py` — frame-to-frame bbox jitter (normalized center
+  displacement) and identity-switch detection (a discontinuous jump: low
+  IoU *and* large displacement between consecutive observations of the
+  same `target_id`).
+
+**Verified without physical hardware**: 21 tests directly exercise the
+state machine with a scripted fake detector and fake tracker (acquisition
+success/failure, tracking continuing without DINO within the verification
+interval, verification confirming and re-seeding the tracker, verification
+mismatches falling back to the tracker then eventually declaring the
+target lost, repeated tracker failure → LOST, reacquisition preserving
+`target_id`, prompt changes resetting everything, degenerate/tiny boxes
+correctly rejected) plus 5 tests against the real CSRT tracker (init,
+follow a moving synthetic object, reset). This class of logic is exactly
+what's hardest to debug live, so it's covered here rather than only in
+front of a camera. One real bug this caught: CSRT's `init()` requires
+integer pixel coordinates, not floats — would have crashed the instant
+tracking was actually exercised.
+
+### Running it
+
+```bash
+python scripts/live_grounding.py --camera 0 --prompt "green water bottle"
+python scripts/summarize_tracking_session.py outputs/live_tracking/tracking_<timestamp>
+```
+
+Same terminal/window controls as Day 4 (type a new prompt or `ok`/`fail
+<category>` in the terminal; `s`/`d`/`q` in the video window). Tracking
+config (`--tracking-enabled`, `--semantic-verification-interval-ms`,
+`--max-failed-updates`, `--verification-iou-threshold`,
+`--min-valid-box-size`) defaults from `configs/grounding.yaml`'s new
+`tracking:` section (500ms verification interval, 3 failed updates before
+declaring loss — matching the spec's defaults, not tuned).
+
+Each session now writes a richer directory:
+
+```
+outputs/live_tracking/tracking_<timestamp>/
+├── config.yaml          # exact run configuration
+├── frames.csv           # one row per frame: state, bbox, source, latencies,
+│                         # verification/reacquisition flags, jitter, identity_switch
+├── events.csv           # state transitions, identity switches, prompt changes
+├── failures.csv         # manual ok/fail judgments (same convention as Day 4)
+├── summary.json          # scripts/summarize_tracking_session.py output
+├── screenshots/<ts>/     # raw.jpg, annotated.jpg, info.json (S key)
+└── videos/session.mp4    # annotated video of the whole session
+```
+
+`summarize_tracking_session.py` computes: acquisition success/latency/
+failed-detection rate, target retention rate, lost-target rate (per
+acquisition), identity-switch rate, mean track duration, tracker FPS/
+latency, reacquisition success rate/timing/DINO-calls-required, bbox
+jitter (mean/P95), center-coordinate variance, and DINO/tracker/
+effective-update compute figures (calls-per-sec, P50/P95 latency, FPS) —
+14 tests verify each computation against constructed data.
+
+### What's real vs. what still needs a physical session
+
+Same limitation as Day 4: no physical camera scene exists in this
+environment (blank feed). Verified: model loads, camera opens, the full
+acquire→track→verify→reacquire pipeline runs against the real (blank) feed
+via `--max-frames`/`--no-display`, `frames.csv`/`events.csv`/`config.yaml`/
+video all write correctly, and the summarizer produces plausible output
+end-to-end. **What hasn't happened**: the spec's 100-200 sequence
+real-world test matrix (single/multi-object, same-category duplicates,
+spatial/attribute language, camera movement, occlusion, target movement) —
+that needs your camera, your objects, and a person running the session,
+same as Day 4. Unlike Day 4, though, there's now a real (if small) data
+point in hand: the 5-command session found in `outputs/live_grounding/`
+(see the Day 4 section above) — informal and pre-tracking, but genuine
+real-world evidence the underlying grounding pipeline works before the
+tracker was even added.
+
+### Dataset registry
+
+`configs/datasets.yaml` (machine-readable: name/status/license/paths/tasks
+per dataset) and `docs/datasets.md` (the rationale — why each exists, how
+they relate, known gaps) now track every dataset planned or in use across
+the whole project, not just what's been touched so far: RefCOCO family,
+the two custom live-session datasets, COCO 2014, and the not-yet-started
+REVERIE/HM3D/Habitat/LeRobot/physical-rover-demonstration datasets for
+later phases. Two gaps worth knowing about, documented in `docs/datasets.md`
+rather than silently glossed over: there's no promotion pipeline from a raw
+session directory into a curated `datasets/custom/` set yet, and no
+aggregation pipeline pulling failures from Day 2/3.5/3.75/live-session logs
+into the planned hard-negative dataset.
+
+### Explicitly not done (per spec)
+
+Depth, 3D localization, ROS, Nav2, speech recognition, motor control,
+SLAM, VLA, TensorRT/Jetson optimization, multi-object tracking. Those are
+separate milestones; Day 4.75's only job was proving persistent
+single-target tracking works without requiring semantic inference on every
+frame.

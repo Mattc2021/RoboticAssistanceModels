@@ -1,0 +1,303 @@
+# Dataset registry for the Seeing-Eye Rover project.
+#
+# Machine-readable inventory of every dataset planned or in use. See
+# docs/datasets.md for the human-readable rationale behind each entry (why
+# it exists, what it's for, what it's NOT for).
+#
+# Status values: PLANNED, DOWNLOADING, AVAILABLE, VALIDATED, IN_USE, DEPRECATED,
+# plus COLLECTING (an intentional addition to the base 6: for datasets built
+# incrementally from our own live sessions rather than downloaded/generated
+# in one shot -- PLANNED would understate real progress already made,
+# DOWNLOADING doesn't fit semantically).
+#
+# `local_path` reflects what is *actually on disk in this repo* where
+# known -- not the aspirational layout. Where the real on-disk layout
+# differs from a "clean" future layout, that's called out in `notes`
+# rather than silently renamed (renaming would break the tested Day 1
+# loader in src/data/refcoco.py).
+
+datasets:
+  - name: RefCOCO
+    type: referring_expression_grounding
+    source: https://github.com/lichengunc/refer (unc partition)
+    status: IN_USE
+    license: "Derived from COCO 2014 (CC BY 4.0 annotations); images retain their original Flickr licenses"
+    download_method: manual (see README "Dataset setup"); parsed by src/data/refcoco.py
+    local_path: datasets/raw/refcoco/refcoco/{instances.json, refs(unc).p}
+    tasks: [referring_expression_comprehension, spatial_language_evaluation, candidate_ranking_evaluation]
+    modalities: [rgb_image, natural_language, bounding_box]
+    annotations: bounding boxes + referring expressions (train/val/testA/testB)
+    expected_size: "~50k referring expressions, ~19,994 images"
+    used_for: [grounding_dino_evaluation, reranker_development_day3, reranker_v2_development_day3_75]
+    project_phase: "Day 1-3.75"
+    notes: >
+      Loaded via the raw refer-toolkit format directly (not TFDS's ref_coco
+      builder -- that requires pycocotools to decode masks we don't use).
+      This is the dataset all Day 2/3/3.5/3.75 benchmark numbers are from.
+
+  - name: RefCOCO+
+    type: referring_expression_grounding
+    source: https://github.com/lichengunc/refer (unc partition)
+    status: IN_USE
+    license: "Derived from COCO 2014 (CC BY 4.0 annotations); images retain their original Flickr licenses"
+    download_method: manual (see README "Dataset setup"); parsed by src/data/refcoco.py
+    local_path: datasets/raw/refcoco/refcoco+/{instances.json, refs(unc).p}
+    tasks: [referring_expression_comprehension, appearance_language_evaluation]
+    modalities: [rgb_image, natural_language, bounding_box]
+    annotations: bounding boxes + referring expressions (train/val/testA/testB)
+    expected_size: "~49.8k referring expressions"
+    used_for: [grounding_dino_evaluation_day2]
+    project_phase: "Day 2 (100-sample run); full-split run not yet done"
+    notes: >
+      Spatial-location words are intentionally restricted in this dataset's
+      collection protocol, so it stresses appearance/attribute language
+      (color, clothing, object description) rather than left/right/top/bottom
+      -- useful for testing whether the model understands descriptions
+      instead of leaning on spatial words. Local folder is named "refcoco+"
+      (matching the real refer-toolkit convention), not "refcoco_plus".
+
+  - name: RefCOCOg
+    type: referring_expression_grounding
+    source: https://github.com/lichengunc/refer (umd partition)
+    status: IN_USE
+    license: "Derived from COCO 2014 (CC BY 4.0 annotations); images retain their original Flickr licenses"
+    download_method: manual (see README "Dataset setup"); parsed by src/data/refcoco.py
+    local_path: datasets/raw/refcoco/refcocog/{instances.json, refs(umd).p}
+    tasks: [referring_expression_comprehension, long_expression_evaluation]
+    modalities: [rgb_image, natural_language, bounding_box]
+    annotations: bounding boxes + longer, richer referring expressions (train/val/test)
+    expected_size: "~49.8k referring expressions"
+    used_for: [grounding_dino_evaluation_day2]
+    project_phase: "Day 2 (100-sample run); full-split run not yet done"
+    notes: >
+      Longer, more natural expressions than RefCOCO/RefCOCO+ (e.g. "the man
+      wearing the dark shirt standing beside the table") -- closest of the
+      three to realistic user commands. Scored highest of the three in the
+      Day 2 zero-shot baseline (Recall@0.5 0.61 vs. 0.47/0.52).
+
+  - name: Custom Rover Grounding Dataset
+    type: custom_referring_expression_grounding
+    source: internal (live_grounding.py sessions)
+    status: COLLECTING
+    license: internal
+    download_method: n/a -- generated locally by scripts/live_grounding.py
+    local_path: "outputs/live_grounding/session_<timestamp>/ (raw sessions); not yet promoted into datasets/custom/grounding/"
+    tasks: [real_world_grounding_evaluation, domain_shift_measurement]
+    modalities: [rgb_image, natural_language, bounding_box, human_judgment]
+    annotations: prompt, selected bbox, detector confidence, reranker score, human ok/fail judgment + failure category
+    expected_size: "target 200-500 manually verified images; 5 judged commands collected so far (2026-09-14, pre-tracking)"
+    used_for: [real_world_grounding_evaluation, future_finetuning_if_justified]
+    project_phase: "Day 4 (started); Day 4.75 adds tracking-aware sessions"
+    notes: >
+      A real 5-command session exists (outputs/live_grounding/session_20260914_001821/):
+      "silver coin", "blue scissors" (correctly distinguished from a second,
+      white pair of scissors in frame), "water bottle", "green water bottle",
+      "plaque" -- all marked SUCCESS by the user. This is a promising early
+      signal, not a validated benchmark (n=5, informal, one room). No
+      promotion pipeline from raw session directories into a curated
+      datasets/custom/grounding/ set exists yet -- that's a gap, not done.
+
+  - name: Custom Rover Tracking Dataset
+    type: custom_tracking_sequences
+    source: internal (live_grounding.py sessions, Day 4.75 tracking mode)
+    status: COLLECTING
+    license: internal
+    download_method: n/a -- generated locally by scripts/live_grounding.py
+    local_path: "outputs/live_tracking/tracking_<timestamp>/ (frames.csv, events.csv, failures.csv, screenshots/, videos/); not yet promoted into datasets/custom/tracking/"
+    tasks: [tracking_evaluation, identity_switch_analysis, jitter_analysis, reacquisition_evaluation]
+    modalities: [rgb_video, natural_language, per_frame_bbox, tracker_state]
+    annotations: per-frame TargetObservation (state, source, bbox, confidence) + per-frame stability/identity-switch metrics
+    expected_size: "target 100-200 sequences (5-20s each); 0 collected as of this entry (infrastructure just built, no physical test scene run yet)"
+    used_for: [tracking_evaluation, future_finetuning_if_justified]
+    project_phase: "Day 4.75"
+    notes: >
+      Infrastructure (src/tracking/, live_grounding.py, summarize_tracking_session.py)
+      is built and unit-tested, but the actual 100-200 sequence real-world
+      test matrix (spec sections 10-17 equivalent) has not been run -- that
+      needs a physical camera, objects, and a human running the session.
+
+  - name: COCO 2014
+    type: object_detection_source_images
+    source: https://cocodataset.org
+    status: AVAILABLE
+    license: "CC BY 4.0 (annotations); images have per-image Flickr licenses"
+    download_method: manual (see README "Dataset setup")
+    local_path: datasets/raw/coco/train2014/
+    tasks: [dependency_for_refcoco_family]
+    modalities: [rgb_image]
+    annotations: none used directly (RefCOCO's own instances.json carries what's needed)
+    expected_size: "~82,783 train2014 images (only ~19,994 are referenced by RefCOCO)"
+    used_for: [refcoco_dependency]
+    project_phase: "Day 1"
+    notes: >
+      Not a separate training objective -- tracked only because the
+      RefCOCO/RefCOCO+/RefCOCOg image files ARE COCO 2014 train images.
+
+  - name: REVERIE
+    type: vision_language_navigation
+    source: https://github.com/YuankaiQi/REVERIE
+    status: PLANNED
+    license: unknown (check upstream repo before use)
+    download_method: not yet determined
+    local_path: null
+    tasks: [language_guided_remote_object_search, navigation_instructions, embodied_object_grounding]
+    modalities: [rgb_image, natural_language, navigation_graph]
+    annotations: object-search instructions + target annotations within Matterport3D environments
+    expected_size: unknown
+    used_for: [task_structure_reference, research_comparison]
+    project_phase: "not started"
+    notes: >
+      Use for task/instruction structure and comparison only. Do not adopt
+      the old REVERIE/Matterport3D simulator stack as a project dependency
+      unless a specific need is identified -- it is a heavy, aging
+      dependency chain.
+
+  - name: HM3D Semantics
+    type: 3d_indoor_environment
+    source: https://aihabitat.org/datasets/hm3d/
+    status: PLANNED
+    license: "HM3D research/non-commercial license (requires signing an agreement with Matterport)"
+    download_method: not yet determined (requires HM3D access agreement)
+    local_path: null
+    tasks: [semantic_navigation, simulation, object_search_episode_generation]
+    modalities: [3d_mesh, semantic_labels]
+    annotations: semantic room/object labels over 3D scans
+    expected_size: "1,000 building-scale 3D scans (full HM3D-Semantics release)"
+    used_for: [habitat_simulation, environment_diversity_for_vla_data]
+    project_phase: "not started -- planned for when simulation work begins"
+    notes: Provides the environments needed to generate simulated rover navigation demonstrations.
+
+  - name: Habitat ObjectNav / Habitat Episodes
+    type: navigation_episodes
+    source: https://github.com/facebookresearch/habitat-lab
+    status: PLANNED
+    license: MIT (habitat-lab); episode/scene data licensed separately (see HM3D above)
+    download_method: not yet determined
+    local_path: null
+    tasks: [object_goal_navigation, expert_path_generation]
+    modalities: [rgb_image, depth, pose, navigation_graph]
+    annotations: expert navigation paths to object-goal targets
+    expected_size: unknown
+    used_for: [rover_demonstration_generation, navigation_benchmarking, vla_episode_generation]
+    project_phase: "not started -- planned for when simulation work begins"
+    notes: Expected to seed generated Habitat rover demonstrations (see below).
+
+  - name: Generated Habitat Rover Demonstrations
+    type: generated_vla_episodes
+    source: internal (generated from Habitat + an expert planner)
+    status: PLANNED
+    license: internal
+    download_method: n/a -- to be generated, not downloaded
+    local_path: datasets/generated/habitat_demonstrations/
+    tasks: [vla_training_data]
+    modalities: [rgb_image, depth, pose, velocity, natural_language, action]
+    annotations: RGB, depth, pose, velocity, language instruction, action [v, omega], episode success
+    expected_size: unknown -- TBD once simulation work starts
+    used_for: [smolvla_training]
+    project_phase: "not started"
+    notes: >
+      One of the primary planned VLA training datasets. Will be written into
+      the project's canonical LeRobot-compatible format. Depends on HM3D +
+      Habitat ObjectNav above.
+
+  - name: LeRobot Reference Dataset (lerobot/svla_so100_pickplace)
+    type: robotics_policy_reference_data
+    source: https://huggingface.co/datasets/lerobot/svla_so100_pickplace
+    status: PLANNED
+    license: check HuggingFace dataset card before use
+    download_method: huggingface_hub / lerobot dataset loader (once LeRobot is installed)
+    local_path: datasets/raw/lerobot/
+    tasks: [pipeline_validation_only]
+    modalities: [rgb_image, robot_state, action]
+    annotations: teleoperated pick-place demonstrations on the SO-100 arm
+    expected_size: unknown
+    used_for: [verify_lerobot_install, verify_dataset_loading, verify_smolvla_training, verify_checkpoints_and_inference]
+    project_phase: "not started"
+    notes: >
+      PIPELINE VALIDATION ONLY. Not semantically representative of the
+      rover (different robot, different task). Do not use results on this
+      dataset as evidence the rover VLA works.
+
+  - name: LeRobot Community Datasets
+    type: robotics_policy_reference_data
+    source: https://huggingface.co/lerobot
+    status: PLANNED
+    license: varies per dataset -- check individually
+    download_method: huggingface_hub / lerobot dataset loader
+    local_path: datasets/raw/lerobot/
+    tasks: [pretraining_exploration, dataset_format_testing]
+    modalities: [rgb_image, robot_state, action]
+    annotations: varies per dataset
+    expected_size: unknown
+    used_for: [optional_pretraining_exploration]
+    project_phase: "not started, optional"
+    notes: Only add a specific community dataset after identifying a clear benefit. Do not bulk-download.
+
+  - name: Custom Physical Rover Demonstrations
+    type: teleoperation_vla_episodes
+    source: internal (human teleoperation on the physical rover)
+    status: PLANNED
+    license: internal
+    download_method: n/a -- to be recorded, not downloaded
+    local_path: datasets/custom/rover_demonstrations/
+    tasks: [vla_training_data]
+    modalities: [rgb_image, depth, robot_state, action, natural_language]
+    annotations: >
+      observation.images.front, observation.depth.front,
+      observation.state (x, y, yaw, linear/angular velocity),
+      action (commanded linear/angular velocity), task instruction,
+      plus target class/attributes, environment, lighting, occlusion,
+      success/failure, operator, control source
+    expected_size: "target ~50 initial episodes, expanding to ~200 if needed"
+    used_for: [smolvla_training_primary]
+    project_phase: "future -- high priority once the physical rover exists"
+    notes: Expected to become the most important VLA training dataset once the rover is operational.
+
+  - name: Modular Navigation Demonstrations
+    type: expert_generated_vla_episodes
+    source: internal (classical perception + Nav2 expert, once built)
+    status: PLANNED
+    license: internal
+    download_method: n/a -- to be generated
+    local_path: datasets/generated/classical_expert/
+    tasks: [vla_training_data]
+    modalities: [rgb_image, depth, robot_state, action, natural_language]
+    annotations: same schema as Custom Physical Rover Demonstrations
+    expected_size: unknown
+    used_for: [smolvla_training_secondary_source]
+    project_phase: future
+    notes: >
+      Once the classical perception + Nav2 system works, use it as a second
+      (non-human) expert-demonstration source alongside teleoperation.
+
+  - name: Failure / Hard-Negative Dataset
+    type: curated_failure_cases
+    source: internal (every project stage contributes)
+    status: PLANNED
+    license: internal
+    download_method: n/a -- curated from other stages' failures
+    local_path: datasets/processed/hard_negatives/
+    tasks: [targeted_finetuning_candidate_data]
+    modalities: [rgb_image, natural_language, bounding_box, failure_category]
+    annotations: wrong-category/wrong-instance/failed detections, attribute/spatial failures, tracking identity switches, reacquisition failures, navigation failures
+    expected_size: grows continuously
+    used_for: [future_targeted_finetuning]
+    project_phase: "not started -- no promotion pipeline from per-stage failure logs (e.g. failures.csv) into this set exists yet"
+    notes: >
+      Every stage already produces its own failure log (Day 2's
+      failure_analysis.csv, Day 3.5/3.75's regressions.csv,
+      live_grounding.py's failures.csv) -- this dataset is meant to
+      aggregate the interesting ones, but that aggregation step is not
+      built yet.
+
+datasets_splits_registry:
+  status: PLANNED
+  local_path: datasets/splits/
+  notes: >
+    datasets/splits/ exists as an empty placeholder (__init__.py only) from
+    initial scaffolding -- no actual split-definition logic yet. When
+    built, must split by episode / physical object instance / environment /
+    scene configuration, never by randomly shuffling frames from the same
+    sequence across train/test. Key evaluation dimensions to eventually
+    support: seen room + seen object, seen room + unseen placement, unseen
+    language paraphrase, unseen physical object instance, unseen environment.
