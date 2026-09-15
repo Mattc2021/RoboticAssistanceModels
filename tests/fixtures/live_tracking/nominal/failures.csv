@@ -1,0 +1,3 @@
+timestamp,prompt,target_id,state,bbox,detector_confidence,reranker_score,outcome,failure_type,num_competing_objects
+2026-09-14T10:00:00+00:00,red backpack,1,TRACKING,"[302.0, 301.0, 401.0, 501.0]",,,SUCCESS,,1
+2026-09-14T10:00:10+00:00,blue scissors,2,ACQUIRING,,,,FAILURE,NO_DETECTION,2
