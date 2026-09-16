@@ -741,3 +741,136 @@ SLAM, VLA, TensorRT/Jetson optimization, multi-object tracking. Those are
 separate milestones; Day 4.75's only job was proving persistent
 single-target tracking works without requiring semantic inference on every
 frame.
+
+## Day 5 — Dataset promotion, hard-negative aggregation, and validation
+
+Builds the data infrastructure layer that turns Day 2–4.75's raw experiment
+outputs into curated, versioned datasets — **without touching any of the
+Day 4/4.75 perception code that produces those outputs.** `src/tracking/`,
+`src/grounding/`, and `scripts/live_grounding.py`'s core pipeline are
+untouched; Day 5 only reads their output files (`frames.csv`, `events.csv`,
+`session_log.csv`, `failures.csv`, `config.yaml`) and may import their
+already-stable functions read-only (e.g. `extract_target_noun`). This is
+purely the data foundation layer — no new model, no fine-tuning.
+
+### Promotion
+
+```bash
+python scripts/promote_session.py --session outputs/live_grounding/session_<ts> \
+    --dataset grounding --output datasets/custom/grounding [--dry-run] [--media-mode reference|copy]
+python scripts/promote_session.py --session outputs/live_tracking/tracking_<ts> \
+    --dataset tracking --output datasets/custom/tracking
+```
+
+- `src/data/schemas.py` gains `DATASET_SCHEMA_VERSION` and three new
+  record types (`GroundingSampleRecord`, `TrackingSequenceRecord`,
+  `TrackingFrameRecord`) — added alongside the existing Day 1
+  `GroundingSample`, which is untouched.
+- `src/data/promotion.py` does the actual conversion. Raw `outputs/`
+  session directories are treated as **immutable** — promotion only reads
+  from them, never writes into them. Every ID is **deterministic**
+  (`make_stable_id`: a truncated SHA256 of the record's identifying
+  fields), not a random UUID — re-running promotion on the same session
+  produces the exact same IDs, which is what makes promotion **idempotent**:
+  run it twice on the same session and the second run reports 0 new
+  records, not duplicates.
+- **Never silently repairs invalid data.** A malformed bounding box (e.g.
+  `x2 < x1`) is reported as a warning and written with that field empty —
+  never coordinate-swapped, clamped, or guessed. Missing required source
+  files (`frames.csv` for tracking, `session_log.csv` for grounding) fail
+  promotion outright.
+- `--dry-run` reports exactly what would be written without writing
+  anything. `--media-mode reference` (default) stores a cheap
+  `path#frame_index=N` pointer into the source video; `--media-mode copy`
+  extracts the actual frame via OpenCV, falling back to a warning (not a
+  crash) if extraction fails.
+
+### Hard-negative aggregation
+
+```bash
+python scripts/aggregate_failures.py --outputs outputs/ --output datasets/custom/hard_negatives
+```
+
+`src/data/hard_negatives.py` scans every known failure-log format across
+every stage (Day 2's `failure_analysis.csv`, Day 3.5/3.75's
+`regressions(_v2).csv`, Day 4's `session_log.csv` FAILURE rows, Day 4.75's
+`failures.csv`) and canonicalizes each stage's own failure vocabulary into
+one shared taxonomy (`NO_DETECTION`, `WRONG_INSTANCE`, `WRONG_CATEGORY`,
+`SPATIAL_FAILURE`, `ATTRIBUTE_FAILURE`, `ORDINAL_FAILURE`, `BAD_BOX`,
+`PARTIAL_PARSE`, `TRACKING_LOSS`, `IDENTITY_SWITCH`,
+`REACQUISITION_FAILURE`, `UNKNOWN`) while preserving the original label.
+The same underlying failure independently observed by more than one stage
+merges into **one** canonical record with a multi-stage `observed_in`
+provenance tuple, instead of double-counting.
+
+**Real bug found while validating this against real data**: the first
+implementation matched failure labels by exact string only, which
+classified 100% of real records as `UNKNOWN` — Day 2's `failure_category`
+column holds short lowercase phrases ("spatial-relation confusion") while
+Day 3.5/3.75's `failure_reason` holds full sentences ("incorrect category
+filtering: a spurious off-category detection..."), and neither matched an
+exact-match dict. Fixed with a two-tier matcher: an exact-match fast path
+for already-canonical short labels, plus an ordered substring/keyword match
+against lowercased free text for everything else.
+
+**Real run against this repo's actual `outputs/`**: 145 hard negatives, 13
+of them merged from more than one stage (including the exact "the goat on
+the right" / image 391229 case from the Day 3.5 analysis, now one record
+with `observed_in=[day_3_5, day_3_75]`). 118/145 canonicalize to `UNKNOWN`
+— confirmed correct, not a bug: most of Day 3.5's 126 regression rows were
+never manually root-caused with a `failure_reason` in the first place.
+
+### Validation
+
+```bash
+python scripts/validate_data.py --path datasets/custom/grounding --type grounding [--summary]
+python scripts/validate_data.py --status   # registry-wide status table
+```
+
+`src/data/validation.py` checks: malformed bounding boxes, missing media
+files, duplicate IDs (WARNING if the duplicate rows are identical, ERROR if
+they conflict), and tracking-sequence continuity — a target temporarily
+going out of view mid-sequence is allowed, but a `target_id` change, a
+prompt change, or a non-monotonic timestamp within one sequence is an
+ERROR. **The registry's `status` field is never hand-edited to
+`VALIDATED`** — only a clean `validate_data.py` run determines that.
+
+### Splitting
+
+`src/data/splitting.py` assigns whole **group-key values**
+(`sequence_id`/`session_id`/`environment_id`/`object_instance_id`/
+`sample_id`) to a split via a deterministic SHA256-based hash fraction —
+never a per-record coin flip. Every record sharing a group key lands in
+the same split, so frames from one tracking sequence can never be split
+across train/val/test.
+
+### Verification
+
+Everything was exercised end-to-end against a synthetic fixture
+(`tests/fixtures/live_tracking/nominal/` — acquisition, tracking, temporary
+loss, reacquisition, an identity switch; fixtures are for software
+verification only, never fabricated experimental results) and, separately,
+against this repo's own real `outputs/` data for the grounding and
+hard-negative pipelines. The one real grounding session
+(`outputs/live_grounding/session_20260914_001821/`) is now promoted into
+`datasets/custom/grounding/` and passes validation with 0 errors/warnings.
+52 new tests (`tests/data/test_stable_ids.py`, `test_promotion.py`,
+`test_validation.py`, `test_hard_negatives.py`, `test_splitting.py`) — 232
+total, zero regressions to the existing 180.
+
+`datasets/custom/` is gitignored, same as `outputs/` — it's a generated,
+reproducible artifact of running the promotion/aggregation scripts against
+`outputs/`, not something to check in.
+
+### Explicitly not done (per spec)
+
+Fine-tuning, Habitat, HM3D, LeRobot, SmolVLA, ROS, Nav2, depth/3D
+localization, Jetson optimization, multi-object tracking. Day 5's only job
+was the data foundation — real training work starts Day 6.
+
+### Remaining gap
+
+Zero real tracking sequences exist to promote, since the Day 4.75 physical
+test scene still hasn't been run (see the Day 4.75 section above) — the
+tracking promotion/validation path is verified in software only, against
+the synthetic fixture, until that session happens.

@@ -79,42 +79,56 @@ datasets:
     type: custom_referring_expression_grounding
     source: internal (live_grounding.py sessions)
     status: COLLECTING
+    schema_version: "1.0"
+    validator: "scripts/validate_data.py --type grounding"
     license: internal
-    download_method: n/a -- generated locally by scripts/live_grounding.py
-    local_path: "outputs/live_grounding/session_<timestamp>/ (raw sessions); not yet promoted into datasets/custom/grounding/"
+    download_method: "scripts/promote_session.py --session <raw session dir> --dataset grounding --output datasets/custom/grounding"
+    local_path: "outputs/live_grounding/session_<timestamp>/ (raw, immutable); datasets/custom/grounding/ (promoted, gitignored -- regenerate via promote_session.py)"
     tasks: [real_world_grounding_evaluation, domain_shift_measurement]
     modalities: [rgb_image, natural_language, bounding_box, human_judgment]
     annotations: prompt, selected bbox, detector confidence, reranker score, human ok/fail judgment + failure category
-    expected_size: "target 200-500 manually verified images; 5 judged commands collected so far (2026-09-14, pre-tracking)"
+    expected_size: "target 200-500 manually verified images; 5 judged commands promoted so far (session_20260914_001821, pre-tracking)"
     used_for: [real_world_grounding_evaluation, future_finetuning_if_justified]
-    project_phase: "Day 4 (started); Day 4.75 adds tracking-aware sessions"
+    project_phase: "Day 4 (collected); Day 5 (promotion pipeline built + run on the one real session)"
     notes: >
       A real 5-command session exists (outputs/live_grounding/session_20260914_001821/):
       "silver coin", "blue scissors" (correctly distinguished from a second,
       white pair of scissors in frame), "water bottle", "green water bottle",
       "plaque" -- all marked SUCCESS by the user. This is a promising early
-      signal, not a validated benchmark (n=5, informal, one room). No
-      promotion pipeline from raw session directories into a curated
-      datasets/custom/grounding/ set exists yet -- that's a gap, not done.
+      signal, not a validated benchmark (n=5, informal, one room). Day 5's
+      promote_session.py has been run on this session for real
+      (datasets/custom/grounding/, 5 samples, validate_data.py reports 0
+      errors/warnings) -- do not hand-edit status to VALIDATED, only
+      validate_data.py's own report determines that. image_path is
+      intentionally null for every promoted sample: Day 4's session_log.csv
+      has no reliable way to fuzzy-match a screenshot file to a specific
+      judged command, and Day 5 does not guess -- an honest gap, not a bug.
 
   - name: Custom Rover Tracking Dataset
     type: custom_tracking_sequences
     source: internal (live_grounding.py sessions, Day 4.75 tracking mode)
     status: COLLECTING
+    schema_version: "1.0"
+    validator: "scripts/validate_data.py --type tracking"
     license: internal
-    download_method: n/a -- generated locally by scripts/live_grounding.py
-    local_path: "outputs/live_tracking/tracking_<timestamp>/ (frames.csv, events.csv, failures.csv, screenshots/, videos/); not yet promoted into datasets/custom/tracking/"
+    download_method: "scripts/promote_session.py --session <raw session dir> --dataset tracking --output datasets/custom/tracking"
+    local_path: "outputs/live_tracking/tracking_<timestamp>/ (frames.csv, events.csv, failures.csv, screenshots/, videos/); datasets/custom/tracking/ (promoted, gitignored -- regenerate via promote_session.py)"
     tasks: [tracking_evaluation, identity_switch_analysis, jitter_analysis, reacquisition_evaluation]
     modalities: [rgb_video, natural_language, per_frame_bbox, tracker_state]
     annotations: per-frame TargetObservation (state, source, bbox, confidence) + per-frame stability/identity-switch metrics
-    expected_size: "target 100-200 sequences (5-20s each); 0 collected as of this entry (infrastructure just built, no physical test scene run yet)"
+    expected_size: "target 100-200 sequences (5-20s each); 0 real sequences collected as of this entry (no physical test scene run yet)"
     used_for: [tracking_evaluation, future_finetuning_if_justified]
-    project_phase: "Day 4.75"
+    project_phase: "Day 4.75 (tracking code); Day 5 (promotion + validation pipeline built, exercised end-to-end against a synthetic fixture)"
     notes: >
       Infrastructure (src/tracking/, live_grounding.py, summarize_tracking_session.py)
       is built and unit-tested, but the actual 100-200 sequence real-world
-      test matrix (spec sections 10-17 equivalent) has not been run -- that
-      needs a physical camera, objects, and a human running the session.
+      test matrix has not been run -- that needs a physical camera, objects,
+      and a human running the session. Day 5's promote_tracking_session()/
+      validate_tracking_dataset() were verified end-to-end against a
+      synthetic fixture (tests/fixtures/live_tracking/nominal/, covering
+      acquisition, tracking, temporary loss, reacquisition, and an identity
+      switch) -- not run on real data yet since none exists. Do not confuse
+      that fixture with real evidence; it is software verification only.
 
   - name: COCO 2014
     type: object_detection_source_images
@@ -273,31 +287,49 @@ datasets:
   - name: Failure / Hard-Negative Dataset
     type: curated_failure_cases
     source: internal (every project stage contributes)
-    status: PLANNED
+    status: COLLECTING
+    schema_version: "1.0"
+    validator: "scripts/validate_data.py --type hard_negatives"
     license: internal
-    download_method: n/a -- curated from other stages' failures
-    local_path: datasets/processed/hard_negatives/
+    download_method: "scripts/aggregate_failures.py --outputs outputs/ --output datasets/custom/hard_negatives"
+    local_path: "datasets/custom/hard_negatives/ (promoted, gitignored -- regenerate via aggregate_failures.py from outputs/, which is immutable)"
     tasks: [targeted_finetuning_candidate_data]
     modalities: [rgb_image, natural_language, bounding_box, failure_category]
     annotations: wrong-category/wrong-instance/failed detections, attribute/spatial failures, tracking identity switches, reacquisition failures, navigation failures
-    expected_size: grows continuously
+    expected_size: "145 hard negatives as of Day 5, aggregated from real outputs/ (Day 2 failure_analysis.csv, Day 3.5/3.75 regressions(_v2).csv, Day 4 session_log.csv); grows as later stages/sessions run"
     used_for: [future_targeted_finetuning]
-    project_phase: "not started -- no promotion pipeline from per-stage failure logs (e.g. failures.csv) into this set exists yet"
+    project_phase: "Day 5 -- aggregation + canonical failure-taxonomy + cross-stage dedup pipeline built and run on real data"
     notes: >
       Every stage already produces its own failure log (Day 2's
-      failure_analysis.csv, Day 3.5/3.75's regressions.csv,
-      live_grounding.py's failures.csv) -- this dataset is meant to
-      aggregate the interesting ones, but that aggregation step is not
-      built yet.
+      failure_analysis.csv, Day 3.5/3.75's regressions(_v2).csv,
+      live_grounding.py's session_log.csv/failures.csv). Day 5's
+      aggregate_failures() discovers all of them, canonicalizes each
+      stage's own failure-label vocabulary into one shared taxonomy, and
+      deduplicates the same underlying RefCOCO failure when it is
+      independently observed by more than one stage (e.g. "the goat on the
+      right", image 391229, observed in both day_3_5 and day_3_75, merges
+      into one record with observed_in=[day_3_5, day_3_75] rather than
+      counting twice). Real run: 145 records, 13 merged from >1 stage.
+      Most (118/145) canonicalize to UNKNOWN -- this is correct, not a
+      classification bug: most of Day 3.5's 126 regression rows were never
+      manually root-caused with a failure_reason in the first place (only
+      ~7-13 were, during the original Day 3.5/3.75 analysis).
 
 datasets_splits_registry:
-  status: PLANNED
-  local_path: datasets/splits/
+  status: COLLECTING
+  local_path: datasets/splits/ (split manifests, written per dataset via scripts/create_splits.py)
   notes: >
-    datasets/splits/ exists as an empty placeholder (__init__.py only) from
-    initial scaffolding -- no actual split-definition logic yet. When
-    built, must split by episode / physical object instance / environment /
-    scene configuration, never by randomly shuffling frames from the same
-    sequence across train/test. Key evaluation dimensions to eventually
-    support: seen room + seen object, seen room + unseen placement, unseen
-    language paraphrase, unseen physical object instance, unseen environment.
+    Day 5 built src/data/splitting.py: split_by_group() assigns whole GROUP
+    KEY VALUES (sequence_id / session_id / environment_id /
+    object_instance_id / sample_id) to a split via a deterministic
+    SHA256-based hash fraction, never a per-record coin flip -- every
+    record sharing a group key is guaranteed to land in the same split, so
+    frames from one tracking sequence can never be split across
+    train/val/test. Tested (tests/data/test_splitting.py): sequence-level
+    no-leakage, full group coverage, determinism across runs, and
+    round-tripping the split manifest through YAML. Not yet run against a
+    real promoted dataset (the real datasets are still small -- 5 grounding
+    samples, 0 real tracking sequences -- too small to split meaningfully
+    yet). Key evaluation dimensions to eventually support: seen room + seen
+    object, seen room + unseen placement, unseen language paraphrase,
+    unseen physical object instance, unseen environment.
