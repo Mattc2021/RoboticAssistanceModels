@@ -223,8 +223,3 @@ datasets/raw/coco/
 datasets/processed/tfds/
 outputs/
 
-# Day 5: promoted/aggregated datasets are generated artifacts, reproducible
-# by re-running scripts/promote_session.py / aggregate_failures.py against
-# outputs/ -- not checked in, same as outputs/ itself.
-datasets/custom/
-
