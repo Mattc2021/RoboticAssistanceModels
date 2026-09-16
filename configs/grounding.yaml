@@ -16,13 +16,3 @@ grounding:
     center_mode: cluster_2d  # or horizontal_cluster
     enable_candidate_filter: true
     enable_subregion_suppression: true
-
-# Day 4.75 (src/tracking/target_manager.py). Keeps Grounding DINO off the
-# hot path between acquisition/verification/reacquisition -- see
-# TrackingConfig for what each of these controls.
-tracking:
-  enabled: true
-  semantic_verification_interval_ms: 500
-  max_failed_updates: 3
-  verification_iou_threshold: 0.3
-  min_valid_box_size: 4.0

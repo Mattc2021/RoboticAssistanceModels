@@ -9,4 +9,4 @@ numpy
 transformers>=4.40
 accelerate
 tqdm
-opencv-contrib-python
+opencv-python
