@@ -1,0 +1,26 @@
+frames:
+  map: map
+  robot: base_link
+  camera: camera_depth_optical_frame
+
+topics:
+  detections: /seeing_eye/target_detection
+  depth_image: /camera/depth/image_rect_raw
+  camera_info: /camera/depth/camera_info
+  localized_target: /seeing_eye/target_point
+  navigation_goal: /goal_pose
+  map: /map
+  robot_pose: /amcl_pose
+
+localization:
+  min_depth_m: 0.15
+  max_depth_m: 10.0
+  center_fraction: 0.5
+  minimum_valid_pixels: 4
+  minimum_detection_confidence: 0.25
+
+navigation:
+  goal_frame: map
+  max_goal_distance_m: 25.0
+  goal_timeout_seconds: 60.0
+  stop_distance_m: 0.75
