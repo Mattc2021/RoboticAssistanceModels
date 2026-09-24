@@ -1,0 +1,42 @@
+# Descriptive record of what the physical rover actually carries -- not
+# driver code. Nothing under src/vla/ imports a sensor SDK because of this
+# file; it exists so the project has one place recording hardware reality,
+# and so src/vla/hardware.py can assert the Day 6 architecture boundary
+# (LiDAR/IMU are never a VLA input) against something concrete instead of
+# a comment.
+#
+# sensor_id values stay null until the actual Jetson Orin bring-up
+# determines which physical camera maps to which CSI sensor -- never guess
+# that mapping ahead of the real hardware.
+
+compute:
+  platform: jetson_orin_nano
+
+cameras:
+  model: waveshare_imx219_83_stereo
+
+  front_left:
+    enabled: true
+    sensor_id: null
+    role: primary_vla_camera
+
+  front_right:
+    enabled: true
+    sensor_id: null
+    role: auxiliary_camera
+
+  baseline_m: 0.060
+
+imu:
+  model: icm20948
+  enabled: true
+  vla_input: false
+
+lidar:
+  model: slamtec_rplidar_c1
+  enabled: true
+  owner: navigation
+  vla_input: false
+
+vla:
+  primary_camera: front_left

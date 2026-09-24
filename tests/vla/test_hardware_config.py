@@ -1,0 +1,124 @@
+"""Tests configs/hardware.yaml loading, and the architecture boundary it's
+meant to guarantee: LiDAR/IMU never reach the VLA model, the action space
+stays 2-D, and front_left is the primary camera. These are exactly the
+three assertions the spec calls out explicitly -- kept as real, executable
+tests rather than only a comment.
+"""
+from pathlib import Path
+
+import pytest
+
+from vla.hardware import CameraSpec, HardwareConfig, DEFAULT_HARDWARE_CONFIG_PATH, load_hardware_config
+
+
+def test_default_hardware_config_path_points_at_real_file():
+    assert DEFAULT_HARDWARE_CONFIG_PATH.is_file()
+
+
+def test_hardware_config_loads_expected_values():
+    config = load_hardware_config()
+    assert config.compute_platform == "jetson_orin_nano"
+    assert config.camera_model == "waveshare_imx219_83_stereo"
+    assert config.baseline_m == pytest.approx(0.060)
+    assert config.imu_model == "icm20948"
+    assert config.lidar_model == "slamtec_rplidar_c1"
+    assert config.lidar_owner == "navigation"
+
+
+def test_sensor_ids_are_null_until_orin_bringup():
+    config = load_hardware_config()
+    assert config.front_left.sensor_id is None
+    assert config.front_right.sensor_id is None
+
+
+def test_camera_roles():
+    config = load_hardware_config()
+    assert config.front_left.role == "primary_vla_camera"
+    assert config.front_right.role == "auxiliary_camera"
+    assert config.front_left.enabled is True
+    assert config.front_right.enabled is True
+
+
+# --- the architecture boundary itself -----------------------------------------
+
+
+def test_lidar_is_not_a_vla_input():
+    config = load_hardware_config()
+    assert config.lidar_vla_input is False
+
+
+def test_imu_is_not_a_vla_input():
+    config = load_hardware_config()
+    assert config.imu_vla_input is False
+
+
+def test_primary_camera_is_front_left():
+    config = load_hardware_config()
+    assert config.primary_camera == "front_left"
+
+
+def test_hardware_config_rejects_lidar_as_vla_input():
+    with pytest.raises(ValueError):
+        HardwareConfig(
+            compute_platform="jetson_orin_nano", camera_model="x", baseline_m=0.06,
+            front_left=CameraSpec(True, None, "primary_vla_camera"),
+            front_right=CameraSpec(True, None, "auxiliary_camera"),
+            imu_model="icm20948", imu_enabled=True, imu_vla_input=False,
+            lidar_model="slamtec_rplidar_c1", lidar_enabled=True, lidar_owner="navigation",
+            lidar_vla_input=True, primary_camera="front_left",
+        )
+
+
+def test_hardware_config_rejects_wrong_primary_camera():
+    with pytest.raises(ValueError):
+        HardwareConfig(
+            compute_platform="jetson_orin_nano", camera_model="x", baseline_m=0.06,
+            front_left=CameraSpec(True, None, "primary_vla_camera"),
+            front_right=CameraSpec(True, None, "auxiliary_camera"),
+            imu_model="icm20948", imu_enabled=True, imu_vla_input=False,
+            lidar_model="slamtec_rplidar_c1", lidar_enabled=True, lidar_owner="navigation",
+            lidar_vla_input=False, primary_camera="front_right",
+        )
+
+
+def test_no_lidar_sdk_import_anywhere_under_src_vla():
+    """Static guard: nothing under src/vla/ imports the RPLIDAR SDK. The
+    model name string ('slamtec_rplidar_c1') legitimately appears as
+    config data in hardware.py/tests -- this only flags an actual import
+    statement."""
+    vla_src = Path(__file__).resolve().parents[2] / "src" / "vla"
+    offending = []
+    for py_file in vla_src.glob("*.py"):
+        text = py_file.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("import rplidar") or stripped.startswith("from rplidar"):
+                offending.append(py_file.name)
+    assert offending == []
+
+
+def test_lerobot_adapter_frames_never_contain_a_lidar_key():
+    """The concrete version of `assert "lidar" not in initial_model_inputs`
+    from the spec, run against the real fixture episode's real LeRobot
+    frame output."""
+    from vla.episode import load_episode
+    from vla.lerobot_adapter import episode_to_lerobot_frames
+
+    fixture = Path(__file__).resolve().parent / "fixtures" / "simple_rover_episode"
+    episode = load_episode(fixture)
+    frames = episode_to_lerobot_frames(episode)
+    initial_model_inputs = set(frames[0].keys())
+    assert not any("lidar" in key.lower() for key in initial_model_inputs)
+
+
+def test_action_dimension_is_two():
+    from vla.schemas import ACTION_FIELDS
+    assert len(ACTION_FIELDS) == 2
+
+
+def test_vla_config_primary_camera_matches_hardware_config():
+    from vla.config import load_vla_config
+
+    hardware = load_hardware_config()
+    vla_config = load_vla_config()
+    assert vla_config.cameras[0] == hardware.primary_camera

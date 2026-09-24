@@ -6,7 +6,9 @@
   expression → predicted box) using a pretrained Grounding DINO, plus an
   evaluation pipeline against RefCOCO ground truth. No fine-tuning yet.
 
-Habitat, LeRobot, SmolVLA, ROS, and navigation are out of scope for now.
+Habitat, ROS, and a full navigation stack are still out of scope. LeRobot +
+SmolVLA are now used for VLA pipeline validation only (Day 6.0/6.5, see
+below) -- see `docs/vla.md` for what that does and doesn't mean yet.
 
 ## Environment setup
 
@@ -874,3 +876,154 @@ Zero real tracking sequences exist to promote, since the Day 4.75 physical
 test scene still hasn't been run (see the Day 4.75 section above) — the
 tracking promotion/validation path is verified in software only, against
 the synthetic fixture, until that session happens.
+
+## Day 6.0 + 6.5 — VLA pipeline validation and the rover data contract
+
+Two things built together, deliberately kept independent: does the
+external LeRobot + SmolVLA stack actually work in this environment (Day
+6.0), and what does our own rover-specific data contract look like,
+independent of that stack (Day 6.5). Full writeup: `docs/vla.md`.
+`src/grounding/`, `src/tracking/`, and `scripts/live_grounding.py` are
+untouched — Day 6 code lives entirely under `src/vla/`.
+
+### Day 6.0: proving the external stack
+
+```bash
+python scripts/vla_smoke_test.py --preflight
+python scripts/vla_smoke_test.py --run
+python scripts/vla_smoke_test.py --checkpoint outputs/vla/smoke_tests/<run>/checkpoint --inference-only
+```
+
+`lerobot==0.4.4` with the `smolvla` extra, pinned in `requirements.txt`.
+Real run against `lerobot/smolvla_base` (450,046,176 params, 99,880,992
+trainable) and the reference dataset `lerobot/svla_so100_pickplace` (50
+episodes, 19,631 frames — **pipeline validation only, not rover-representative,
+see `configs/datasets.yaml`'s `smolvla_reference` entry**): dataset loads
+and inspects correctly, model loads on CUDA (1,153.8MB, 35.5s), forward
+pass (loss 817.30, finite), backward pass (10 steps, nonzero gradients),
+a 100-step mini-training run (loss 866.19→492.73, informational only),
+checkpoint save, and — critically — **reload and inference from a genuinely
+separate process** (not just the same Python session), producing a finite
+`[1, 6]` action. Every stage passed; see `docs/vla.md` for the full report
+and `outputs/vla/smoke_tests/<run>/summary.json`.
+
+**Two real environment-breaking bugs found and fixed, worth repeating for
+any future `pip install`**: installing `lerobot[smolvla]` silently
+downgrades `torch`/`torchvision` to CPU-only builds (a transitive
+dependency pulls plain PyPI `torch`) and pulls in `opencv-python-headless`,
+which corrupts this project's `opencv-contrib-python` install (both ship a
+top-level `cv2` module) and silently drops the CSRT tracker Day 4.75
+depends on. Caught immediately by re-running the full test suite right
+after installing — 3 tracking tests failed with `AttributeError: module
+'cv2' has no attribute 'TrackerCSRT_create'`. Fixed by reinstalling the
+CUDA torch build and reinstalling `opencv-contrib-python` cleanly; both
+fixes are now documented directly in `requirements.txt` so a future
+install doesn't rediscover this the hard way. **Lesson: any fresh `pip
+install` in this project needs a full `pytest` run immediately after, not
+just an import check** — both breakages imported fine and only failed
+tests that actually exercised CUDA/CSRT caught them.
+
+**A third real bug, inside the model itself**: using this checkpoint on
+this dataset without configuring `delta_timestamps` (action chunking)
+crashes deep inside `SmolVLAPolicy.forward()`'s attention-mask construction
+with a confusing shape-mismatch error, not an obviously-relevant one.
+SmolVLA trains on a *chunk* of 50 future actions per sample (flow
+matching), not a single timestep — `lerobot_train.py` resolves this via
+`resolve_delta_timestamps(cfg, ds_meta)` before building the dataset,
+which `src/vla/policy.py`'s `build_dataset()` now mirrors. Root-caused by
+monkeypatching the failing mask-construction function to print both
+tensors' shapes and noticing the 48-token difference exactly matched the
+tokenizer's max length — full account in `docs/vla.md`.
+
+### Day 6.5 (revised): the rover's own contract, matched to real hardware
+
+Revised once the actual rover hardware was documented
+(`configs/hardware.yaml`, new): two Waveshare IMX219 cameras (`front_left`
+primary, `front_right` auxiliary) and no depth sensor — so depth was
+**removed from the schema entirely**, not kept as a nullable field. The
+RPLIDAR C1 and IMU are real rover components but are
+navigation/hardware-owned and never appear in this schema.
+
+**Critical architecture rule, honored throughout**: our canonical schema
+must not depend on LeRobot. `src/vla/schemas.py` never imports `lerobot`;
+`src/vla/lerobot_adapter.py` is the only module that knows LeRobot's data
+conventions, so a future training-framework swap only touches that one
+file.
+
+- `configs/hardware.yaml` + `src/vla/hardware.py`: a descriptive record of
+  the physical rover (compute platform, camera model/roles/baseline, IMU,
+  LiDAR) — not driver code. `sensor_id` stays `null` for both cameras until
+  the real Jetson Orin bring-up determines the CSI mapping. `HardwareConfig`
+  **raises at load time** if `hardware.yaml` ever sets
+  `lidar.vla_input`/`imu.vla_input` to true or points `vla.primary_camera`
+  anywhere but `front_left` — the architecture boundary is enforced, not
+  just documented. `tests/vla/test_hardware_config.py` statically confirms
+  no file under `src/vla/` imports `rplidar`.
+- `src/vla/schemas.py`: `RoverTask` (instruction, stored verbatim),
+  `RoverState` (`[x_m, y_m, yaw_rad, linear_velocity_mps,
+  angular_velocity_radps]`), `RoverAction` (`[linear_velocity_mps,
+  angular_velocity_radps]` — the *only* learned action space; PWM/per-wheel
+  voltage/duty-cycle explicitly disallowed), `CameraObservation`
+  (`image_path` + its own `timestamp_s`), `RoverObservation` (required
+  `front_left` + optional `front_right` `CameraObservation`s, treated as
+  **independent observations, never assumed synchronized** — no depth, no
+  LiDAR, no SLAM pose, no Grounding DINO bbox), `RoverStep` (observation +
+  action only, no separate top-level timestamp), `RoverEpisodeMetadata`
+  (provenance + generalization fields), and `RoverEpisode`. Values validate
+  at construction (NaN/Inf, empty instruction) — the same fail-fast
+  philosophy as Day 5's schemas. `ROVER_EPISODE_SCHEMA_VERSION = "1.0"`,
+  versioned separately from Day 5's perception-dataset schema.
+- Units/signs are frozen and tested (`tests/vla/test_conventions.py`):
+  positive linear velocity = forward, positive angular velocity =
+  counterclockwise/left. A sign mismatch here would silently invert an
+  entire imitation dataset.
+- `src/vla/episode.py`: `save_episode`/`load_episode` (one directory per
+  episode: `metadata.yaml` + `steps.csv` + `front_left/`/`front_right/`
+  media folders — Day 5's CSV-manifest convention) and
+  `RoverEpisodeConverter`, the abstract interface every future data source
+  (Habitat, teleop, classical-navigation) will implement — none of the
+  three concrete converters exist yet, only the interface.
+- `src/vla/validation.py` + `scripts/validate_vla_dataset.py`: instruction
+  present and consistent across every step (not just assumed constant),
+  ≥1 step, primary-camera (`front_left`) media exists on disk (`front_right`
+  optional unless `--require-front-right`), state/action finite, action
+  within `configs/vla.yaml`'s `safety.action_bounds`, timestamp
+  monotonicity, episode-ID uniqueness across a dataset.
+- `src/vla/lerobot_adapter.py` (V1, single camera): maps a `RoverEpisode`
+  to LeRobot-shaped frame dicts and back using `front_left` only, as plain
+  dicts (no dependency on the `lerobot` package for this mapping) —
+  verified with a full round-trip test. `front_right` survives the round
+  trip but isn't a V1 model input; passing `cameras=("front_left",
+  "front_right")` opts it in as a second real camera key — **two-camera
+  support is a config switch, not a new schema**.
+- `tests/vla/fixtures/simple_rover_episode/`: a synthetic 4-frame episode
+  (real tiny rendered PNGs for both cameras, with independently offset
+  timestamps) — target left → turn left (`[0.0,+0.4]`), less left →
+  smaller correction (`[0.0,+0.25]`), centered → drive forward
+  (`[+0.3,0.0]`), centered+close → stop (`[0.0,0.0]`). Software
+  verification only, never training data, never reported as an
+  experimental result.
+
+99 new tests (`tests/vla/`) — 335 total (plus 5 real-GPU/network
+integration tests marked `vla_integration`, run explicitly with `pytest -m
+vla_integration`, excluded from the default `pytest` run), zero
+regressions.
+
+### Explicitly not done (per spec)
+
+Habitat/teleop/classical-navigation converter implementations, real
+episode collection, training on the synthetic fixture, navigation logic,
+LiDAR/IMU integration (navigation/hardware team's scope), actual two-camera
+training runs (the config switch exists; unused so far), physical Jetson
+Orin / IMX219 driver bring-up.
+
+### Incidental fix
+
+`src/navigation/__init__.py` imported a nonexistent `navigation.geometry`
+module (leftover from a merged branch's incomplete "Stage 4 target
+localization" PR), which broke test collection for the *entire* suite.
+Fixed the import to point at the real module (`navigation.target_localization`)
+so `pytest` could run at all. `scripts/demo_navigation.py` still references
+genuinely missing modules (`navigation.grid`, `navigation.validation`) from
+that same incomplete merge — left as-is, since building those out would
+mean implementing navigation, explicitly out of scope here.

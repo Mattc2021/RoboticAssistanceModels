@@ -10,3 +10,20 @@ transformers>=4.40
 accelerate
 tqdm
 opencv-contrib-python
+lerobot[smolvla]==0.4.4
+
+# --- Known install-order gotchas on this project (Windows + CUDA) ---
+# 1. `pip install torch` from plain PyPI is CPU-only; reinstall from the
+#    CUDA wheel index matching nvidia-smi's CUDA version, e.g.:
+#      pip install --index-url https://download.pytorch.org/whl/cu130 torch torchvision
+# 2. Installing `lerobot[smolvla]` pulls in a *CPU-only* torch/torchvision
+#    as a transitive dependency (silently downgrading a CUDA build back to
+#    CPU) AND pulls in `opencv-python-headless`, which conflicts with
+#    `opencv-contrib-python` (both ship a top-level `cv2` package; having
+#    both installed corrupts the merged install and drops CSRT). After
+#    installing/upgrading lerobot, always redo, in this order:
+#      pip install --index-url https://download.pytorch.org/whl/cu130 torch==<version> torchvision==<version> --force-reinstall --no-deps
+#      pip uninstall -y opencv-python-headless opencv-contrib-python
+#      pip install opencv-contrib-python --force-reinstall --no-deps
+#    then verify: torch.cuda.is_available() is True AND
+#    cv2.TrackerCSRT_create() works, before trusting any test run.

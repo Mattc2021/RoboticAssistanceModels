@@ -7,3 +7,7 @@ requires-python = ">=3.10"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+addopts = "-m 'not vla_integration'"
+markers = [
+    "vla_integration: requires GPU/internet/SmolVLA download; run explicitly with `pytest -m vla_integration`",
+]

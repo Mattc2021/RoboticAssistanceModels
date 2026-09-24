@@ -1,0 +1,19 @@
+episode_id: simple_rover_episode
+instruction: find the red bottle
+metadata:
+  episode_id: simple_rover_episode
+  source: synthetic_fixture
+  source_run: day6_5_fixture_generation
+  source_version: null
+  source_commit: null
+  environment_id: synthetic
+  object_category: bottle
+  object_instance_id: null
+  start_configuration_id: null
+  target_configuration_id: null
+  success: true
+  failure_reason: null
+  lighting_condition: null
+  occlusion_condition: null
+  operator: null
+  schema_version: '1.0'

@@ -1,0 +1,66 @@
+# Day 6.0/6.5 VLA configuration. Robot-specific safety limits (action
+# bounds) live here, not hard-coded into model/validation code -- they
+# should ultimately come from the robot/safety team, not be guessed.
+
+model:
+  type: smolvla
+  pretrained: lerobot/smolvla_base
+
+device:
+  preferred: cuda
+
+# Known-good reference dataset for Day 6.0's software-validation-only smoke
+# test. NOT rover training data, NOT capstone performance evidence -- see
+# docs/vla.md.
+reference_dataset:
+  repo_id: lerobot/svla_so100_pickplace
+
+# Our own rover-facing input/output contract (src/vla/schemas.py,
+# src/vla/lerobot_adapter.py). Independent of the reference_dataset above,
+# which uses its own native keys/shapes for the Day 6.0 smoke test.
+inputs:
+  cameras:
+    - front_left
+  state:
+    - x_m
+    - y_m
+    - yaw_rad
+    - linear_velocity_mps
+    - angular_velocity_radps
+  language: true
+
+outputs:
+  action:
+    - linear_velocity_mps
+    - angular_velocity_radps
+
+# Placeholder bounds -- NOT sourced from any real safety analysis yet.
+# Tighten (or loosen) these once the robot/safety team specifies real
+# limits; validate_vla_dataset.py rejects any demonstration action outside
+# whatever is configured here.
+safety:
+  action_bounds:
+    linear_velocity:
+      min: -1.0
+      max: 1.0
+    angular_velocity:
+      min: -3.14159
+      max: 3.14159
+
+training:
+  seed: 42
+  smoke_steps: 100
+  batch_size: 2       # smoke-test convenience, not a tuned training value -- adjust freely per machine
+  backward_smoke_steps: 10
+
+schema:
+  version: "1.0"
+
+# What the physical rover carries beyond today's single-camera baseline
+# (see configs/hardware.yaml for the full descriptive record). Recorded
+# here so it's visible right next to the input/output contract that
+# currently ignores it.
+hardware_features:
+  front_right_available: true
+  lidar_available: true
+  lidar_used_by_vla: false

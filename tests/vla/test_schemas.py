@@ -1,0 +1,220 @@
+import math
+
+import pytest
+
+from vla.schemas import (
+    PRIMARY_CAMERA,
+    ROVER_EPISODE_SCHEMA_VERSION,
+    SECONDARY_CAMERA,
+    CameraObservation,
+    RoverAction,
+    RoverEpisode,
+    RoverEpisodeMetadata,
+    RoverObservation,
+    RoverState,
+    RoverStep,
+    RoverTask,
+)
+
+
+def _state(**overrides):
+    values = dict(x_m=1.0, y_m=2.0, yaw_rad=0.5, linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+    values.update(overrides)
+    return RoverState(**values)
+
+
+def _camera(**overrides):
+    values = dict(image_path="front_left/frame_0.png", timestamp_s=0.0)
+    values.update(overrides)
+    return CameraObservation(**values)
+
+
+def _metadata(**overrides):
+    values = dict(episode_id="ep_1", source="synthetic_fixture")
+    values.update(overrides)
+    return RoverEpisodeMetadata(**values)
+
+
+# --- RoverTask ---------------------------------------------------------------
+
+
+def test_rover_task_valid():
+    assert RoverTask(instruction="find the red backpack").instruction == "find the red backpack"
+
+
+def test_rover_task_rejects_empty_instruction():
+    with pytest.raises(ValueError):
+        RoverTask(instruction="")
+
+
+def test_rover_task_rejects_whitespace_only_instruction():
+    with pytest.raises(ValueError):
+        RoverTask(instruction="   ")
+
+
+# --- RoverState ---------------------------------------------------------------
+
+
+def test_rover_state_valid():
+    state = _state()
+    assert state.as_vector() == (1.0, 2.0, 0.5, 0.1, 0.0)
+
+
+def test_rover_state_rejects_nan():
+    with pytest.raises(ValueError):
+        _state(x_m=math.nan)
+
+
+def test_rover_state_rejects_inf():
+    with pytest.raises(ValueError):
+        _state(angular_velocity_radps=math.inf)
+
+
+# --- RoverAction ---------------------------------------------------------------
+
+
+def test_rover_action_valid():
+    action = RoverAction(linear_velocity_mps=0.3, angular_velocity_radps=-0.2)
+    assert action.as_vector() == (0.3, -0.2)
+
+
+def test_rover_action_rejects_nan():
+    with pytest.raises(ValueError):
+        RoverAction(linear_velocity_mps=math.nan, angular_velocity_radps=0.0)
+
+
+def test_rover_action_dimension_is_always_two():
+    # RoverAction has exactly two fields by construction -- there is no way
+    # to build a wrong-dimension action, which is the point: the schema
+    # itself enforces action dimension == 2, not a downstream check.
+    action = RoverAction(linear_velocity_mps=1.0, angular_velocity_radps=1.0)
+    assert len(action.as_vector()) == 2
+
+
+# --- CameraObservation ----------------------------------------------------------
+
+
+def test_camera_observation_valid():
+    cam = _camera()
+    assert cam.image_path == "front_left/frame_0.png"
+
+
+def test_camera_observation_rejects_empty_path():
+    with pytest.raises(ValueError):
+        _camera(image_path="")
+
+
+def test_camera_observation_rejects_nonfinite_timestamp():
+    with pytest.raises(ValueError):
+        _camera(timestamp_s=math.nan)
+
+
+# --- RoverObservation / RoverStep ----------------------------------------------
+
+
+def test_rover_observation_requires_front_left():
+    obs = RoverObservation(timestamp_s=0.0, front_left=_camera(), state=_state())
+    assert obs.front_left.image_path == "front_left/frame_0.png"
+    assert obs.front_right is None
+
+
+def test_rover_observation_front_right_is_optional_and_independent():
+    left = _camera(image_path="front_left/frame_0.png", timestamp_s=0.0)
+    right = _camera(image_path="front_right/frame_0.png", timestamp_s=0.004)
+    obs = RoverObservation(timestamp_s=0.0, front_left=left, state=_state(), front_right=right)
+    # Independent timestamps -- never assumed synchronized.
+    assert obs.front_left.timestamp_s != obs.front_right.timestamp_s
+
+
+def test_rover_observation_has_no_depth_field():
+    obs = RoverObservation(timestamp_s=0.0, front_left=_camera(), state=_state())
+    assert not hasattr(obs, "depth")
+    assert not hasattr(obs, "depth_path")
+
+
+def test_rover_observation_rejects_nonfinite_timestamp():
+    with pytest.raises(ValueError):
+        RoverObservation(timestamp_s=math.nan, front_left=_camera(), state=_state())
+
+
+def test_rover_step_has_no_top_level_timestamp():
+    # Timestamp lives solely on the observation -- one source of truth.
+    obs = RoverObservation(timestamp_s=1.0, front_left=_camera(), state=_state())
+    action = RoverAction(linear_velocity_mps=0.2, angular_velocity_radps=0.0)
+    step = RoverStep(observation=obs, action=action)
+    assert not hasattr(step, "timestamp_s")
+    assert step.observation.timestamp_s == 1.0
+
+
+def test_rover_step_pairs_observation_and_action():
+    obs = RoverObservation(timestamp_s=1.0, front_left=_camera(), state=_state())
+    action = RoverAction(linear_velocity_mps=0.2, angular_velocity_radps=0.0)
+    step = RoverStep(observation=obs, action=action)
+    assert step.observation is obs
+    assert step.action is action
+
+
+def test_primary_and_secondary_camera_constants():
+    assert PRIMARY_CAMERA == "front_left"
+    assert SECONDARY_CAMERA == "front_right"
+
+
+# --- RoverEpisodeMetadata ------------------------------------------------------
+
+
+def test_metadata_requires_known_source():
+    with pytest.raises(ValueError):
+        _metadata(source="not_a_real_source")
+
+
+def test_metadata_requires_episode_id():
+    with pytest.raises(ValueError):
+        _metadata(episode_id="")
+
+
+def test_metadata_default_schema_version():
+    assert _metadata().schema_version == ROVER_EPISODE_SCHEMA_VERSION
+
+
+def test_metadata_optional_fields_default_none():
+    metadata = _metadata()
+    assert metadata.object_category is None
+    assert metadata.success is None
+
+
+# --- RoverEpisode ---------------------------------------------------------------
+
+
+def _step(t, x):
+    obs = RoverObservation(timestamp_s=t, front_left=_camera(image_path=f"front_left/frame_{t}.png", timestamp_s=t), state=_state(x_m=x))
+    action = RoverAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+    return RoverStep(observation=obs, action=action)
+
+
+def test_rover_episode_valid():
+    episode = RoverEpisode(
+        episode_id="ep_1", task=RoverTask(instruction="find the red backpack"),
+        steps=[_step(0.0, 0.0), _step(0.1, 0.1)], metadata=_metadata(episode_id="ep_1"),
+    )
+    assert len(episode.steps) == 2
+
+
+def test_rover_episode_allows_empty_steps_at_construction():
+    # Schema-level construction doesn't forbid zero steps (a converter might
+    # build one up incrementally) -- EMPTY_EPISODE is a dataset-validator
+    # check (src/vla/validation.py), not a schema-construction check.
+    episode = RoverEpisode(episode_id="ep_1", task=RoverTask(instruction="x"), steps=[], metadata=_metadata(episode_id="ep_1"))
+    assert episode.steps == []
+
+
+def test_rover_episode_rejects_episode_id_mismatch_with_metadata():
+    with pytest.raises(ValueError):
+        RoverEpisode(
+            episode_id="ep_1", task=RoverTask(instruction="x"), steps=[],
+            metadata=_metadata(episode_id="ep_2"),
+        )
+
+
+def test_rover_episode_rejects_empty_episode_id():
+    with pytest.raises(ValueError):
+        RoverEpisode(episode_id="", task=RoverTask(instruction="x"), steps=[], metadata=_metadata(episode_id=""))

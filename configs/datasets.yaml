@@ -214,23 +214,60 @@ datasets:
       the project's canonical LeRobot-compatible format. Depends on HM3D +
       Habitat ObjectNav above.
 
-  - name: LeRobot Reference Dataset (lerobot/svla_so100_pickplace)
-    type: robotics_policy_reference_data
+  - name: smolvla_reference
+    type: vla_reference
     source: https://huggingface.co/datasets/lerobot/svla_so100_pickplace
-    status: PLANNED
+    status: VALIDATED
+    schema_version: "n/a -- LeRobot's own dataset format, not ours"
+    validator: "scripts/vla_smoke_test.py --run (forward/backward/checkpoint/reload/inference all pass)"
     license: check HuggingFace dataset card before use
-    download_method: huggingface_hub / lerobot dataset loader (once LeRobot is installed)
-    local_path: datasets/raw/lerobot/
-    tasks: [pipeline_validation_only]
+    download_method: "lerobot.datasets.lerobot_dataset.LeRobotDataset('lerobot/svla_so100_pickplace')"
+    local_path: "Hugging Face Hub cache (~/.cache/huggingface) -- not stored under datasets/ in this repo"
+    tasks: [pipeline_smoke_test]
     modalities: [rgb_image, robot_state, action]
-    annotations: teleoperated pick-place demonstrations on the SO-100 arm
-    expected_size: unknown
+    annotations: teleoperated pick-place demonstrations on the SO-100 arm (2 cameras, 6-DoF state/action)
+    expected_size: "50 episodes, 19,631 frames (measured, Day 6.0)"
     used_for: [verify_lerobot_install, verify_dataset_loading, verify_smolvla_training, verify_checkpoints_and_inference]
-    project_phase: "not started"
+    project_phase: "Day 6.0 -- smoke test run against real data"
     notes: >
       PIPELINE VALIDATION ONLY. Not semantically representative of the
-      rover (different robot, different task). Do not use results on this
-      dataset as evidence the rover VLA works.
+      rover (different robot -- 6-DoF arm, not [v, omega] -- different task).
+      Do not use results on this dataset as evidence the rover VLA works;
+      see docs/vla.md for what Day 6.0 actually verified. Real finding: this
+      checkpoint/dataset pairing requires delta_timestamps-based action
+      chunking (chunk_size from SmolVLAConfig) -- a bare
+      LeRobotDataset(repo_id) without it silently returns single-timestep
+      actions and crashes deep in the model's attention-mask construction
+      with a confusing shape-mismatch error, not an obviously-relevant one.
+
+  - name: rover_vla
+    type: vla
+    source: internal (src/vla/schemas.py -- RoverEpisode)
+    status: SCHEMA_ONLY
+    schema_version: "1.0"
+    validator: "scripts/validate_vla_dataset.py --path <episode_or_dataset_dir>"
+    license: internal
+    download_method: "n/a -- produced by a RoverEpisodeConverter (src/vla/episode.py); none of Habitat/teleop/classical-nav converters are implemented yet, only the interface"
+    local_path: "datasets/custom/vla/ (not yet populated -- schema and validator exist, no real/simulated episodes yet)"
+    tasks: [imitation_learning, vla_evaluation]
+    modalities: [rgb_image_front_left, rgb_image_front_right_optional, robot_state, action, natural_language]
+    annotations: "RoverTask (instruction), RoverObservation (state + front_left/front_right CameraObservation path references, each with its own timestamp), RoverAction ([v, omega]), RoverEpisodeMetadata (provenance)"
+    expected_size: "0 real episodes -- schema/validator/adapter only as of Day 6.5"
+    used_for: [future_smolvla_finetuning]
+    project_phase: "Day 6.5 (revised) -- schema, validation, and a single-camera LeRobot adapter built and tested against a synthetic fixture only"
+    notes: >
+      Do not mark AVAILABLE until real (simulation or physical) episodes
+      exist -- same rule Day 5 established for the tracking/grounding
+      datasets. Deliberately does NOT depend on LeRobot (see docs/vla.md's
+      "critical architecture rule"): src/vla/lerobot_adapter.py is the only
+      module that knows LeRobot's data conventions, so a future training
+      framework swap would only touch that one file. Matches the real rover
+      hardware (configs/hardware.yaml): two Waveshare IMX219 cameras
+      (front_left primary, front_right auxiliary, independent timestamps,
+      never assumed synchronized) and no depth sensor -- depth was removed
+      from this schema entirely rather than kept as a nullable field, since
+      there is nothing to make optional. The RPLIDAR C1 and IMU are
+      navigation/hardware-owned and never appear in this schema.
 
   - name: LeRobot Community Datasets
     type: robotics_policy_reference_data
