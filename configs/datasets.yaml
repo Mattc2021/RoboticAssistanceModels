@@ -247,27 +247,58 @@ datasets:
     schema_version: "1.0"
     validator: "scripts/validate_vla_dataset.py --path <episode_or_dataset_dir>"
     license: internal
-    download_method: "n/a -- produced by a RoverEpisodeConverter (src/vla/episode.py); none of Habitat/teleop/classical-nav converters are implemented yet, only the interface"
-    local_path: "datasets/custom/vla/ (not yet populated -- schema and validator exist, no real/simulated episodes yet)"
+    download_method: "n/a -- produced by a RoverEpisodeConverter (src/vla/converters/); real converters so far: SimulationConverter only. Habitat/teleop/classical-nav converters are not implemented yet, only the interface"
+    local_path: "datasets/custom/vla/rover_episodes/<run_name>/ -- see rover_vla_sim_approach_v1 below for the first populated run"
     tasks: [imitation_learning, vla_evaluation]
     modalities: [rgb_image_front_left, rgb_image_front_right_optional, robot_state, action, natural_language]
     annotations: "RoverTask (instruction), RoverObservation (state + front_left/front_right CameraObservation path references, each with its own timestamp), RoverAction ([v, omega]), RoverEpisodeMetadata (provenance)"
-    expected_size: "0 real episodes -- schema/validator/adapter only as of Day 6.5"
+    expected_size: "schema/validator/adapter/writer -- see rover_vla_sim_approach_v1 for actual episode counts"
     used_for: [future_smolvla_finetuning]
-    project_phase: "Day 6.5 (revised) -- schema, validation, and a single-camera LeRobot adapter built and tested against a synthetic fixture only"
+    project_phase: "Day 6.5 (schema) through this week's Task 1-3 (writer, converter, first generated dataset)"
     notes: >
-      Do not mark AVAILABLE until real (simulation or physical) episodes
-      exist -- same rule Day 5 established for the tracking/grounding
-      datasets. Deliberately does NOT depend on LeRobot (see docs/vla.md's
-      "critical architecture rule"): src/vla/lerobot_adapter.py is the only
-      module that knows LeRobot's data conventions, so a future training
-      framework swap would only touch that one file. Matches the real rover
-      hardware (configs/hardware.yaml): two Waveshare IMX219 cameras
-      (front_left primary, front_right auxiliary, independent timestamps,
-      never assumed synchronized) and no depth sensor -- depth was removed
-      from this schema entirely rather than kept as a nullable field, since
-      there is nothing to make optional. The RPLIDAR C1 and IMU are
+      This entry describes the SCHEMA and pipeline, not any one dataset --
+      see rover_vla_sim_approach_v1 for the first real (simulated) episode
+      set. Deliberately does NOT depend on LeRobot (see docs/vla.md's
+      "critical architecture rule"): src/vla/lerobot_adapter.py and
+      src/vla/lerobot_writer.py are the only modules that know LeRobot's
+      data conventions, so a future training framework swap would only
+      touch those two files. Matches the real rover hardware
+      (configs/hardware.yaml): two Waveshare IMX219 cameras (front_left
+      primary, front_right auxiliary, independent timestamps, never assumed
+      synchronized) and no depth sensor -- depth was removed from this
+      schema entirely rather than kept as a nullable field, since there is
+      nothing to make optional. The RPLIDAR C1 and IMU are
       navigation/hardware-owned and never appear in this schema.
+
+  - name: rover_vla_sim_approach_v1
+    type: vla_simulated_demonstrations
+    source: "internal -- src/vla/sim/toy_rover_sim.py (deterministic toy simulator) + src/vla/converters/simulation.py"
+    status: AVAILABLE
+    schema_version: "1.0"
+    validator: "scripts/summarize_vla_dataset.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 --splits datasets/custom/vla/splits/approach_v1.yaml"
+    license: internal
+    download_method: "python scripts/generate_vla_demonstrations.py --count 80 --seed 42 --output datasets/custom/vla/rover_episodes/approach_v1"
+    local_path: "datasets/custom/vla/rover_episodes/approach_v1/ (RoverEpisode dirs, gitignored); datasets/custom/vla/lerobot/approach_v1/ (built LeRobot dataset, gitignored); datasets/custom/vla/splits/approach_v1.yaml (split manifest, gitignored)"
+    tasks: [imitation_learning, target_approach]
+    modalities: [rgb_image_front_left, robot_state_v_omega, action_v_omega, natural_language]
+    annotations: "expert [v, omega] from a proportional bearing/distance controller with privileged target position (kept as a per-episode privileged_metadata.json sidecar, never in the canonical observation)"
+    expected_size: "80 episodes, 3333 frames (seed=42); task scope: target visible at episode start -> approach -> stop near target"
+    used_for: [rover_vla_v1_training, rover_vla_v1_offline_evaluation]
+    project_phase: "this week's Task 3 -- first rover-relevant demonstration dataset"
+    notes: >
+      SIMULATED, NOT PHYSICAL ROVER DATA -- clearly synthetic, generated by
+      a deterministic toy simulator (2D unicycle kinematics + a
+      colored-patch image renderer + a privileged proportional controller),
+      not a claim about real-world performance. 100% of generated episodes
+      reached the stop condition within the step budget (no timeouts) at
+      seed=42. Split by whole episode (never frame) via
+      scripts/create_vla_splits.py, default group-by=episode (55/12/13
+      train/validation/test at seed=42) -- grouping by object_instance_id
+      instead is supported but leaves a split empty at this scale (only 4
+      distinct object/color combinations), so episode-level grouping is the
+      default. Model-facing state is frozen to [linear_velocity_mps,
+      angular_velocity_radps] (V1, see configs/vla.yaml) even though the
+      full canonical RoverState is retained in every RoverEpisode.
 
   - name: LeRobot Community Datasets
     type: robotics_policy_reference_data

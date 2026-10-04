@@ -81,19 +81,30 @@ def test_hardware_config_rejects_wrong_primary_camera():
         )
 
 
+FORBIDDEN_IMPORT_PREFIXES = (
+    "import rplidar", "from rplidar",
+    "import rclpy", "from rclpy",
+    "import rospy", "from rospy",
+    "import navigation", "from navigation",
+    "import serial", "from serial",  # motor-driver / raw hardware serial control
+)
+
+
 def test_no_lidar_sdk_import_anywhere_under_src_vla():
-    """Static guard: nothing under src/vla/ imports the RPLIDAR SDK. The
-    model name string ('slamtec_rplidar_c1') legitimately appears as
-    config data in hardware.py/tests -- this only flags an actual import
+    """Static guard: nothing under src/vla/ (recursively -- includes
+    converters/, sim/) imports a LiDAR SDK, ROS client library, the
+    navigation package, or a raw serial/motor-driver library. The RPLIDAR
+    model name string ('slamtec_rplidar_c1') legitimately appears as config
+    data in hardware.py/tests -- this only flags an actual import
     statement."""
     vla_src = Path(__file__).resolve().parents[2] / "src" / "vla"
     offending = []
-    for py_file in vla_src.glob("*.py"):
+    for py_file in vla_src.rglob("*.py"):
         text = py_file.read_text(encoding="utf-8")
         for line in text.splitlines():
             stripped = line.strip()
-            if stripped.startswith("import rplidar") or stripped.startswith("from rplidar"):
-                offending.append(py_file.name)
+            if any(stripped.startswith(prefix) for prefix in FORBIDDEN_IMPORT_PREFIXES):
+                offending.append(f"{py_file.relative_to(vla_src)}: {stripped}")
     assert offending == []
 
 

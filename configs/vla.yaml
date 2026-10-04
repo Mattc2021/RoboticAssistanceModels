@@ -18,13 +18,18 @@ reference_dataset:
 # Our own rover-facing input/output contract (src/vla/schemas.py,
 # src/vla/lerobot_adapter.py). Independent of the reference_dataset above,
 # which uses its own native keys/shapes for the Day 6.0 smoke test.
+#
+# `state` here is the MODEL-FACING subset, frozen for V1 -- not the full
+# canonical RoverState (which stays [x_m, y_m, yaw_rad,
+# linear_velocity_mps, angular_velocity_radps] in every RoverEpisode
+# regardless of this setting; see src/vla/schemas.py). V1 deliberately
+# excludes x_m/y_m/yaw_rad so the first learned policy can't depend on
+# localization or absolute map coordinates, and can't memorize an absolute
+# starting position instead of reacting to what it actually sees.
 inputs:
   cameras:
     - front_left
   state:
-    - x_m
-    - y_m
-    - yaw_rad
     - linear_velocity_mps
     - angular_velocity_radps
   language: true

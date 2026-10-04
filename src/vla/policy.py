@@ -22,13 +22,16 @@ class LoadedPolicy:
     gpu_memory_allocated_mb: float | None
 
 
-def build_dataset_metadata(repo_id: str):
+def build_dataset_metadata(repo_id: str, root=None):
+    """`root` selects a purely local dataset (e.g. one this project wrote
+    with src/vla/lerobot_writer.py) instead of a Hugging Face Hub repo --
+    `repo_id` is then just a local identifier, never fetched remotely."""
     from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
 
-    return LeRobotDatasetMetadata(repo_id)
+    return LeRobotDatasetMetadata(repo_id, root=root)
 
 
-def build_dataset(repo_id: str, policy_config, dataset_meta=None):
+def build_dataset(repo_id: str, policy_config, dataset_meta=None, root=None):
     """Build the LeRobotDataset with `delta_timestamps` resolved from the
     policy config -- SmolVLA (like ACT/Diffusion/pi0) trains on a *chunk* of
     `chunk_size` future actions per sample, not a single-timestep action.
@@ -40,12 +43,12 @@ def build_dataset(repo_id: str, policy_config, dataset_meta=None):
     from lerobot.datasets.factory import resolve_delta_timestamps
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    dataset_meta = dataset_meta or build_dataset_metadata(repo_id)
+    dataset_meta = dataset_meta or build_dataset_metadata(repo_id, root=root)
     delta_timestamps = resolve_delta_timestamps(policy_config, dataset_meta)
-    return LeRobotDataset(repo_id, delta_timestamps=delta_timestamps)
+    return LeRobotDataset(repo_id, root=root, delta_timestamps=delta_timestamps)
 
 
-def load_smolvla_policy(pretrained: str, repo_id: str, device) -> LoadedPolicy:
+def load_smolvla_policy(pretrained: str, repo_id: str, device, root=None) -> LoadedPolicy:
     """Load SmolVLA sized to `repo_id`'s features, with pretrained weights
     from `pretrained`, on `device`. Mirrors lerobot_train.py's own
     make_policy()/make_pre_post_processors() call pattern rather than
@@ -55,7 +58,7 @@ def load_smolvla_policy(pretrained: str, repo_id: str, device) -> LoadedPolicy:
     from lerobot.policies.smolvla.configuration_smolvla import SmolVLAConfig
 
     t0 = time.time()
-    ds_meta = build_dataset_metadata(repo_id)
+    ds_meta = build_dataset_metadata(repo_id, root=root)
 
     cfg = SmolVLAConfig(pretrained_path=pretrained, device=str(device))
     policy = make_policy(cfg, ds_meta=ds_meta)

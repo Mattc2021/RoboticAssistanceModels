@@ -8,7 +8,11 @@ def test_default_config_loads():
     assert config.model_type == "smolvla"
     assert config.pretrained == "lerobot/smolvla_base"
     assert config.cameras == ("front_left",)
-    assert config.state_fields == ("x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps")
+    # V1 model-facing state is frozen to [v, omega] -- deliberately excludes
+    # x_m/y_m/yaw_rad so the first learned policy can't depend on
+    # localization/absolute map coordinates. The full canonical RoverState
+    # (see vla.schemas.STATE_FIELDS) is unaffected by this.
+    assert config.state_fields == ("linear_velocity_mps", "angular_velocity_radps")
     assert config.action_fields == ("linear_velocity_mps", "angular_velocity_radps")
     assert config.language is True
     assert config.schema_version == "1.0"

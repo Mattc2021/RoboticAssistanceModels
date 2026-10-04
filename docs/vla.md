@@ -14,6 +14,13 @@ single `rgb_path`/nullable-`depth_path` pair to required `front_left` +
 optional `front_right` `CameraObservation`s, with depth removed from the
 schema entirely. Everything under "Day 6.5" below reflects that revision.
 
+**This week's addition**: a real, trainable data pipeline on top of that
+schema (Tasks 1-4 below) -- a LeRobot dataset writer, the first real
+`RoverEpisodeConverter`, a deterministic toy-simulator demonstration
+generator, and the first actual SmolVLA training + offline evaluation run
+on rover-shaped (not arm-shaped) data. See "This week: a trainable rover
+dataset pipeline and first training run" further down.
+
 ## Two halves, deliberately kept separate
 
 ```
@@ -330,3 +337,277 @@ logic, no LiDAR/IMU integration (navigation/hardware team's scope), no
 two-camera VLA training (the config switch exists; nobody has run it), no
 physical Jetson Orin / IMX219 driver bring-up. All deliberately deferred
 per the spec's postponed-items table.
+
+## This week: a trainable rover dataset pipeline and first training run
+
+Four tasks, in order: a real LeRobot dataset writer (Task 1), freezing the
+V1 model-facing state and the first real converter (Task 2), the first
+rover-relevant demonstration dataset (Task 3), and the first actual
+training + offline evaluation run (Task 4). Everything in this section is
+**simulated demonstration data**, not physical rover data -- see "Four
+kinds of provenance" below for how to keep that straight going forward.
+
+### Task 1: `src/vla/lerobot_writer.py` -- RoverEpisode -> real LeRobotDataset
+
+`src/vla/lerobot_adapter.py` only ever produced LeRobot-*shaped* dicts in
+memory, for fast dependency-free unit testing. `lerobot_writer.py` is the
+actual writing layer: it validates every input episode
+(`validate_episode_directory`, rejecting -- never repairing -- anything
+with an ERROR-severity issue), then uses LeRobot's own recording API
+(`LeRobotDataset.create` / `add_frame` / `save_episode`) to produce a real,
+LeRobot-reloadable dataset on disk.
+
+```bash
+python scripts/build_vla_dataset.py --episodes-dir <rover_episodes_dir> \
+    --repo-id rover/approach_v1 --output <lerobot_dataset_dir>
+```
+
+**Real LeRobot API constraint discovered and documented, worth
+remembering**: `LeRobotDataset.add_frame()` does not accept an explicit
+`"timestamp"` key in the frame dict -- `validate_frame()` rejects it as an
+unrecognized "extra feature," even though `add_frame()`'s own code pops
+`"timestamp"` from the frame *after* calling `validate_frame()`. In
+practice this means a RoverEpisode's own recorded per-step timestamps are
+**not** literally preserved in the written LeRobot dataset; LeRobot always
+recomputes `frame_index / fps`. This isn't a workaround around a bug in our
+code -- it's how `LeRobotDataset` expects a constant-rate recording to
+work, which is why `WriterConfig.fps` must match the actual intended
+sample rate (our toy simulator runs at a fixed 10Hz, so this is exact for
+Task 3's dataset; a future variable-rate source would need resampling
+before writing, not after).
+
+A second real bug (in *our* code, caught by the "optional right camera"
+test): the first version of the per-episode write loop would call
+`add_frame()` for every step, skipping only the specific steps missing a
+`front_right` observation when `front_right` was requested -- silently
+producing a truncated episode with gaps, instead of rejecting the whole
+episode. Fixed to validate camera availability across the whole episode
+*before* writing any frame of it, so an episode is either written whole or
+rejected whole, never partially.
+
+`cameras`, `state_fields`, and `action_fields` are all configurable via
+`WriterConfig` (defaults come from `configs/vla.yaml`); the *canonical*
+RoverEpisode always keeps the full state regardless of what a given writer
+config exposes. Dataset-level metadata (`rover_dataset_metadata.yaml`:
+schema version, source episode count, camera configuration, state/action
+fields, fps, git commit) and per-episode provenance
+(`rover_provenance.json`: episode_id, source, source_run, object_category,
+success, source directory) are written as sidecars next to LeRobot's own
+files -- LeRobot's schema has no generic provenance field, so this avoids
+inventing one inside it.
+
+**DoD verified for real** (`tests/vla/test_lerobot_writer.py`, including a
+`vla_integration`-marked end-to-end test): a tiny dataset built from
+`tests/vla/fixtures/simple_rover_episode/` is written, reloaded via
+`LeRobotDataset(repo_id, root=...)`, and passed through a real SmolVLA
+forward pass with a finite loss -- no schema/shape errors. 18 unit tests +
+1 integration test, deterministic-repeated-conversion included (same input
+-> byte-identical dataset metadata and frame content, run order
+independent since episode directories are always processed in sorted
+order).
+
+### Task 2: freezing V1's model-facing state, and the first real converter
+
+`configs/vla.yaml`'s `inputs.state` is now `[linear_velocity_mps,
+angular_velocity_radps]` -- **not** the full canonical `RoverState`. This
+is a model-facing-only change: `src/vla/schemas.py`'s `RoverState` is
+untouched, and every RoverEpisode still records the full
+`[x_m, y_m, yaw_rad, linear_velocity_mps, angular_velocity_radps]`. The
+reasoning: excluding `x_m`/`y_m`/`yaw_rad` from what the policy actually
+sees means the first learned policy can't depend on localization/absolute
+map coordinates, and can't degenerate into memorizing "the target is
+always near position X" instead of reacting to the image and its own
+current velocity.
+
+`src/vla/converters/simulation.py`'s `SimulationConverter` is the first
+real `RoverEpisodeConverter` implementation (the other two,
+`HabitatConverter`/`TeleopConverter`, remain interface-only). It takes a
+`SimulationEpisodeSource` (raw per-step: timestamp, task, front camera
+image, optional right image, full honest rover state, expert action, and
+a free-form `privileged` dict) and enforces the privileged/observable
+boundary at the type level: only `state` and the two images ever reach the
+canonical `RoverObservation`; `privileged` (e.g. the target's exact
+position, which a real rover would never know without solving the task
+itself) never does. It's preserved separately, if useful, via
+`save_privileged_metadata()` writing a `privileged_metadata.json` sidecar
+next to the episode -- not a new schema field, since a free-form blob has
+no place in a typed, versioned schema.
+
+The converter also validates temporal consistency (raises on
+non-monotonic/duplicate timestamps), required-field presence (raises with
+the exact missing field name), and per-episode task consistency (raises if
+any step's task string differs from the rest) -- fail-fast, matching the
+"never silently repair" rule, since converting bad source data into a
+plausible-looking RoverEpisode would be exactly that.
+
+```bash
+python scripts/convert_simulation_vla.py --source episode.json --output <rover_episode_dir>
+```
+
+14 new unit tests (`tests/vla/test_simulation_converter.py`), including an
+end-to-end check that only the configured 2-field state subset actually
+reaches a built LeRobot dataset even though the canonical episode carries
+all 5 fields.
+
+### Task 3: the first rover-relevant demonstration dataset
+
+Task scope, exactly as specified: **target is visible at episode start ->
+approach target -> stop near target**. No active search, no obstacle
+avoidance, no navigation stack. `src/vla/sim/toy_rover_sim.py` is a
+deliberately minimal, deterministic simulator built for this one purpose:
+2D unicycle kinematics (`x, y, yaw` integrated from `[v, omega]` at a fixed
+10Hz), a synthetic image renderer (a colored patch on a gray background,
+positioned by bearing and sized by distance -- not photorealistic, just
+enough for genuinely different-looking observations per episode), and a
+proportional "expert" controller that uses *privileged* exact
+bearing/distance to produce a turn-then-drive-then-stop `[v, omega]`
+trajectory. This is demonstration generation for pipeline verification,
+explicitly **not** the navigation team's production stack and **not**
+physical rover data.
+
+```bash
+python scripts/generate_vla_demonstrations.py --count 80 --seed 42 \
+    --output datasets/custom/vla/rover_episodes/approach_v1
+python scripts/create_vla_splits.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 \
+    --output datasets/custom/vla/splits/approach_v1.yaml
+python scripts/summarize_vla_dataset.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 \
+    --splits datasets/custom/vla/splits/approach_v1.yaml
+```
+
+**Real generated dataset** (seed=42): 80 episodes, 3333 frames, 100%
+reached the stop condition within the step budget (zero timeouts). Object
+category distribution: bottle 22, box 23, ball 19, cup 16 (4 distinct
+category/color combinations, 5 instruction phrasing templates per
+category). Mean trajectory duration 4.07s (2.60s-5.70s), mean sample rate
+10.00Hz exactly (by construction). Action distribution: linear velocity
+mean 0.213 m/s (max 0.4, the configured cap), angular velocity mean ~0
+(symmetric left/right sampling) with stdev 0.153 rad/s. Stop-action
+frequency 2.4% of frames (80/3333 -- exactly one stop frame per episode,
+matching the "stop once, don't idle" controller design).
+
+`scripts/create_vla_splits.py` splits by whole episode (mandatory -- reuses
+`src/data/splitting.py`'s deterministic group-hash assignment from Day 5,
+proven leak-free there already) and defaults to grouping by *episode*
+rather than by object/environment: with only 4 distinct
+category/color combinations in this dataset, grouping by object instead
+would leave a whole split empty (verified directly -- `--group-by object`
+on this dataset produces `train=41, validation=39, test=0`). The script
+detects and reports this rather than silently producing a degenerate
+split; stricter object/environment-grouped splits become meaningful once
+the catalog is larger. At seed=42, episode-level grouping gives
+`train=55, validation=12, test=13` with zero leakage (verified by
+`scripts/summarize_vla_dataset.py --splits ...` and by a dedicated pytest
+check).
+
+### Task 4: first training run and offline evaluation
+
+```bash
+python scripts/train_rover_vla.py \
+    --dataset-root datasets/custom/vla/lerobot/approach_v1 \
+    --splits datasets/custom/vla/splits/approach_v1.yaml \
+    --output outputs/vla/training/approach_v1_run1 --steps 2000 --batch-size 8 --seed 42
+
+python scripts/evaluate_rover_vla.py \
+    --checkpoint outputs/vla/training/approach_v1_run1/checkpoint \
+    --dataset-root datasets/custom/vla/lerobot/approach_v1 \
+    --splits datasets/custom/vla/splits/approach_v1.yaml --eval-split test
+```
+
+`src/vla/training.py` initializes from `lerobot/smolvla_base` and trains on
+`rover/approach_v1` (our own dataset, built by Task 1's writer from Task
+3's generated episodes) -- never on `lerobot/svla_so100_pickplace`, which
+stays pipeline-validation-only. Model inputs: `front_left` RGB, state
+`[linear_velocity_mps, angular_velocity_radps]`, language task. Model
+output: `[commanded_linear_velocity_mps, commanded_angular_velocity_radps]`.
+Action chunking uses the same `resolve_delta_timestamps(policy.config,
+ds_meta)` call Day 6.0 and Task 1 already established -- not
+reimplemented. Seed is set across `random`/`numpy`/`torch`/`torch.cuda`
+before any data loading, and the DataLoader's own shuffling uses a
+seeded `torch.Generator`, for reproducibility. Saves: `training_config.yaml`
+(all hyperparameters + resolved train-episode indices),
+`environment.json` (Python/torch/CUDA/LeRobot/transformers versions, GPU,
+git commit, `smolvla_base` checkpoint id), `training_log.csv` (per-step
+loss/latency), `checkpoint/`, and `summary.json`.
+
+**Real training run** (RTX 3090 Ti, seed=42, 2000 steps, batch size 8,
+lr=1e-5, train split: 55 episodes / 2,258 frames):
+
+- Loss: 0.0626 -> 0.0023 (median of last 10%: 0.0021).
+  **Informational only** -- this is not a claim of a useful or converged
+  policy; see the offline evaluation numbers below for an actual measure
+  of policy quality against held-out data. (For reference, this loss scale
+  is nowhere near comparable to Day 6.0's reference-dataset run, which
+  started around 700-800 on a completely different, 6-DoF action space --
+  the two are not meaningfully comparable numbers.)
+- Median step latency: 270.8ms. Peak GPU memory: 2,880.5MB. Duration:
+  697.7s (~11.6 minutes).
+- Checkpoint: `outputs/vla/training/approach_v1_run1/checkpoint/`.
+
+`src/vla/evaluation.py`'s `evaluate_offline()` reloads the checkpoint in a
+genuinely fresh call to `reload_policy_for_inference` (the same
+fresh-process guarantee Day 6.0 established, exercised here against our
+own checkpoint rather than the reference one) and compares
+`policy.predict_action_chunk()`'s first predicted action against the
+recorded expert action for every held-out frame. `predict_action_chunk` is
+used instead of `select_action` deliberately: it's stateless per call (no
+internal action queue), so held-out frames can be evaluated as ordinary
+shuffled batches instead of needing strict per-episode sequential replay.
+
+**Real offline evaluation** (test split: 13 episodes / 524 frames):
+
+| Metric | Value |
+|---|---|
+| MAE linear_velocity_mps | 0.0606 |
+| MAE angular_velocity_radps | 0.0417 |
+| Turn-direction agreement | 0.708 |
+| Motion-category (forward/reverse/stop) agreement | 0.851 |
+| Stop accuracy (on expert-stop frames) | **0.000** |
+| Mean action magnitude error | 0.0569 |
+| Mean action smoothness (consecutive-frame delta) | 0.0708 |
+| Median inference latency | 41.3ms |
+| Finite-action rate | 1.000 |
+
+Failure-category counts (524 frames total, from `failure_analysis.csv`):
+`WRONG_TURN_DIRECTION` 152 (29.0%), `OVERSHOOT` 18 (3.4%), `FAIL_TO_STOP`
+13 (2.5% -- exactly the count of expert-stop frames, consistent with
+0.000 stop accuracy), everything else (`OSCILLATION`/`COLLISION`/
+`TARGET_LOST`/`STUCK`/`LANGUAGE_CONFUSION`/`OTHER`) zero.
+
+**Honest read of this first result**: motion-category agreement (85.1%)
+is reasonable -- the policy has learned *whether* to move forward/reverse/
+stop -- but turn-direction agreement (70.8%) and especially stop accuracy
+(0.000) show it has not learned *precise* control yet. Stop accuracy
+requires simultaneously hitting `|v| <= 0.05` and `|omega| <= 0.05`, a
+strict joint threshold, and stop frames are only ~2.5% of all frames (13 of
+524, matching the training set's own 2.4% stop-frame frequency) -- a class
+imbalance a 2000-step run on 55 episodes has not overcome. This is a real,
+first, honest result, not a converged or deployable policy -- exactly what
+was scoped ("do not claim convergence or useful control based only on
+training loss"). No rollout (closed-loop, policy-driving-the-simulator)
+evaluation was run this week -- `rollout_evaluate`-style metrics
+(target-approach success rate, collision rate, path length, oscillation
+count) require the *policy's own* actions to drive `toy_rover_sim`'s
+kinematics forward, which is a meaningfully different (and not yet built)
+code path from offline action comparison. Flagged as a natural next step,
+not silently skipped.
+
+### Four kinds of provenance -- keep these straight
+
+| Kind | Example | What it's evidence of |
+|---|---|---|
+| Synthetic fixture | `tests/vla/fixtures/simple_rover_episode/` | Schema/validator/adapter software correctness only |
+| Simulated demonstration | `rover_vla_sim_approach_v1` (this week) | The training/evaluation *pipeline* works end-to-end on rover-shaped data |
+| Reference SmolVLA arm data | `lerobot/svla_so100_pickplace` (Day 6.0) | The external LeRobot+SmolVLA *framework* works in this environment |
+| Future physical rover data | not yet collected | The only thing that can ever be cited as real rover performance |
+
+None of the first three should be read as evidence the rover VLA "works" in
+any real-world sense -- only the fourth can be, once it exists.
+
+### What this week explicitly did not do
+
+No Habitat/teleop/classical-navigation converters (still interface-only),
+no rollout/closed-loop evaluation, no hyperparameter tuning, no multi-task
+or active-search scope, no physical rover data, no claim of a converged or
+deployable policy, no LiDAR/IMU/ROS/motor-driver code anywhere under
+`src/vla/` (checked by `tests/vla/test_hardware_config.py`'s static import
+guard, unaffected by anything added this week).
