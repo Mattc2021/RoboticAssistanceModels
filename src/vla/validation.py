@@ -233,3 +233,61 @@ def validate_dataset(root_dir: Path, *, action_bounds: Optional[ActionBounds] = 
         "warnings": total_warnings,
         "valid": total_errors == 0,
     }
+
+
+def validate_teleop_promoted_episode(
+    episode_dir: Path,
+    *,
+    expected_schema_version: str = ROVER_EPISODE_SCHEMA_VERSION,
+    min_usable_frames: int = 10,
+    action_bounds: Optional[ActionBounds] = None,
+) -> list[ValidationIssue]:
+    """Physical-teleop checks layered on top of validate_episode_directory.
+
+    Action bounds are enforced only when real hardware bounds are passed in.
+    None means no bounds are configured, and that is reported as absent, not
+    replaced by an invented default.
+    """
+    episode_dir = Path(episode_dir)
+    issues: list[ValidationIssue] = []
+    base = validate_episode_directory(episode_dir, action_bounds=action_bounds)
+    issues.extend(base["issues"])
+
+    metadata_path = episode_dir / "metadata.yaml"
+    if not metadata_path.is_file():
+        return issues
+    raw = yaml.safe_load(metadata_path.read_text(encoding="utf-8")) or {}
+    meta = raw.get("metadata", {})
+
+    if meta.get("source") != "teleop":
+        issues.append(ValidationIssue("ERROR", "SOURCE_MISMATCH",
+                                      f"source={meta.get('source')!r}; a physical teleop dataset must contain only source='teleop'"))
+    if meta.get("schema_version") != expected_schema_version:
+        issues.append(ValidationIssue("ERROR", "SCHEMA_VERSION_MISMATCH",
+                                      f"schema_version={meta.get('schema_version')!r}, expected {expected_schema_version!r}"))
+    if not meta.get("source_run"):
+        issues.append(ValidationIssue("ERROR", "MISSING_PROVENANCE",
+                                      "metadata.source_run (raw session id) is empty; provenance is required"))
+    if not meta.get("source_version"):
+        issues.append(ValidationIssue("ERROR", "MISSING_PROVENANCE",
+                                      "metadata.source_version (raw format version) is empty"))
+
+    rows_path = episode_dir / "steps.csv"
+    if rows_path.is_file():
+        import csv as _csv
+
+        with rows_path.open(encoding="utf-8") as f:
+            header = next(_csv.reader(f), [])
+        for col in ("action_linear_velocity_mps", "action_angular_velocity_radps"):
+            if col not in header:
+                issues.append(ValidationIssue("ERROR", "ACTION_DIMENSION",
+                                              f"steps.csv is missing action column {col!r}"))
+        usable = base.get("num_steps", 0)
+        if usable < min_usable_frames:
+            issues.append(ValidationIssue("ERROR", "TOO_FEW_FRAMES",
+                                          f"{usable} usable frames; minimum is {min_usable_frames}"))
+
+    if action_bounds is None:
+        issues.append(ValidationIssue("WARNING", "ACTION_BOUNDS_NOT_CONFIGURED",
+                                      "no real hardware action bounds configured; bounds were not checked"))
+    return issues

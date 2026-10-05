@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vla.config import load_vla_config
-from vla.validation import ActionBounds, validate_dataset, validate_episode_directory
+from vla.validation import ActionBounds, validate_dataset, validate_episode_directory, validate_teleop_promoted_episode
 
 
 def _bounds_from_config() -> ActionBounds:
@@ -41,10 +41,25 @@ def main() -> int:
     parser.add_argument("--dataset", action="store_true", help="treat --path as a directory of episode directories")
     parser.add_argument("--require-front-right", action="store_true")
     parser.add_argument("--no-action-bounds", action="store_true", help="skip configs/vla.yaml action-bounds check")
+    parser.add_argument("--teleop", action="store_true", help="also apply physical-teleop checks (source, provenance, schema match, minimum frames)")
+    parser.add_argument("--min-usable-frames", type=int, default=10)
     parser.add_argument("--report", type=Path, default=None, help="write a JSON report here")
     args = parser.parse_args()
 
     action_bounds = None if args.no_action_bounds else _bounds_from_config()
+
+    if args.teleop:
+        episode_dirs = sorted(p.parent for p in args.path.glob("*/metadata.yaml")) if args.dataset else [args.path]
+        errors = 0
+        warnings = 0
+        for d in episode_dirs:
+            issues = validate_teleop_promoted_episode(d, min_usable_frames=args.min_usable_frames, action_bounds=action_bounds)
+            _print_issues(d.name, issues)
+            errors += sum(1 for i in issues if i.severity == "ERROR")
+            warnings += sum(1 for i in issues if i.severity == "WARNING")
+        print(f"Teleop checks -- episodes: {len(episode_dirs)}   Errors: {errors}   Warnings: {warnings}")
+        print("\nVALIDATION PASSED" if errors == 0 else "\nVALIDATION FAILED")
+        return 0 if errors == 0 else 1
 
     if args.dataset:
         report = validate_dataset(args.path, action_bounds=action_bounds)

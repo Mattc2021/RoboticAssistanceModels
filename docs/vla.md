@@ -611,3 +611,14 @@ or active-search scope, no physical rover data, no claim of a converged or
 deployable policy, no LiDAR/IMU/ROS/motor-driver code anywhere under
 `src/vla/` (checked by `tests/vla/test_hardware_config.py`'s static import
 guard, unaffected by anything added this week).
+
+## Teleoperation collection (physical rover)
+
+Collection tooling for real rover demonstrations is built and mock-tested; no
+physical data has been collected. Entry point:
+`python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml`.
+The action schema is still `[linear_velocity_mps, angular_velocity_radps]`
+at `ROVER_EPISODE_SCHEMA_VERSION = "1.0"`: the motor command interface is
+unconfirmed, so no torque migration was made. Promotion is blocked until an
+action mapping is confirmed. Full pilot plan and open hardware questions:
+`docs/teleop_collection.md`.

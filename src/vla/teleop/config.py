@@ -1,0 +1,146 @@
+"""Loads configs/teleop_collection.yaml into typed objects and builds the
+source set. Unknown source types are rejected, never defaulted to a real
+transport."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Optional
+
+import yaml
+
+from vla.converters.teleop import TeleopAlignmentConfig
+from vla.teleop.session import CollectionConfig, SourceSet
+from vla.teleop.sources import (
+    MockMotorSink,
+    UnconfiguredCameraSource,
+    UnconfiguredMotorSink,
+    UnconfiguredRobotStateSource,
+    UnconfiguredTeleopCommandSource,
+    WebcamDevCameraSource,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_TELEOP_CONFIG = REPO_ROOT / "configs" / "teleop_collection.yaml"
+
+CAMERA_TYPES = ("unconfigured", "webcam_dev")
+MOTOR_TYPES = ("unconfigured", "mock")
+_TELEMETRY_TYPES = ("unconfigured",)
+_COMMAND_TYPES = ("unconfigured",)
+
+
+class TeleopConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class LoadedTeleopConfig:
+    collection: CollectionConfig
+    sources: SourceSet
+    alignment: TeleopAlignmentConfig
+    action_mapping_declared: bool
+    source_types: dict[str, str]
+    config_errors: list[str]
+
+
+def _source_block(raw: dict, name: str) -> dict:
+    block = raw.get("sources", {}).get(name)
+    if not isinstance(block, dict) or "type" not in block:
+        raise TeleopConfigError(f"sources.{name}.type is required")
+    return block
+
+
+def _build_camera(name: str, block: dict):
+    kind = block["type"]
+    if kind not in CAMERA_TYPES:
+        raise TeleopConfigError(f"sources.{name}.type {kind!r} is not one of {CAMERA_TYPES}")
+    if kind == "unconfigured":
+        return UnconfiguredCameraSource(name, optional=bool(block.get("optional", False)))
+    source = WebcamDevCameraSource(name, index=int(block.get("device_index", 0)))
+    source.optional = bool(block.get("optional", False))
+    return source
+
+
+def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
+    path = Path(path) if path else DEFAULT_TELEOP_CONFIG
+    if not path.is_file():
+        raise TeleopConfigError(f"config not found: {path}")
+    raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+    session = raw.get("session") or {}
+    operator = str(session.get("operator") or "").strip()
+    telemetry_fields = tuple(raw.get("telemetry_fields") or ())
+    command_fields = tuple(raw.get("command_fields") or ())
+
+    source_types: dict[str, str] = {}
+    front_left_block = _source_block(raw, "front_left")
+    state_block = _source_block(raw, "robot_telemetry")
+    command_block = _source_block(raw, "teleop_input")
+    motor_block = _source_block(raw, "motor_controller")
+    if state_block["type"] not in _TELEMETRY_TYPES:
+        raise TeleopConfigError(f"sources.robot_telemetry.type {state_block['type']!r}: only 'unconfigured' is implemented")
+    if command_block["type"] not in _COMMAND_TYPES:
+        raise TeleopConfigError(f"sources.teleop_input.type {command_block['type']!r}: only 'unconfigured' is implemented")
+    if motor_block["type"] not in MOTOR_TYPES:
+        raise TeleopConfigError(f"sources.motor_controller.type {motor_block['type']!r} is not one of {MOTOR_TYPES}")
+
+    front_left = _build_camera("front_left", front_left_block)
+    front_right = None
+    if "front_right" in (raw.get("sources") or {}):
+        front_right = _build_camera("front_right", _source_block(raw, "front_right"))
+
+    state_src = UnconfiguredRobotStateSource("robot_telemetry")
+    command_src = UnconfiguredTeleopCommandSource("teleop_input")
+    motor_src = UnconfiguredMotorSink("motor_controller") if motor_block["type"] == "unconfigured" else MockMotorSink()
+
+    for name, block in (("front_left", front_left_block), ("robot_telemetry", state_block),
+                        ("teleop_input", command_block), ("motor_controller", motor_block)):
+        source_types[name] = block["type"]
+    if front_right is not None:
+        source_types["front_right"] = _source_block(raw, "front_right")["type"]
+
+    estop_available = bool((raw.get("estop") or {}).get("available", False))
+    if estop_available:
+        raise TeleopConfigError("estop.available=true: no software ESTOP interface exists in this repository. "
+                                "Set it to false and use the team's physical E-stop process.")
+
+    config_errors: list[str] = []
+    if not operator:
+        config_errors.append("session.operator is empty")
+    if not telemetry_fields:
+        config_errors.append("telemetry_fields is empty -- list only the rover state fields it actually reports (open question 2)")
+    if not command_fields:
+        config_errors.append("command_fields is empty -- list the command fields actually recorded (open question 1)")
+
+    # Placeholders below are used ONLY when config_errors is non-empty, and
+    # preflight reports those errors as FAIL, so nothing is ever recorded with them.
+    collection = CollectionConfig(
+        raw_root=Path(session.get("raw_root") or "datasets/raw/teleop"),
+        operator=operator or "UNSET",
+        telemetry_fields=telemetry_fields or ("UNSET",),
+        command_fields=command_fields,
+        camera_queue_size=int(session.get("camera_queue_size", 8)),
+        min_free_disk_gb=float(session.get("min_free_disk_gb", 5.0)),
+        estop_available=estop_available,
+        action_mapping_configured=raw.get("action_mapping") is not None,
+    )
+
+    alignment_raw = raw.get("alignment") or {}
+    alignment = TeleopAlignmentConfig(
+        state_tolerance_s=float(alignment_raw.get("state_tolerance_s", 0.05)),
+        command_tolerance_s=float(alignment_raw.get("command_tolerance_s", 0.05)),
+        camera_tolerance_s=float(alignment_raw.get("camera_tolerance_s", 0.02)),
+        min_usable_frames=int(alignment_raw.get("min_usable_frames", 10)),
+    )
+
+    sources = SourceSet(front_left=front_left, state=state_src, command=command_src, motor=motor_src, front_right=front_right)
+    return LoadedTeleopConfig(
+        collection=collection,
+        sources=sources,
+        alignment=alignment,
+        action_mapping_declared=raw.get("action_mapping") is not None,
+        source_types=source_types,
+        config_errors=config_errors,
+    )
+
+

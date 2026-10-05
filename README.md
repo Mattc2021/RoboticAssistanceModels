@@ -1123,3 +1123,10 @@ Habitat/teleop/classical-navigation converters (still interface-only),
 rollout/closed-loop evaluation, hyperparameter tuning, multi-task or
 active-search scope, physical rover data, any claim of a converged or
 deployable policy.
+
+## Teleoperation collection
+
+`python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml --preflight-only`
+checks the hardware. Collection stays blocked until the motor, telemetry,
+camera, and teleop-input interfaces are confirmed in `configs/teleop_collection.yaml`.
+See `docs/teleop_collection.md`.

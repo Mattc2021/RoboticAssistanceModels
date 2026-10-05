@@ -383,6 +383,26 @@ datasets:
       manually root-caused with a failure_reason in the first place (only
       ~7-13 were, during the original Day 3.5/3.75 analysis).
 
+  - name: Rover teleoperation collection (physical)
+    type: rover_teleoperation_demonstrations
+    source: physical Seeing-Eye Rover, collected on the development laptop via scripts/collect_rover_dataset.py
+    status: COLLECTING
+    license: project-internal
+    download_method: not applicable; recorded by the collection script
+    local_path: datasets/raw/teleop/<session_id>/ (raw, immutable); datasets/custom/vla/rover_episodes/<collection_name>/ (promoted, after mapping is confirmed)
+    tasks: [vla_imitation_learning]
+    modalities: [rgb_image, rover_state, teleop_command, controller_accepted_command, event_log]
+    annotations: outcome labels (SUCCESS/FAILURE/ABORT/UNLABELED) per episode, operator-entered instruction and object category
+    expected_size: "0 episodes. Pilot 10-20, then 50-100 with stopping examples"
+    used_for: []
+    project_phase: "Teleop collection tooling (mock-tested); no physical data yet"
+    notes: >
+      No real rover episodes exist. Hardware interfaces (motor command,
+      telemetry, camera transport, teleop input) are unconfirmed, so
+      collection is blocked by preflight and promotion is blocked until an
+      action mapping is confirmed. Source is always 'teleop' and never mixed
+      with simulation or reference-arm data. See docs/teleop_collection.md.
+
 datasets_splits_registry:
   status: COLLECTING
   local_path: datasets/splits/ (split manifests, written per dataset via scripts/create_splits.py)

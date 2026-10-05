@@ -96,6 +96,18 @@ class WriteReport:
         return not self.errors
 
 
+LEGACY_VELOCITY_ACTION_SCHEMA = "LEGACY_VELOCITY_ACTION_SCHEMA_1_0"
+
+
+def action_schema_label(schema_version: str) -> str:
+    """Makes legacy velocity-action datasets identifiable in every metadata
+    file. A future schema version gets its own label; nothing is converted
+    silently."""
+    if schema_version == "1.0":
+        return LEGACY_VELOCITY_ACTION_SCHEMA
+    return f"UNRECOGNIZED_SCHEMA_{schema_version}"
+
+
 def _load_image_array(episode_dir: Path, relative_path: str) -> np.ndarray:
     with Image.open(episode_dir / relative_path) as img:
         return np.array(img.convert("RGB"))
@@ -165,6 +177,15 @@ def build_lerobot_dataset(
     if not loaded:
         report.errors.append("no valid source episodes to write")
         return report
+
+    source_versions = sorted({ep.metadata.schema_version for _, ep in loaded})
+    if len(source_versions) > 1:
+        report.errors.append(
+            f"refusing to mix RoverEpisode schema versions in one training dataset: {source_versions}. "
+            "Build a separate dataset per schema version."
+        )
+        return report
+    source_schema_version = source_versions[0]
 
     first_dir, first_episode = loaded[0]
     if not first_episode.steps:
@@ -240,7 +261,8 @@ def build_lerobot_dataset(
     (output_root / PROVENANCE_FILENAME).write_text(json.dumps(provenance, indent=2), encoding="utf-8")
 
     dataset_metadata = {
-        "schema_version": ROVER_EPISODE_SCHEMA_VERSION,
+        "schema_version": source_schema_version,
+        "action_schema": action_schema_label(source_schema_version),
         "source_episode_count": len(loaded),
         "rejected_episode_count": len(report.rejected_episodes),
         "camera_configuration": list(config.cameras),

@@ -7,7 +7,8 @@ requires-python = ">=3.10"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-m 'not vla_integration'"
+addopts = "-m 'not vla_integration and not teleop_hardware'"
 markers = [
     "vla_integration: requires GPU/internet/SmolVLA download; run explicitly with `pytest -m vla_integration`",
+    "teleop_hardware: requires a real camera/robot/teleop device; run explicitly with `pytest -m teleop_hardware`",
 ]

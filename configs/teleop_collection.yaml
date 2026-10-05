@@ -1,0 +1,55 @@
+# Field-day configuration for scripts/collect_rover_dataset.py.
+#
+# Every value that depends on hardware we have NOT confirmed is left empty or
+# null on purpose, and collection stays blocked until it is filled in by the
+# team with real information. See docs/teleop_collection.md ("Open questions").
+# Do not fill these with guesses.
+
+session:
+  raw_root: datasets/raw/teleop
+  operator: ""                  # REQUIRED: operator name recorded with every episode
+  min_free_disk_gb: 5.0
+  camera_queue_size: 8          # bounded per-camera queue; stale frames are dropped (and logged)
+
+# Source types:
+#   unconfigured  -- placeholder; FAILS preflight (the safe default)
+#   webcam_dev    -- laptop webcam, DEV ONLY, never rover data (cameras only)
+#   mock          -- echoes commands to a mock sink, for rehearsal only (motor only)
+sources:
+  front_left:
+    type: unconfigured          # OPEN QUESTION 3: camera transport / CSI sensor mapping
+    device_index: 0             # used only by webcam_dev
+  front_right:
+    type: unconfigured          # optional; OPEN QUESTION 3
+    optional: true
+    device_index: 1
+  robot_telemetry:
+    type: unconfigured          # OPEN QUESTION 4: telemetry transport and fields
+  teleop_input:
+    type: unconfigured          # OPEN QUESTION 5: teleop input API
+  motor_controller:
+    type: unconfigured          # OPEN QUESTION 1 and 6: command interface, units, accepted-command feedback
+
+# Fields the rover ACTUALLY reports, in the order they should be written.
+# Leave empty until confirmed. Nothing is recorded that is not listed here.
+telemetry_fields: []            # OPEN QUESTION 2
+
+# Fields carried by the operator / controller command records.
+command_fields: []              # OPEN QUESTION 1
+
+# No software ESTOP exists in this repository. The collector must not claim one.
+estop:
+  available: false
+
+# Timestamp tolerances for offline alignment (promotion). Samples outside these
+# are reported as unmatched, never interpolated.
+alignment:
+  state_tolerance_s: 0.05
+  command_tolerance_s: 0.05
+  camera_tolerance_s: 0.02
+  min_usable_frames: 10
+
+# Motor action mapping used during promotion. Null means NOT CONFIGURED, and
+# promotion is blocked. It cannot be filled in until the hardware team confirms
+# the command interface (OPEN QUESTION 1).
+action_mapping: null

@@ -1,0 +1,104 @@
+"""Promote a raw teleop session into canonical RoverEpisode directories.
+
+    python scripts/promote_teleop_dataset.py \\
+        --session datasets/raw/teleop/<session_id> \\
+        --output datasets/custom/vla/rover_episodes/<collection_name>
+
+Always writes alignment_report.json (unmatched state, command, and camera
+records, with reasons) first. Promotion itself needs a confirmed action
+mapping (configs/teleop_collection.yaml action_mapping). That mapping is not
+confirmed yet, so this script stops after the alignment report and says so.
+
+Raw episodes are read and their images copied. The raw directory is never
+modified. INCOMPLETE episodes (abrupt shutdown) are skipped unless
+--include-incomplete is given.
+
+Exit codes: 0 promoted cleanly, 1 some episodes rejected, 2 blocked.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from vla.converters.teleop import TeleopConverter
+from vla.teleop.config import TeleopConfigError, load_teleop_config
+from vla.teleop.recorder import scan_episode_recovery
+from vla.teleop.schemas import EPISODE_METADATA_FILENAME
+
+
+def _episode_dirs(session_dir: Path) -> list[Path]:
+    episodes = session_dir / "episodes"
+    if not episodes.is_dir():
+        return []
+    return sorted(p for p in episodes.iterdir() if p.is_dir() and (p / EPISODE_METADATA_FILENAME).is_file())
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--session", type=Path, required=True, help="raw session directory (datasets/raw/teleop/<session_id>)")
+    parser.add_argument("--output", type=Path, required=True, help="promoted RoverEpisode output directory")
+    parser.add_argument("--config", type=Path, default=ROOT / "configs" / "teleop_collection.yaml")
+    parser.add_argument("--include-incomplete", action="store_true")
+    args = parser.parse_args()
+
+    if not args.session.is_dir():
+        print(f"Raw session not found: {args.session}")
+        return 2
+    try:
+        loaded = load_teleop_config(args.config)
+    except TeleopConfigError as exc:
+        print(f"CONFIGURATION ERROR: {exc}")
+        return 2
+
+    converter_for_alignment = TeleopConverter(action_mapping=None, alignment=loaded.alignment)
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    alignment_rows = []
+    skipped_incomplete = []
+    for ep_dir in _episode_dirs(args.session):
+        recovery = scan_episode_recovery(ep_dir)
+        if recovery["status"] != "COMPLETE" and not args.include_incomplete:
+            skipped_incomplete.append(ep_dir.name)
+            continue
+        _, rep = converter_for_alignment.convert_with_report(ep_dir, None, alignment_only=True)
+        alignment_rows.append(rep.__dict__ | {"episode_dir": ep_dir.name, "recovery_status": recovery["status"]})
+
+    totals = {
+        "episodes_considered": len(alignment_rows),
+        "frames_saved": sum(r["frames_saved"] for r in alignment_rows),
+        "frames_usable": sum(r["frames_usable"] for r in alignment_rows),
+        "unmatched_camera_frames": sum(r["unmatched_camera_frames"] for r in alignment_rows),
+        "unmatched_state_records": sum(r["unmatched_state_records"] for r in alignment_rows),
+        "unmatched_command_records": sum(r["unmatched_command_records"] for r in alignment_rows),
+        "invalid_state_records": sum(r["invalid_state_records"] for r in alignment_rows),
+        "invalid_command_records": sum(r["invalid_command_records"] for r in alignment_rows),
+    }
+    report_path = args.output / "alignment_report.json"
+    report_path.write_text(json.dumps({"session": args.session.name, "totals": totals,
+                                        "skipped_incomplete": skipped_incomplete, "episodes": alignment_rows},
+                                       indent=2, default=str), encoding="utf-8")
+    print(f"Alignment report: {report_path}")
+    print(json.dumps(totals, indent=2))
+    if skipped_incomplete:
+        print(f"Skipped INCOMPLETE episodes (use --include-incomplete to keep them): {skipped_incomplete}")
+
+    if not loaded.action_mapping_declared:
+        print("\nPROMOTION BLOCKED: no action mapping is configured.")
+        print("The motor command interface, its units, and whether it is torque, current, duty cycle, or")
+        print("velocity are not confirmed. Promotion will not guess. See docs/teleop_collection.md (Question 1).")
+        return 2
+
+    # A declared mapping is not implementable in this repository yet: a YAML value cannot
+    # express a Python callable, and the interface itself is unconfirmed.
+    print("\nPROMOTION BLOCKED: action_mapping is declared, but no mapping loader exists yet.")
+    print("Implement the confirmed mapping in code first (see docs/teleop_collection.md).")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
