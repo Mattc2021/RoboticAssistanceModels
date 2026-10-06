@@ -8,6 +8,9 @@ queue, unlike `select_action`) so held-out frames can be evaluated as
 ordinary shuffled batches rather than needing strict per-episode temporal
 replay.
 """
+# TODO(EVAL): Add closed-loop rollout evaluation, where the policy's own actions drive a
+# rover. Blocked until a physical rover can execute schema 2.0 torque actions under an agreed
+# safety envelope. Unblocked by a validated torque mapping and that envelope.
 from __future__ import annotations
 
 import csv

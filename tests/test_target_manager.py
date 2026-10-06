@@ -1,5 +1,4 @@
 import numpy as np
-import pytest
 
 from grounding.base import GroundingModel, GroundingPrediction
 from grounding.spatial_reranker_v2 import SpatialRerankerV2

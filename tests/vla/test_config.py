@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from vla.config import DEFAULT_CONFIG_PATH, load_vla_config, select_device
 

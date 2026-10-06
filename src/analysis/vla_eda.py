@@ -3,22 +3,16 @@
 Reuses `vla.episode.load_episode` (read-only) for everything
 schema-stable (task, metadata, per-step state, timestamps) rather than
 re-parsing CSVs by hand. The one thing that genuinely needs raw-CSV
-introspection is action-schema detection: the canonical action contract is
-*transitioning* to `[left_motor_torque_nm, right_motor_torque_nm]`, and
-this module must report whichever schema the on-disk `steps.csv` actually
-has -- never fabricate torque values from velocity data, and never
-silently rename a field to make a plot "work." As of this writing,
-`src/vla/schemas.py`'s `RoverAction` is still `[linear_velocity_mps,
-angular_velocity_radps]` (confirmed by reading the schema directly, not
-assumed) -- every torque-specific function below reports
-`common.DATA_NOT_YET_AVAILABLE` + `common.LEGACY_VELOCITY_SCHEMA_LABEL`
-against this repo's actual current data, and is written to activate
-automatically (no code change needed) once torque columns appear.
+introspection is action-schema detection: schema 2.0 (current) episodes carry
+`action_left_motor_torque_nm`/`action_right_motor_torque_nm` columns and
+schema 1.0 (legacy) episodes carry the velocity columns. This module reports
+whichever schema the on-disk `steps.csv` actually has. It never fabricates
+torque values from velocity data and never renames a field to make a plot
+work. Torque-specific plots are skipped, with a stated reason, for legacy data.
 """
 from __future__ import annotations
 
 import csv
-import math
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path

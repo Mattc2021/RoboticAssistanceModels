@@ -28,22 +28,11 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from vla.config import load_vla_config
 from vla.lerobot_writer import WriterConfig, build_lerobot_dataset
-from vla.validation import ActionBounds
+from vla.validation import action_bounds_from_config
 
 
 def _discover_episode_dirs(episodes_dir: Path) -> list[Path]:
     return sorted(p.parent for p in episodes_dir.glob("*/metadata.yaml"))
-
-
-def _bounds_from_config() -> ActionBounds:
-    config = load_vla_config()
-    limits = config.action_limits
-    return ActionBounds(
-        linear_velocity_min=limits.linear_velocity_min,
-        linear_velocity_max=limits.linear_velocity_max,
-        angular_velocity_min=limits.angular_velocity_min,
-        angular_velocity_max=limits.angular_velocity_max,
-    )
 
 
 def main() -> int:
@@ -78,7 +67,7 @@ def main() -> int:
         cameras=tuple(args.cameras), state_fields=state_fields,
         action_fields=tuple(vla_config.action_fields), fps=fps, use_videos=args.use_videos,
     )
-    action_bounds = None if args.no_action_bounds else _bounds_from_config()
+    action_bounds = None if args.no_action_bounds else action_bounds_from_config(load_vla_config())
 
     print(f"Source episodes: {len(episode_dirs)}")
     print(f"Cameras: {writer_config.cameras}")

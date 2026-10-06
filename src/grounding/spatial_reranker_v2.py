@@ -30,7 +30,6 @@ from grounding.expression_parser import (
 )
 from grounding.spatial_reranker import DEFAULT_CONFIDENCE_WEIGHT, DEFAULT_SPATIAL_WEIGHT, CandidateGeometry, compute_geometry
 
-BoxXYXY = tuple[float, float, float, float]
 
 DEFAULT_MIN_OVERRIDE_MARGIN = 0.05
 DEFAULT_CENTER_MODE = "cluster_2d"  # or "horizontal_cluster"

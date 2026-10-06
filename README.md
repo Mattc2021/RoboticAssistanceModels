@@ -10,6 +10,52 @@ Habitat, ROS, and a full navigation stack are still out of scope. LeRobot +
 SmolVLA are now used for VLA pipeline validation only (Day 6.0/6.5, see
 below) -- see `docs/vla.md` for what that does and doesn't mean yet.
 
+## Current project state
+
+- **Grounding pipeline implemented:** Grounding DINO zero-shot baseline, deterministic spatial/ordinal reranker, and live camera grounding.
+- **Tracking implemented:** persistent target tracking (CSRT) with a verification/reacquisition state machine. Real-camera verdict still pending.
+- **VLA software and training pipeline proven:** LeRobot dataset writing, SmolVLA training and offline evaluation run end to end, on legacy schema 1.0 data only.
+- **Simulation is historical:** the toy simulator was used for software validation and has been removed. Its episodes and results remain on disk and are described in the Day 6 and "This week" sections, marked as historical.
+- **Physical teleoperation is the primary data source.** Collection tooling is built and mock-tested. Real hardware adapters (camera transport, telemetry, teleop input, motor command) are not yet implemented.
+- **Schema 2.0 (current):** the action is `[left_motor_torque_nm, right_motor_torque_nm]` in N·m, positive = forward on both motors. **Schema 1.0 (legacy):** `[linear_velocity_mps, angular_velocity_radps]`, used only by the historical simulation-derived data. The two are never mixed in one training dataset.
+- **Not yet done:** no physical VLA dataset has been collected. No physical closed-loop SmolVLA result exists. Training and evaluation scripts do not yet accept schema 2.0 torque actions.
+
+Sections titled "Day N" or "This week" are historical records of what was built and measured at that time. Their commands and numbers are kept as evidence, not as current instructions. For what to run now, see **Current commands** below.
+
+## Current commands
+
+Status tags: **[USABLE]** runs now. **[BLOCKED: hardware adapters]** needs real rover interfaces that are not implemented yet. **[BLOCKED: action mapping]** needs the motor-command mapping that is not implemented yet. **[LEGACY]** runs only on schema 1.0 data.
+
+```bash
+# Tests. Default run excludes GPU and hardware tests.                                  [USABLE]
+python -m pytest
+python -m pytest -m vla_integration      # real SmolVLA / GPU, slow                    [USABLE, GPU]
+python -m pytest -m teleop_hardware      # needs a laptop webcam                       [USABLE, dev only]
+
+# Physical teleop collection (one entry point)
+python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml --preflight-only   # [BLOCKED: hardware adapters] exits 2 until configured
+python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml                    # [BLOCKED: hardware adapters]
+
+# Promotion: raw immutable session -> RoverEpisode schema 2.0. Always writes alignment_report.json.
+python scripts/promote_teleop_dataset.py --session datasets/raw/teleop/<session_id>     --output datasets/custom/vla/rover_episodes/<collection_name>                                   # [BLOCKED: action mapping]
+
+# Dataset validation (add --teleop for physical-episode checks)
+python scripts/validate_vla_dataset.py --path datasets/custom/vla/rover_episodes/<collection_name> --dataset --teleop   # [USABLE on promoted data]
+
+# LeRobot dataset build (schema-consistent episodes only)
+python scripts/build_vla_dataset.py --episodes-dir datasets/custom/vla/rover_episodes/<collection_name>     --repo-id rover/<collection_name> --output datasets/custom/vla/lerobot/<collection_name>        # [USABLE]
+
+# SmolVLA training and offline evaluation
+python scripts/create_vla_splits.py --episodes-dir <rover_episodes_dir> --output <splits.yaml>      # [USABLE]
+python scripts/train_rover_vla.py --dataset-root <lerobot_dir> --splits <splits.yaml>     --output outputs/vla/training/<run> --steps 2000 --batch-size 8 --seed 42                      # [LEGACY: velocity only]
+python scripts/evaluate_rover_vla.py --checkpoint outputs/vla/training/<run>/checkpoint     --dataset-root <lerobot_dir> --splits <splits.yaml> --eval-split test --output outputs/vla/evaluation/<run>   # [LEGACY: velocity only]
+
+# EDA (reads whatever schema is on disk; torque plots appear only for schema 2.0 data)
+python scripts/run_lesson6_eda.py --output outputs/eda/lesson6                                     # [USABLE]
+```
+
+Grounding commands are in the Day 2 and Day 3 sections below and are still current.
+
 ## Environment setup
 
 ```bash
@@ -1037,29 +1083,7 @@ actual SmolVLA training + offline evaluation run on rover-shaped data.
 Everything here is **simulated demonstration data**, not physical rover
 data — see `docs/vla.md`'s "Four kinds of provenance" table.
 
-```bash
-# 1. Build a real, LeRobot-reloadable dataset from validated RoverEpisode dirs
-python scripts/build_vla_dataset.py --episodes-dir <rover_episodes_dir> \
-    --repo-id rover/approach_v1 --output <lerobot_dataset_dir>
-
-# 2. Convert one raw simulation-episode JSON into a canonical RoverEpisode
-python scripts/convert_simulation_vla.py --source episode.json --output <rover_episode_dir>
-
-# 3. Generate the first demonstration dataset (target visible -> approach -> stop)
-python scripts/generate_vla_demonstrations.py --count 80 --seed 42 \
-    --output datasets/custom/vla/rover_episodes/approach_v1
-python scripts/create_vla_splits.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 \
-    --output datasets/custom/vla/splits/approach_v1.yaml
-python scripts/summarize_vla_dataset.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 \
-    --splits datasets/custom/vla/splits/approach_v1.yaml
-
-# 4. Train + evaluate
-python scripts/train_rover_vla.py --dataset-root datasets/custom/vla/lerobot/approach_v1 \
-    --splits datasets/custom/vla/splits/approach_v1.yaml --steps 2000 --batch-size 8 --seed 42
-python scripts/evaluate_rover_vla.py --checkpoint <checkpoint_dir> \
-    --dataset-root datasets/custom/vla/lerobot/approach_v1 \
-    --splits datasets/custom/vla/splits/approach_v1.yaml --eval-split test
-```
+Commands for this stage are listed under [Current commands](#current-commands). The `approach_v1` commands that used the removed simulator are no longer runnable.
 
 **`src/vla/lerobot_writer.py`** validates every input episode (rejecting,
 never repairing, anything with an ERROR-severity issue) then uses

@@ -9,7 +9,7 @@ from PIL import ImageDraw, ImageFont
 from evaluation.grounding_metrics import iou_xyxy, rank_predictions
 from grounding.base import GroundingPrediction
 
-BoxXYXY = tuple[float, float, float, float]
+from data.boxes import BoxXYXY
 
 _PRED_COLORS = ["red", "orange", "yellow"]
 _GT_COLOR = "lime"

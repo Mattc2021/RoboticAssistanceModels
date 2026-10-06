@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from data.boxes import box_area
 from grounding.base import GroundingPrediction
 
-BoxXYXY = tuple[float, float, float, float]
+from data.boxes import BoxXYXY
 
 # Near-synonym groups: a candidate labeled with any word in a group is
 # considered consistent with a target noun from the same group. Kept small

@@ -520,7 +520,7 @@ def _write_markdown_summary(output: Path, summary: dict, inventory_rows: list[di
     else:
         for num, title in (("10-13", "Rover VLA episodes"), ("14-18", "Motor action analysis"), ("19", "Action balance"), ("20", "Temporal quality"), ("21", "Train/validation/test splits")):
             _section(lines, num, title, measured="Same as the corresponding section elsewhere in this report.", observed=DATA_NOT_YET_AVAILABLE,
-                      matters="N/A", corrective="Run scripts/generate_vla_demonstrations.py (or a real converter) to produce RoverEpisode data, then re-run this EDA.")
+                      matters="N/A", corrective="Collect physical teleop episodes (scripts/collect_rover_dataset.py) and promote them to RoverEpisode, then re-run this EDA.")
 
     lines.append(f"## Reference dataset: {REFERENCE_ARM_LABEL}")
     lines.append("")

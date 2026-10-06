@@ -99,6 +99,8 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
     if front_right is not None:
         source_types["front_right"] = _source_block(raw, "front_right")["type"]
 
+    # TODO(SAFETY): estop.available=true is rejected until a software ESTOP is designed and
+    # reviewed. Unblocked by the safety owner's decision on the physical E-stop path.
     estop_available = bool((raw.get("estop") or {}).get("available", False))
     if estop_available:
         raise TeleopConfigError("estop.available=true: no software ESTOP interface exists in this repository. "

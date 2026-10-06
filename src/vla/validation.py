@@ -33,6 +33,16 @@ from vla.schemas import (
 )
 
 
+def action_bounds_from_config(config) -> ActionBounds:
+    limits = config.action_limits
+    return ActionBounds(
+        linear_velocity_min=limits.linear_velocity_min,
+        linear_velocity_max=limits.linear_velocity_max,
+        angular_velocity_min=limits.angular_velocity_min,
+        angular_velocity_max=limits.angular_velocity_max,
+    )
+
+
 def _action_columns(schema_version: str) -> tuple[str, ...]:
     return tuple(f"action_{f}" for f in ACTION_FIELDS_BY_SCHEMA[schema_version])
 

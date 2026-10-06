@@ -8,6 +8,8 @@ import pytest
 
 from vla.teleop.sources import WebcamDevCameraSource
 
+# TODO(TEST): Add a CSI camera hardware test once the IMX219 transport is confirmed (hardware
+# open question 3). Until then this only covers the DEV-ONLY laptop webcam.
 pytestmark = pytest.mark.teleop_hardware
 
 

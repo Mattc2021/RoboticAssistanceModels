@@ -228,3 +228,6 @@ outputs/
 # outputs/ -- not checked in, same as outputs/ itself.
 datasets/custom/
 
+
+# macOS Finder metadata
+.DS_Store

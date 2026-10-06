@@ -5,7 +5,6 @@ import pytest
 from vla.episode import RoverEpisodeConverter, load_episode, save_episode
 from vla.schemas import (
     CameraObservation,
-    RoverAction,
     LegacyVelocityAction,
     RoverEpisode,
     RoverEpisodeMetadata,

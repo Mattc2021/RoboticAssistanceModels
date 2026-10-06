@@ -25,11 +25,6 @@ def load_registry(path: Path | None = None) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {"datasets": []}
 
 
-def save_registry(data: dict, path: Path | None = None) -> None:
-    path = path or DEFAULT_REGISTRY_PATH
-    path.write_text(yaml.safe_dump(data, default_flow_style=False, sort_keys=False), encoding="utf-8")
-
-
 def get_dataset(name: str, path: Path | None = None) -> dict | None:
     data = load_registry(path)
     for entry in data.get("datasets", []):
@@ -41,15 +36,3 @@ def get_dataset(name: str, path: Path | None = None) -> dict | None:
 def list_datasets(path: Path | None = None) -> list[dict]:
     return load_registry(path).get("datasets", [])
 
-
-def set_dataset_field(name: str, field: str, value, path: Path | None = None) -> bool:
-    """Update one field on a named entry, in place. Returns False if the
-    dataset isn't in the registry (never silently creates a new entry)."""
-    path = path or DEFAULT_REGISTRY_PATH
-    data = load_registry(path)
-    for entry in data.get("datasets", []):
-        if entry.get("name") == name:
-            entry[field] = value
-            save_registry(data, path)
-            return True
-    return False

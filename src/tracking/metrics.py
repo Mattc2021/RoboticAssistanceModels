@@ -5,7 +5,7 @@ import math
 
 from evaluation.grounding_metrics import iou_xyxy
 
-BoxXYXY = tuple[float, float, float, float]
+from data.boxes import BoxXYXY
 
 
 def box_center(box: BoxXYXY) -> tuple[float, float]:

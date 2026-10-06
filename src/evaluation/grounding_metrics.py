@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from data.boxes import box_area, box_is_valid
 from grounding.base import GroundingPrediction
 
-BoxXYXY = tuple[float, float, float, float]
+from data.boxes import BoxXYXY
 
 
 def iou_xyxy(box_a: BoxXYXY, box_b: BoxXYXY) -> float:

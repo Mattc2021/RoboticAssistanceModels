@@ -186,9 +186,7 @@ different lifecycles and may version independently).
   not the VLA dataset layer's.
 - **`RoverState`**: `[x_m, y_m, yaw_rad, linear_velocity_mps,
   angular_velocity_radps]`.
-- **`RoverAction`**: `[linear_velocity_mps, angular_velocity_radps]` --
-  the *only* learned action space. PWM, per-wheel voltage, and motor duty
-  cycle are explicitly disallowed from ever entering this contract.
+- **`RoverAction`** (schema 2.0): `[left_motor_torque_nm, right_motor_torque_nm]` in N·m, the learned action space. **`LegacyVelocityAction`** (schema 1.0): `[linear_velocity_mps, angular_velocity_radps]`, kept for historical data only. PWM, per-wheel voltage, and motor duty cycle are explicitly disallowed from entering either contract.
 - **`CameraObservation`**: `image_path` (a media reference, never an
   embedded array) + its own `timestamp_s`.
 - **`RoverObservation`**: a timestamp, a required `front_left:
@@ -408,6 +406,8 @@ order).
 
 ### Task 2: freezing V1's model-facing state, and the first real converter
 
+> **Removed.** `SimulationConverter` was deleted with the simulator. The model-facing state decision below still stands.
+
 `configs/vla.yaml`'s `inputs.state` is now `[linear_velocity_mps,
 angular_velocity_radps]` -- **not** the full canonical `RoverState`. This
 is a model-facing-only change: `src/vla/schemas.py`'s `RoverState` is
@@ -441,7 +441,7 @@ any step's task string differs from the rest) -- fail-fast, matching the
 plausible-looking RoverEpisode would be exactly that.
 
 
-14 new unit tests (`tests/vla/test_simulation_converter.py`), including an
+14 unit tests were written for it (`tests/vla/test_simulation_converter.py`, removed with the simulator), including an
 end-to-end check that only the configured 2-field state subset actually
 reaches a built LeRobot dataset even though the canonical episode carries
 all 5 fields.
@@ -464,14 +464,7 @@ trajectory. This is demonstration generation for pipeline verification,
 explicitly **not** the navigation team's production stack and **not**
 physical rover data.
 
-```bash
-python scripts/generate_vla_demonstrations.py --count 80 --seed 42 \
-    --output datasets/custom/vla/rover_episodes/approach_v1
-python scripts/create_vla_splits.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 \
-    --output datasets/custom/vla/splits/approach_v1.yaml
-python scripts/summarize_vla_dataset.py --episodes-dir datasets/custom/vla/rover_episodes/approach_v1 \
-    --splits datasets/custom/vla/splits/approach_v1.yaml
-```
+The generator and its commands were removed with the simulator. Current commands are listed in README.md under **Current commands**.
 
 **Real generated dataset** (seed=42): 80 episodes, 3333 frames, 100%
 reached the stop condition within the step budget (zero timeouts). Object

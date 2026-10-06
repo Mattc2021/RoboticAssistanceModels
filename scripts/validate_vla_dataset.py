@@ -16,18 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vla.config import load_vla_config
-from vla.validation import ActionBounds, validate_dataset, validate_episode_directory, validate_teleop_promoted_episode
-
-
-def _bounds_from_config() -> ActionBounds:
-    config = load_vla_config()
-    limits = config.action_limits
-    return ActionBounds(
-        linear_velocity_min=limits.linear_velocity_min,
-        linear_velocity_max=limits.linear_velocity_max,
-        angular_velocity_min=limits.angular_velocity_min,
-        angular_velocity_max=limits.angular_velocity_max,
-    )
+from vla.validation import action_bounds_from_config, validate_dataset, validate_episode_directory, validate_teleop_promoted_episode
 
 
 def _print_issues(label: str, issues: list) -> None:
@@ -46,7 +35,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path, default=None, help="write a JSON report here")
     args = parser.parse_args()
 
-    action_bounds = None if args.no_action_bounds else _bounds_from_config()
+    action_bounds = None if args.no_action_bounds else action_bounds_from_config(load_vla_config())
 
     if args.teleop:
         episode_dirs = sorted(p.parent for p in args.path.glob("*/metadata.yaml")) if args.dataset else [args.path]

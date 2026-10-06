@@ -59,6 +59,8 @@ class TerminalController:
                 reason = self.ask("Abort reason (optional) > ").strip()
                 self.session.abort_episode(reason)
                 return KeyResult("episode ABORTED (partial raw data kept, nothing deleted)")
+            # TODO(SAFETY): No software ESTOP exists, so X stays disabled. Unblocked only by a
+            # hardware/safety decision on an emergency-stop interface, reviewed before any use.
             if key == "X":
                 return KeyResult(
                     "ESTOP is not available in this configuration. There is no software emergency stop. "

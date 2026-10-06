@@ -22,7 +22,6 @@ import yaml
 from vla.teleop.recorder import CAMERA_INDEX_FILENAME, EpisodeRecorder, scan_episode_recovery
 from vla.teleop.schemas import (
     COLLECTION_LOG_FILENAME,
-    EPISODE_METADATA_FILENAME,
     EVENTS_FILENAME,
     OUTCOME_EVENTS,
     RAW_FORMAT_VERSION,

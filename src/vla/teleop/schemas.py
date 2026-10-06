@@ -76,10 +76,3 @@ class SourceDeclaration:
     clock_source: str  # declared by the source; "unconfirmed" if the adapter doesn't say
     fields: tuple[str, ...] = ()
 
-
-@dataclass
-class SessionRecord:
-    session_id: str
-    operator: str
-    sources: list[SourceDeclaration] = field(default_factory=list)
-    raw_format_version: str = RAW_FORMAT_VERSION

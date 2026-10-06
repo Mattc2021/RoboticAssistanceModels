@@ -223,17 +223,6 @@ class ConstraintParseConfidence(str, Enum):
     NONE = "NONE"
 
 
-@dataclass(frozen=True)
-class ParsedExpression:
-    target_noun: str | None
-    color_terms: list[str]
-    clothing_terms: list[str]
-    spatial_constraints: SpatialConstraints
-    ordinal: int | None
-    ordinal_direction: str | None
-    parse_confidence: ConstraintParseConfidence
-
-
 def parse_expression_v2(text: str) -> SpatialConstraints:
     """Expanded Day 3.75 vocabulary: adds lt/rt/lhs/rhs, topmost, lowermost, centre.
 
@@ -317,16 +306,3 @@ def classify_parse_confidence(text: str, constraints: SpatialConstraints) -> Con
         return ConstraintParseConfidence.FULL
     return ConstraintParseConfidence.NONE
 
-
-def parse_expression_full(text: str) -> ParsedExpression:
-    """Full Day 3.75 parse: spatial/ordinal constraints plus noun/attributes."""
-    constraints = parse_expression_v2(text)
-    return ParsedExpression(
-        target_noun=extract_target_noun(text, constraints),
-        color_terms=extract_color_terms(text),
-        clothing_terms=extract_clothing_terms(text),
-        spatial_constraints=constraints,
-        ordinal=constraints.ordinal,
-        ordinal_direction=constraints.ordinal_direction,
-        parse_confidence=classify_parse_confidence(text, constraints),
-    )

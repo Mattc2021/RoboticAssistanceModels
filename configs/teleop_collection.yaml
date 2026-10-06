@@ -1,15 +1,20 @@
 # Field-day configuration for scripts/collect_rover_dataset.py.
 #
+# Status labels used in this file:
+#   REQUIRED FOR FIRST CONTACT -- must be filled in before collection can start
+#   OPTIONAL                   -- collection works without it
+#   LEGACY                     -- kept only for old data; not used by new collection
+#   FUTURE                     -- declared but not implemented
+#
 # Every value that depends on hardware we have NOT confirmed is left empty or
-# null on purpose, and collection stays blocked until it is filled in by the
-# team with real information. See docs/teleop_collection.md ("Open questions").
-# Do not fill these with guesses.
+# unconfigured on purpose. Do not fill these with guesses.
+# See docs/teleop_collection.md ("Open hardware questions").
 
 session:
   raw_root: datasets/raw/teleop
-  operator: ""                  # REQUIRED: operator name recorded with every episode
-  min_free_disk_gb: 5.0
-  camera_queue_size: 8          # bounded per-camera queue; stale frames are dropped (and logged)
+  operator: ""                  # REQUIRED FOR FIRST CONTACT: operator name recorded with every episode
+  min_free_disk_gb: 5.0         # REQUIRED FOR FIRST CONTACT: refuse to start below this free space
+  camera_queue_size: 8          # OPTIONAL: bounded per-camera queue; stale frames are dropped and logged
 
 # Source types:
 #   unconfigured  -- placeholder; FAILS preflight (the safe default)
@@ -17,43 +22,44 @@ session:
 #   mock          -- echoes commands to a mock sink, for rehearsal only (motor only)
 sources:
   front_left:
-    type: unconfigured          # OPEN QUESTION 3: camera transport / CSI sensor mapping
+    type: unconfigured          # REQUIRED FOR FIRST CONTACT: camera transport and CSI mapping (hardware question 3)
     device_index: 0             # used only by webcam_dev
   front_right:
-    type: unconfigured          # optional; OPEN QUESTION 3
+    type: unconfigured          # OPTIONAL: second camera (hardware question 3)
     optional: true
     device_index: 1
   robot_telemetry:
-    type: unconfigured          # OPEN QUESTION 4: telemetry transport and fields
+    type: unconfigured          # REQUIRED FOR FIRST CONTACT: telemetry transport (hardware question 4)
   teleop_input:
-    type: unconfigured          # OPEN QUESTION 5: teleop input API
+    type: unconfigured          # REQUIRED FOR FIRST CONTACT: teleop input API (hardware question 5)
   motor_controller:
-    type: unconfigured          # OPEN QUESTION 1 and 6: command interface, units, accepted-command feedback
+    type: unconfigured          # REQUIRED FOR FIRST CONTACT: command interface and accepted-command feedback (hardware questions 1, 6)
 
-# Fields the rover ACTUALLY reports, in the order they should be written.
-# Leave empty until confirmed. Nothing is recorded that is not listed here.
-telemetry_fields: []            # OPEN QUESTION 2
+# REQUIRED FOR FIRST CONTACT: the rover state fields it actually reports, in write order.
+# Empty until confirmed (hardware question 2). Nothing is recorded that is not listed here.
+telemetry_fields: []
 
-# Fields carried by the operator / controller command records. Schema 2.0 action:
-# motor torque in newton-meters, positive = forward for both motors.
+# REQUIRED FOR FIRST CONTACT: schema 2.0 command fields, motor torque in N·m,
+# positive = forward for both motors. Interface confirmed by the team; whether the
+# controller reports applied torque back is still open (hardware question 6).
 command_fields:
   - left_motor_torque_nm
   - right_motor_torque_nm
-# OPEN QUESTION 1 (remaining): whether the controller reports applied torque back (Question 6)
 
-# No software ESTOP exists in this repository. The collector must not claim one.
+# No software ESTOP exists in this repository. Setting this to true is rejected at load time.
 estop:
-  available: false
+  available: false              # REQUIRED FOR FIRST CONTACT: must stay false until a safety-owner-reviewed ESTOP exists
 
 # Timestamp tolerances for offline alignment (promotion). Samples outside these
 # are reported as unmatched, never interpolated.
-alignment:
+alignment:                      # OPTIONAL: tune after the first pilot session
   state_tolerance_s: 0.05
   command_tolerance_s: 0.05
   camera_tolerance_s: 0.02
   min_usable_frames: 10
 
-# Motor action mapping used during promotion. Null means NOT CONFIGURED, and
-# promotion is blocked. It cannot be filled in until the hardware team confirms
-# the command interface (OPEN QUESTION 1).
+# REQUIRED FOR FIRST CONTACT before promotion: the motor-command mapping used
+# during promotion. Null means NOT CONFIGURED, and promotion is blocked. It cannot
+# be filled in until the hardware team confirms how torque is commanded
+# (hardware question 1). Mapping code is not implemented yet.
 action_mapping: null

@@ -25,6 +25,11 @@ from typing import Mapping, Optional
 
 import numpy as np
 
+# TODO(HARDWARE): Replace the Unconfigured* placeholders below with real adapters for the
+# front-left camera (IMX219 CSI transport and sensor mapping), robot telemetry, teleop input,
+# and the motor command interface. Blocked until hardware open questions 1-6 in
+# docs/teleop_collection.md are answered. Unblocked by written answers to those questions and
+# a bench check that one camera frame and one telemetry sample pass through the adapter.
 UNCONFIGURED_HINT = "no adapter configured -- see docs/teleop_collection.md (open hardware questions)"
 
 

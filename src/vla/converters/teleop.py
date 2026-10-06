@@ -54,6 +54,10 @@ from vla.teleop.synchronization import match_nearest
 ActionMapping = Callable[[Mapping[str, float]], RoverAction]
 
 
+# TODO(HARDWARE): Implement the motor-command -> torque mapping (schema 2.0 action) in code.
+# Blocked until the controller's torque interface, units, and sign convention are confirmed
+# (open question 1). Unblocked by a datasheet or bench measurement tying a commanded value to
+# applied torque, reviewed with the hardware team.
 class ActionMappingNotConfigured(RuntimeError):
     pass
 

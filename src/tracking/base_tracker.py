@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
-BoxXYXY = tuple[float, float, float, float]
+from data.boxes import BoxXYXY
 
 
 class TargetTracker(ABC):

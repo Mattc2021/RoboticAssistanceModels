@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from tqdm import tqdm
 
 from data.schemas import GroundingSample
-from evaluation.grounding_metrics import iou_xyxy, oracle_recall_at_k, recall_at
+from evaluation.grounding_metrics import oracle_recall_at_k, recall_at
 from grounding.base import GroundingModel
 from grounding.expression_parser import ExpressionStatus, classify_expression
 from grounding.inference import InferenceResult, RerankerFn, run_inference

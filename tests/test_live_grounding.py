@@ -9,7 +9,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from grounding.base import GroundingModel, GroundingPrediction
 from grounding.spatial_reranker_v2 import SpatialRerankerV2
-from tracking.base_tracker import BoxXYXY, TargetTracker
+from tracking.base_tracker import TargetTracker
 from tracking.target_manager import TargetManager, TrackingConfig
 
 from live_grounding import TerminalController, frame_row, render_overlay, save_screenshot  # noqa: E402

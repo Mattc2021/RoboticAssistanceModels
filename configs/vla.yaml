@@ -43,6 +43,8 @@ outputs:
     - linear_velocity_mps
     - angular_velocity_radps
 
+# TODO(SAFETY): No torque action bounds exist for schema 2.0. They must come from the hardware
+# or safety owner and are not invented here. Unblocked by the motor limits from that owner.
 # Placeholder bounds -- NOT sourced from any real safety analysis yet.
 # Tighten (or loosen) these once the robot/safety team specifies real
 # limits; validate_vla_dataset.py rejects any demonstration action outside

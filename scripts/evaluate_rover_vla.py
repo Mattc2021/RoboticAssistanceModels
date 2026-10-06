@@ -1,5 +1,9 @@
 """Evaluate a trained rover SmolVLA checkpoint against held-out episodes.
 
+LEGACY: compares schema 1.0 velocity predictions only.
+TODO(VLA): Compare schema 2.0 torque predictions. Blocked on the same torque mapping and
+# validated physical episodes as train_rover_vla.py.
+
 Loads the checkpoint fresh (a genuinely separate process from training, the
 same "fresh reload" guarantee Day 6.0 established), compares its predicted
 [v, omega] against the recorded expert action for the same observation

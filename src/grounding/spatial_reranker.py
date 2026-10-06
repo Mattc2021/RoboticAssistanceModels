@@ -13,7 +13,7 @@ from evaluation.grounding_metrics import rank_predictions
 from grounding.base import GroundingPrediction
 from grounding.expression_parser import SpatialConstraints, parse_expression
 
-BoxXYXY = tuple[float, float, float, float]
+from data.boxes import BoxXYXY
 
 DEFAULT_CONFIDENCE_WEIGHT = 0.4
 DEFAULT_SPATIAL_WEIGHT = 0.6
