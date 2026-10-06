@@ -17,7 +17,8 @@ from PIL import Image
 from vla.episode import save_episode
 from vla.schemas import (
     CameraObservation,
-    RoverAction,
+    LEGACY_VELOCITY_SCHEMA_VERSION,
+    LegacyVelocityAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -33,10 +34,10 @@ FIXTURE_DIR = ROOT / "tests" / "vla" / "fixtures" / "simple_rover_episode"
 # canonical schema: src/vla/schemas.py deliberately excludes any DINO/bbox
 # output from the core VLA observation).
 FRAMES = [
-    (0.00, 0.2, "target_left", RoverAction(linear_velocity_mps=0.0, angular_velocity_radps=0.4)),
-    (0.10, 0.35, "target_less_left", RoverAction(linear_velocity_mps=0.0, angular_velocity_radps=0.25)),
-    (0.20, 0.5, "target_centered", RoverAction(linear_velocity_mps=0.3, angular_velocity_radps=0.0)),
-    (0.30, 0.5, "target_close", RoverAction(linear_velocity_mps=0.0, angular_velocity_radps=0.0)),
+    (0.00, 0.2, "target_left", LegacyVelocityAction(linear_velocity_mps=0.0, angular_velocity_radps=0.4)),
+    (0.10, 0.35, "target_less_left", LegacyVelocityAction(linear_velocity_mps=0.0, angular_velocity_radps=0.25)),
+    (0.20, 0.5, "target_centered", LegacyVelocityAction(linear_velocity_mps=0.3, angular_velocity_radps=0.0)),
+    (0.30, 0.5, "target_close", LegacyVelocityAction(linear_velocity_mps=0.0, angular_velocity_radps=0.0)),
 ]
 
 
@@ -97,6 +98,7 @@ def build() -> RoverEpisode:
         environment_id="synthetic",
         object_category="bottle",
         success=True,
+        schema_version=LEGACY_VELOCITY_SCHEMA_VERSION,
     )
     return RoverEpisode(
         episode_id="simple_rover_episode",

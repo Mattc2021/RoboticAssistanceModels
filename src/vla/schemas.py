@@ -34,21 +34,39 @@ ROVER_EPISODE_SCHEMA_VERSION):
     linear_velocity_mps    meters/second; positive = forward, negative = reverse
     angular_velocity_radps radians/second; positive = counterclockwise/left,
                             negative = clockwise/right
+    left_motor_torque_nm   newton-meters; positive = forward/ahead, negative = reverse
+    right_motor_torque_nm  newton-meters; positive = forward/ahead, negative = reverse
+                            (same canonical sign convention as the left motor)
     timestamp_s             seconds, monotonic from episode start (0.0 at the
                             first step) -- never a wall-clock/absolute date;
                             an original absolute timestamp may be kept
                             separately as provenance metadata if needed later
+
+Schema 2.0 (current): the action is RoverAction = [left_motor_torque_nm,
+right_motor_torque_nm]. Schema 1.0 (legacy): the action is
+LegacyVelocityAction = [linear_velocity_mps, angular_velocity_radps]. Legacy
+episodes are never reinterpreted as torque, and 1.0 and 2.0 episodes must not
+be mixed in one training dataset.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Union
 
-ROVER_EPISODE_SCHEMA_VERSION = "1.0"
+ROVER_EPISODE_SCHEMA_VERSION = "2.0"
+LEGACY_VELOCITY_SCHEMA_VERSION = "1.0"
+SUPPORTED_SCHEMA_VERSIONS = (LEGACY_VELOCITY_SCHEMA_VERSION, ROVER_EPISODE_SCHEMA_VERSION)
 
 STATE_FIELDS = ("x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps")
-ACTION_FIELDS = ("linear_velocity_mps", "angular_velocity_radps")
+ACTION_FIELDS = ("left_motor_torque_nm", "right_motor_torque_nm")
+LEGACY_VELOCITY_ACTION_FIELDS = ("linear_velocity_mps", "angular_velocity_radps")
+ACTION_FIELDS_BY_SCHEMA = {
+    LEGACY_VELOCITY_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
+    ROVER_EPISODE_SCHEMA_VERSION: ACTION_FIELDS,
+}
+
+ACTION_SOURCES = ("controller_accepted", "operator_requested")
 
 VALID_SOURCES = ("simulation", "teleop", "classical_navigation", "synthetic_fixture")
 
@@ -96,18 +114,42 @@ class RoverState:
 
 @dataclass
 class RoverAction:
-    """The learned action space: a_t = [v_t, omega_t]. Nothing lower-level
-    (PWM, per-wheel voltage, motor duty cycle) is allowed into this contract.
+    """Schema 2.0 action: a_t = [left_motor_torque_nm, right_motor_torque_nm]
+    in newton-meters. Nothing lower-level (PWM, duty cycle, voltage) is allowed
+    into this contract.
+    """
+
+    left_motor_torque_nm: float
+    right_motor_torque_nm: float
+
+    def __post_init__(self) -> None:
+        _require_finite("RoverAction", *self.as_vector())
+
+    def as_vector(self) -> tuple[float, float]:
+        return (self.left_motor_torque_nm, self.right_motor_torque_nm)
+
+
+@dataclass
+class LegacyVelocityAction:
+    """Schema 1.0 action: a_t = [v_t, omega_t]. Kept only to read and train on
+    existing velocity-based episodes; never reinterpreted as torque.
     """
 
     linear_velocity_mps: float
     angular_velocity_radps: float
 
     def __post_init__(self) -> None:
-        _require_finite("RoverAction", *self.as_vector())
+        _require_finite("LegacyVelocityAction", *self.as_vector())
 
     def as_vector(self) -> tuple[float, float]:
         return (self.linear_velocity_mps, self.angular_velocity_radps)
+
+
+ActionType = Union[RoverAction, LegacyVelocityAction]
+ACTION_CLASS_BY_SCHEMA = {
+    LEGACY_VELOCITY_SCHEMA_VERSION: LegacyVelocityAction,
+    ROVER_EPISODE_SCHEMA_VERSION: RoverAction,
+}
 
 
 @dataclass
@@ -151,7 +193,7 @@ class RoverStep:
     this step occurred."""
 
     observation: RoverObservation
-    action: RoverAction
+    action: ActionType
 
 
 @dataclass(frozen=True)
@@ -175,12 +217,17 @@ class RoverEpisodeMetadata:
     occlusion_condition: Optional[str] = None
     operator: Optional[str] = None
     schema_version: str = ROVER_EPISODE_SCHEMA_VERSION
+    action_source: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.episode_id:
             raise ValueError("RoverEpisodeMetadata.episode_id must be non-empty")
         if self.source not in VALID_SOURCES:
             raise ValueError(f"source must be one of {VALID_SOURCES}, got {self.source!r}")
+        if self.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+            raise ValueError(f"schema_version must be one of {SUPPORTED_SCHEMA_VERSIONS}, got {self.schema_version!r}")
+        if self.action_source is not None and self.action_source not in ACTION_SOURCES:
+            raise ValueError(f"action_source must be one of {ACTION_SOURCES} or None, got {self.action_source!r}")
 
 
 @dataclass
@@ -199,4 +246,11 @@ class RoverEpisode:
             raise ValueError(
                 f"episode_id mismatch: RoverEpisode={self.episode_id!r} "
                 f"metadata={self.metadata.episode_id!r}"
+            )
+        expected = ACTION_CLASS_BY_SCHEMA[self.metadata.schema_version]
+        wrong = [i for i, step in enumerate(self.steps) if not isinstance(step.action, expected)]
+        if wrong:
+            raise ValueError(
+                f"schema {self.metadata.schema_version} episode requires {expected.__name__} actions; "
+                f"steps {wrong[:5]} do not match"
             )

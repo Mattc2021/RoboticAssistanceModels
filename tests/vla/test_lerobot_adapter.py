@@ -14,7 +14,7 @@ from vla.lerobot_adapter import (
     vector_to_rover_action,
     vector_to_rover_state,
 )
-from vla.schemas import RoverAction, RoverEpisodeMetadata, RoverState
+from vla.schemas import LegacyVelocityAction, RoverEpisodeMetadata, RoverState
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 SIMPLE_FIXTURE = FIXTURES_DIR / "simple_rover_episode"
@@ -28,10 +28,10 @@ def test_state_vector_roundtrip():
 
 
 def test_action_vector_roundtrip():
-    action = RoverAction(linear_velocity_mps=0.5, angular_velocity_radps=0.2)
+    action = LegacyVelocityAction(linear_velocity_mps=0.5, angular_velocity_radps=0.2)
     vector = rover_action_to_vector(action)
     assert vector == [0.5, 0.2]
-    assert vector_to_rover_action(vector) == action
+    assert vector_to_rover_action(vector, "1.0") == action
 
 
 def test_vector_to_state_rejects_wrong_dimension():
@@ -108,7 +108,7 @@ def test_round_trip_lerobot_form_back_to_episode():
 
 
 def test_lerobot_frames_to_episode_rejects_mixed_tasks():
-    metadata = RoverEpisodeMetadata(episode_id="ep_x", source="synthetic_fixture")
+    metadata = RoverEpisodeMetadata(episode_id="ep_x", source="synthetic_fixture", schema_version="1.0")
     frames = [
         {"episode_index": 0, "frame_index": 0, "timestamp": 0.0, "task": "find the cup",
          STATE_KEY: [0, 0, 0, 0, 0], ACTION_KEY: [0, 0], IMAGE_KEY: "a.jpg",
@@ -122,6 +122,6 @@ def test_lerobot_frames_to_episode_rejects_mixed_tasks():
 
 
 def test_lerobot_frames_to_episode_rejects_empty_frames():
-    metadata = RoverEpisodeMetadata(episode_id="ep_x", source="synthetic_fixture")
+    metadata = RoverEpisodeMetadata(episode_id="ep_x", source="synthetic_fixture", schema_version="1.0")
     with pytest.raises(ValueError):
         lerobot_frames_to_episode([], episode_id="ep_x", metadata=metadata)

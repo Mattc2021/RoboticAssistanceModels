@@ -6,7 +6,7 @@ import yaml
 from PIL import Image
 
 from vla.episode import save_episode
-from vla.schemas import CameraObservation, RoverAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask
+from vla.schemas import (CameraObservation, LegacyVelocityAction, LegacyVelocityAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask)
 from vla.validation import ActionBounds, compute_temporal_stats, validate_dataset, validate_episode_directory
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -30,9 +30,9 @@ def _episode(episode_id="ep_x", timestamps=(0.0, 0.1, 0.2), rgb_dir: Path | None
         else:
             front_left = CameraObservation(image_path="placeholder.png", timestamp_s=t)
         obs = RoverObservation(timestamp_s=t, front_left=front_left, state=_state(x=i))
-        action = RoverAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+        action = LegacyVelocityAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
         steps.append(RoverStep(observation=obs, action=action))
-    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", **overrides)
+    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", **overrides, schema_version="1.0")
     return RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=instruction), steps=steps, metadata=metadata)
 
 

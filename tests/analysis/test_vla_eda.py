@@ -18,7 +18,7 @@ from analysis.vla_eda import (
     torque_distribution_stats,
 )
 from vla.episode import save_episode
-from vla.schemas import CameraObservation, RoverAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask
+from vla.schemas import (CameraObservation, LegacyVelocityAction, LegacyVelocityAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask)
 
 FIXTURES_DIR = Path(__file__).resolve().parents[1] / "vla" / "fixtures"
 SIMPLE_FIXTURE = FIXTURES_DIR / "simple_rover_episode"
@@ -38,9 +38,9 @@ def _build_episode(episode_dir: Path, episode_id: str, n_steps: int = 3, object_
         _render_image(episode_dir / front_left_path)
         state = RoverState(x_m=float(i), y_m=0.0, yaw_rad=0.0, linear_velocity_mps=0.2, angular_velocity_radps=0.1)
         obs = RoverObservation(timestamp_s=t, front_left=CameraObservation(image_path=front_left_path, timestamp_s=t), state=state)
-        action = RoverAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+        action = LegacyVelocityAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
         steps.append(RoverStep(observation=obs, action=action))
-    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", object_category=object_category, environment_id=environment_id, success=True)
+    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", object_category=object_category, environment_id=environment_id, success=True, schema_version="1.0")
     episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction="find it"), steps=steps, metadata=metadata)
     save_episode(episode, episode_dir)
     return episode_dir

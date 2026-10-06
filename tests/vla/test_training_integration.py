@@ -1,9 +1,9 @@
-"""Real, expensive end-to-end test of src/vla/training.py: generate a tiny
-demonstration dataset, build a real LeRobot dataset from it, split it, and
+"""Real, expensive end-to-end test of src/vla/training.py: build a tiny
+LeRobot dataset from copies of the synthetic fixture episode, split it, and
 run a handful of real training steps + a checkpoint save/reload. Requires
 GPU/internet/SmolVLA -- run explicitly with `pytest -m vla_integration`.
 """
-import sys
+import shutil
 from pathlib import Path
 
 import pytest
@@ -11,16 +11,22 @@ import yaml
 
 pytestmark = pytest.mark.vla_integration
 
-SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "simple_rover_episode"
 
 
-def _load_script_main(name: str):
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.main
+def _copy_fixture_episodes(root: Path, count: int) -> list[Path]:
+    dirs = []
+    for i in range(count):
+        episode_id = f"fixture_copy_{i:03d}"
+        dst = root / episode_id
+        shutil.copytree(FIXTURE_DIR, dst)
+        meta_path = dst / "metadata.yaml"
+        raw = yaml.safe_load(meta_path.read_text(encoding="utf-8"))
+        raw["episode_id"] = episode_id
+        raw["metadata"]["episode_id"] = episode_id
+        meta_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        dirs.append(dst)
+    return dirs
 
 
 @pytest.fixture(scope="module")
@@ -28,17 +34,7 @@ def tiny_lerobot_dataset(tmp_path_factory):
     from vla.lerobot_writer import build_lerobot_dataset
 
     root = tmp_path_factory.mktemp("training_integration")
-    episodes_dir = root / "episodes"
-
-    generate_main = _load_script_main("generate_vla_demonstrations")
-    old_argv = sys.argv
-    try:
-        sys.argv = ["generate_vla_demonstrations.py", "--count", "6", "--seed", "1", "--output", str(episodes_dir)]
-        assert generate_main() == 0
-    finally:
-        sys.argv = old_argv
-
-    episode_dirs = sorted(p.parent for p in episodes_dir.glob("*/metadata.yaml"))
+    episode_dirs = _copy_fixture_episodes(root / "episodes", count=6)
     dataset_root = root / "lerobot_ds"
     report = build_lerobot_dataset(episode_dirs, repo_id="local/train_integration", output_root=dataset_root)
     assert report.ok, report.errors

@@ -3,7 +3,7 @@ RoverEpisode directories.
 
 Input must be canonical RoverEpisode directories (each containing
 metadata.yaml + steps.csv), never arbitrary raw source data -- run a
-RoverEpisodeConverter (e.g. scripts/convert_simulation_vla.py) first if
+RoverEpisodeConverter first if
 starting from raw simulator/teleop output.
 
 Examples:

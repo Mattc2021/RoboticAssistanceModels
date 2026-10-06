@@ -8,6 +8,7 @@ from vla.schemas import (
     SECONDARY_CAMERA,
     CameraObservation,
     RoverAction,
+    LegacyVelocityAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -74,21 +75,28 @@ def test_rover_state_rejects_inf():
 
 
 def test_rover_action_valid():
-    action = RoverAction(linear_velocity_mps=0.3, angular_velocity_radps=-0.2)
+    action = RoverAction(left_motor_torque_nm=0.3, right_motor_torque_nm=-0.2)
     assert action.as_vector() == (0.3, -0.2)
 
 
 def test_rover_action_rejects_nan():
     with pytest.raises(ValueError):
-        RoverAction(linear_velocity_mps=math.nan, angular_velocity_radps=0.0)
+        RoverAction(left_motor_torque_nm=math.nan, right_motor_torque_nm=0.0)
 
 
 def test_rover_action_dimension_is_always_two():
-    # RoverAction has exactly two fields by construction -- there is no way
-    # to build a wrong-dimension action, which is the point: the schema
-    # itself enforces action dimension == 2, not a downstream check.
-    action = RoverAction(linear_velocity_mps=1.0, angular_velocity_radps=1.0)
+    action = RoverAction(left_motor_torque_nm=1.0, right_motor_torque_nm=1.0)
     assert len(action.as_vector()) == 2
+
+
+def test_legacy_velocity_action_valid():
+    action = LegacyVelocityAction(linear_velocity_mps=0.3, angular_velocity_radps=-0.2)
+    assert action.as_vector() == (0.3, -0.2)
+
+
+def test_legacy_velocity_action_rejects_nan():
+    with pytest.raises(ValueError):
+        LegacyVelocityAction(linear_velocity_mps=math.nan, angular_velocity_radps=0.0)
 
 
 # --- CameraObservation ----------------------------------------------------------
@@ -140,7 +148,7 @@ def test_rover_observation_rejects_nonfinite_timestamp():
 def test_rover_step_has_no_top_level_timestamp():
     # Timestamp lives solely on the observation -- one source of truth.
     obs = RoverObservation(timestamp_s=1.0, front_left=_camera(), state=_state())
-    action = RoverAction(linear_velocity_mps=0.2, angular_velocity_radps=0.0)
+    action = LegacyVelocityAction(linear_velocity_mps=0.2, angular_velocity_radps=0.0)
     step = RoverStep(observation=obs, action=action)
     assert not hasattr(step, "timestamp_s")
     assert step.observation.timestamp_s == 1.0
@@ -148,7 +156,7 @@ def test_rover_step_has_no_top_level_timestamp():
 
 def test_rover_step_pairs_observation_and_action():
     obs = RoverObservation(timestamp_s=1.0, front_left=_camera(), state=_state())
-    action = RoverAction(linear_velocity_mps=0.2, angular_velocity_radps=0.0)
+    action = LegacyVelocityAction(linear_velocity_mps=0.2, angular_velocity_radps=0.0)
     step = RoverStep(observation=obs, action=action)
     assert step.observation is obs
     assert step.action is action
@@ -187,16 +195,45 @@ def test_metadata_optional_fields_default_none():
 
 def _step(t, x):
     obs = RoverObservation(timestamp_s=t, front_left=_camera(image_path=f"front_left/frame_{t}.png", timestamp_s=t), state=_state(x_m=x))
-    action = RoverAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+    action = LegacyVelocityAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
     return RoverStep(observation=obs, action=action)
 
 
 def test_rover_episode_valid():
     episode = RoverEpisode(
         episode_id="ep_1", task=RoverTask(instruction="find the red backpack"),
-        steps=[_step(0.0, 0.0), _step(0.1, 0.1)], metadata=_metadata(episode_id="ep_1"),
+        steps=[_step(0.0, 0.0), _step(0.1, 0.1)], metadata=_metadata(episode_id="ep_1", schema_version="1.0"),
     )
     assert len(episode.steps) == 2
+
+
+def _torque_step(left, right, t=0.0):
+    obs = RoverObservation(timestamp_s=t, front_left=_camera(timestamp_s=t), state=_state())
+    return RoverStep(observation=obs, action=RoverAction(left_motor_torque_nm=left, right_motor_torque_nm=right))
+
+
+def test_rover_episode_torque_schema_valid():
+    episode = RoverEpisode(
+        episode_id="ep_t", task=RoverTask(instruction="find the red backpack"),
+        steps=[_torque_step(0.5, 0.4), _torque_step(0.5, 0.4, t=0.1)], metadata=_metadata(episode_id="ep_t"),
+    )
+    assert episode.metadata.schema_version == "2.0"
+    assert episode.steps[0].action.as_vector() == (0.5, 0.4)
+
+
+def test_rover_episode_rejects_action_type_mismatched_with_schema():
+    with pytest.raises(ValueError, match="requires RoverAction"):
+        RoverEpisode(
+            episode_id="ep_m", task=RoverTask(instruction="x"),
+            steps=[_step(0.0, 0.0)], metadata=_metadata(episode_id="ep_m"),
+        )
+
+
+def test_metadata_rejects_unknown_schema_and_action_source():
+    with pytest.raises(ValueError):
+        _metadata(schema_version="3.0")
+    with pytest.raises(ValueError):
+        _metadata(action_source="guessed")
 
 
 def test_rover_episode_allows_empty_steps_at_construction():

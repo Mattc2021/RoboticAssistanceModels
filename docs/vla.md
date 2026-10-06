@@ -440,9 +440,6 @@ any step's task string differs from the rest) -- fail-fast, matching the
 "never silently repair" rule, since converting bad source data into a
 plausible-looking RoverEpisode would be exactly that.
 
-```bash
-python scripts/convert_simulation_vla.py --source episode.json --output <rover_episode_dir>
-```
 
 14 new unit tests (`tests/vla/test_simulation_converter.py`), including an
 end-to-end check that only the configured 2-field state subset actually
@@ -450,6 +447,8 @@ reaches a built LeRobot dataset even though the canonical episode carries
 all 5 fields.
 
 ### Task 3: the first rover-relevant demonstration dataset
+
+> **Removed.** The toy simulator, `SimulationConverter`, and the demonstration generator were deleted once the physical rover became the data source. The synthetic `approach_v1` episodes already on disk (gitignored) and the schema 1.0 velocity pipeline that uses them remain. This section describes what was built and is no longer runnable.
 
 Task scope, exactly as specified: **target is visible at episode start ->
 approach target -> stop near target**. No active search, no obstacle
@@ -617,8 +616,11 @@ guard, unaffected by anything added this week).
 Collection tooling for real rover demonstrations is built and mock-tested; no
 physical data has been collected. Entry point:
 `python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml`.
-The action schema is still `[linear_velocity_mps, angular_velocity_radps]`
-at `ROVER_EPISODE_SCHEMA_VERSION = "1.0"`: the motor command interface is
-unconfirmed, so no torque migration was made. Promotion is blocked until an
-action mapping is confirmed. Full pilot plan and open hardware questions:
+Physical episodes use schema 2.0, where the action is
+`[left_motor_torque_nm, right_motor_torque_nm]` in N·m (positive = forward on
+both motors). Simulation and fixture episodes stay on legacy schema 1.0
+(`[linear_velocity_mps, angular_velocity_radps]`) and are never reinterpreted.
+The SmolVLA training and evaluation scripts still target the 1.0 velocity
+action; no torque training run has been started. Promotion is blocked until an
+action mapping is implemented. Full pilot plan and open hardware questions:
 `docs/teleop_collection.md`.

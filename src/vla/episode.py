@@ -32,8 +32,10 @@ from typing import Any, Optional
 import yaml
 
 from vla.schemas import (
+    ACTION_CLASS_BY_SCHEMA,
+    ACTION_FIELDS_BY_SCHEMA,
+    LEGACY_VELOCITY_SCHEMA_VERSION,
     CameraObservation,
-    RoverAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -42,21 +44,18 @@ from vla.schemas import (
     RoverTask,
 )
 
-STEP_FIELDS = (
-    "timestamp_s",
-    "task",
-    "x_m",
-    "y_m",
-    "yaw_rad",
-    "linear_velocity_mps",
-    "angular_velocity_radps",
-    "action_linear_velocity_mps",
-    "action_angular_velocity_radps",
-    "front_left_path",
-    "front_left_timestamp_s",
-    "front_right_path",
-    "front_right_timestamp_s",
-)
+_STEP_HEAD = ("timestamp_s", "task", "x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps")
+_STEP_CAMERA_TAIL = ("front_left_path", "front_left_timestamp_s", "front_right_path", "front_right_timestamp_s")
+
+ACTION_COLUMNS_BY_SCHEMA = {
+    schema: tuple(f"action_{f}" for f in fields) for schema, fields in ACTION_FIELDS_BY_SCHEMA.items()
+}
+
+STEP_FIELDS = _STEP_HEAD + ACTION_COLUMNS_BY_SCHEMA[LEGACY_VELOCITY_SCHEMA_VERSION] + _STEP_CAMERA_TAIL
+
+
+def step_fields_for_schema(schema_version: str) -> tuple[str, ...]:
+    return _STEP_HEAD + ACTION_COLUMNS_BY_SCHEMA[schema_version] + _STEP_CAMERA_TAIL
 
 
 class RoverEpisodeConverter(ABC):
@@ -92,6 +91,7 @@ def _metadata_dict(metadata: RoverEpisodeMetadata) -> dict:
         "occlusion_condition": metadata.occlusion_condition,
         "operator": metadata.operator,
         "schema_version": metadata.schema_version,
+        "action_source": metadata.action_source,
     }
 
 
@@ -108,12 +108,14 @@ def save_episode(episode: RoverEpisode, directory: Path) -> None:
         yaml.safe_dump(metadata_yaml, sort_keys=False), encoding="utf-8",
     )
 
+    schema = episode.metadata.schema_version
+    action_columns = ACTION_COLUMNS_BY_SCHEMA[schema]
     with (directory / "steps.csv").open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=STEP_FIELDS)
+        writer = csv.DictWriter(f, fieldnames=step_fields_for_schema(schema))
         writer.writeheader()
         for step in episode.steps:
             front_right = step.observation.front_right
-            writer.writerow({
+            row = {
                 "timestamp_s": step.observation.timestamp_s,
                 "task": episode.task.instruction,
                 "x_m": step.observation.state.x_m,
@@ -121,13 +123,13 @@ def save_episode(episode: RoverEpisode, directory: Path) -> None:
                 "yaw_rad": step.observation.state.yaw_rad,
                 "linear_velocity_mps": step.observation.state.linear_velocity_mps,
                 "angular_velocity_radps": step.observation.state.angular_velocity_radps,
-                "action_linear_velocity_mps": step.action.linear_velocity_mps,
-                "action_angular_velocity_radps": step.action.angular_velocity_radps,
                 "front_left_path": step.observation.front_left.image_path,
                 "front_left_timestamp_s": step.observation.front_left.timestamp_s,
                 "front_right_path": front_right.image_path if front_right else "",
                 "front_right_timestamp_s": front_right.timestamp_s if front_right else "",
-            })
+            }
+            row.update(zip(action_columns, step.action.as_vector()))
+            writer.writerow(row)
 
 
 def load_episode(directory: Path) -> RoverEpisode:
@@ -150,9 +152,12 @@ def load_episode(directory: Path) -> RoverEpisode:
         lighting_condition=meta.get("lighting_condition"),
         occlusion_condition=meta.get("occlusion_condition"),
         operator=meta.get("operator"),
-        schema_version=meta.get("schema_version", "1.0"),
+        schema_version=meta.get("schema_version", LEGACY_VELOCITY_SCHEMA_VERSION),
+        action_source=meta.get("action_source"),
     )
 
+    action_cls = ACTION_CLASS_BY_SCHEMA[metadata.schema_version]
+    action_columns = ACTION_COLUMNS_BY_SCHEMA[metadata.schema_version]
     steps: list[RoverStep] = []
     with (directory / "steps.csv").open(encoding="utf-8") as f:
         for row in csv.DictReader(f):
@@ -164,10 +169,7 @@ def load_episode(directory: Path) -> RoverEpisode:
                 linear_velocity_mps=float(row["linear_velocity_mps"]),
                 angular_velocity_radps=float(row["angular_velocity_radps"]),
             )
-            action = RoverAction(
-                linear_velocity_mps=float(row["action_linear_velocity_mps"]),
-                angular_velocity_radps=float(row["action_angular_velocity_radps"]),
-            )
+            action = action_cls(*(float(row[c]) for c in action_columns))
             front_left = CameraObservation(
                 image_path=row["front_left_path"], timestamp_s=float(row["front_left_timestamp_s"]),
             )

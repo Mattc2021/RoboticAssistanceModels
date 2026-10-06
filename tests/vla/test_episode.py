@@ -6,6 +6,7 @@ from vla.episode import RoverEpisodeConverter, load_episode, save_episode
 from vla.schemas import (
     CameraObservation,
     RoverAction,
+    LegacyVelocityAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -24,9 +25,9 @@ def _tiny_episode() -> RoverEpisode:
         state = RoverState(x_m=float(i), y_m=0.0, yaw_rad=0.0, linear_velocity_mps=0.1, angular_velocity_radps=0.0)
         front_left = CameraObservation(image_path=f"front_left/frame_{i}.jpg", timestamp_s=i * 0.1)
         obs = RoverObservation(timestamp_s=i * 0.1, front_left=front_left, state=state)
-        action = RoverAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+        action = LegacyVelocityAction(linear_velocity_mps=0.1, angular_velocity_radps=0.0)
         steps.append(RoverStep(observation=obs, action=action))
-    metadata = RoverEpisodeMetadata(episode_id="ep_tiny", source="synthetic_fixture")
+    metadata = RoverEpisodeMetadata(episode_id="ep_tiny", source="synthetic_fixture", schema_version="1.0")
     return RoverEpisode(episode_id="ep_tiny", task=RoverTask(instruction="find the red bottle"), steps=steps, metadata=metadata)
 
 
@@ -51,8 +52,8 @@ def test_save_and_load_preserves_front_right_independent_timestamp(tmp_path):
     front_left = CameraObservation(image_path="front_left/frame_0.jpg", timestamp_s=0.0)
     front_right = CameraObservation(image_path="front_right/frame_0.jpg", timestamp_s=0.004)
     obs = RoverObservation(timestamp_s=0.0, front_left=front_left, state=RoverState(0, 0, 0, 0, 0), front_right=front_right)
-    action = RoverAction(linear_velocity_mps=0.0, angular_velocity_radps=0.0)
-    metadata = RoverEpisodeMetadata(episode_id="ep_stereo", source="synthetic_fixture")
+    action = LegacyVelocityAction(linear_velocity_mps=0.0, angular_velocity_radps=0.0)
+    metadata = RoverEpisodeMetadata(episode_id="ep_stereo", source="synthetic_fixture", schema_version="1.0")
     episode = RoverEpisode(episode_id="ep_stereo", task=RoverTask(instruction="x"), steps=[RoverStep(observation=obs, action=action)], metadata=metadata)
 
     save_episode(episode, tmp_path / "ep_stereo")
@@ -86,9 +87,9 @@ class _DummyConverter(RoverEpisodeConverter):
         state = RoverState(x_m=0.0, y_m=0.0, yaw_rad=0.0, linear_velocity_mps=0.0, angular_velocity_radps=0.0)
         front_left = CameraObservation(image_path=source["front_left_path"], timestamp_s=0.0)
         obs = RoverObservation(timestamp_s=0.0, front_left=front_left, state=state)
-        action = RoverAction(linear_velocity_mps=0.0, angular_velocity_radps=0.0)
+        action = LegacyVelocityAction(linear_velocity_mps=0.0, angular_velocity_radps=0.0)
         step = RoverStep(observation=obs, action=action)
-        metadata = RoverEpisodeMetadata(episode_id=source["episode_id"], source="synthetic_fixture")
+        metadata = RoverEpisodeMetadata(episode_id=source["episode_id"], source="synthetic_fixture", schema_version="1.0")
         return RoverEpisode(episode_id=source["episode_id"], task=RoverTask(instruction=source["instruction"]), steps=[step], metadata=metadata)
 
 

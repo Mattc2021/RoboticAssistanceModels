@@ -19,6 +19,7 @@ from vla.lerobot_writer import (
 from vla.schemas import (
     CameraObservation,
     RoverAction,
+    LegacyVelocityAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -36,7 +37,8 @@ def _render(path: Path, color=(200, 30, 30)) -> None:
     Image.new("RGB", (16, 12), color).save(path)
 
 
-def _build_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps: int = 3, with_front_right: bool = False) -> Path:
+def _build_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps: int = 3, with_front_right: bool = False,
+                   torque: bool = False) -> Path:
     steps = []
     for i in range(n_steps):
         t = i * 0.1
@@ -52,9 +54,14 @@ def _build_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps
             timestamp_s=t, front_left=CameraObservation(image_path=front_left_path, timestamp_s=t),
             state=state, front_right=front_right,
         )
-        action = RoverAction(linear_velocity_mps=0.3 + i * 0.01, angular_velocity_radps=-0.1)
+        if torque:
+            action = RoverAction(left_motor_torque_nm=0.5 + i * 0.01, right_motor_torque_nm=0.4)
+        else:
+            action = LegacyVelocityAction(linear_velocity_mps=0.3 + i * 0.01, angular_velocity_radps=-0.1)
         steps.append(RoverStep(observation=obs, action=action))
-    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", object_category="bottle")
+    schema_version = "2.0" if torque else "1.0"
+    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", object_category="bottle",
+                                    schema_version=schema_version)
     episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=instruction), steps=steps, metadata=metadata)
     save_episode(episode, episode_dir)
     return episode_dir
@@ -230,6 +237,35 @@ def test_deterministic_repeated_conversion(tmp_path):
         np.testing.assert_allclose(ds_a[i][STATE_KEY].numpy(), ds_b[i][STATE_KEY].numpy())
         np.testing.assert_allclose(ds_a[i][ACTION_KEY].numpy(), ds_b[i][ACTION_KEY].numpy())
         assert ds_a[i]["task"] == ds_b[i]["task"]
+
+
+def test_torque_episode_writes_torque_action_schema(tmp_path):
+    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it", torque=True)
+    out = tmp_path / "ds"
+    report = build_lerobot_dataset([ep_dir], repo_id="local/torque", output_root=out)
+    assert report.ok, report.errors
+    metadata = read_dataset_metadata(out)
+    assert metadata["schema_version"] == "2.0"
+    assert metadata["action_schema"] == "TORQUE_ACTION_SCHEMA_2_0"
+    assert metadata["action_fields"] == ["left_motor_torque_nm", "right_motor_torque_nm"]
+
+
+def test_mixing_velocity_and_torque_episodes_is_refused(tmp_path):
+    legacy = _build_episode(tmp_path / "ep_legacy", "ep_legacy", "find it")
+    torque = _build_episode(tmp_path / "ep_torque", "ep_torque", "find it", torque=True)
+    report = build_lerobot_dataset([legacy, torque], repo_id="local/mixed", output_root=tmp_path / "ds")
+    assert not report.ok
+    assert any("refusing to mix" in e for e in report.errors)
+
+
+def test_explicit_action_fields_must_match_source_schema(tmp_path):
+    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it", torque=True)
+    report = build_lerobot_dataset(
+        [ep_dir], repo_id="local/mismatch", output_root=tmp_path / "ds",
+        config=WriterConfig(action_fields=("linear_velocity_mps", "angular_velocity_radps")),
+    )
+    assert not report.ok
+    assert any("does not match schema 2.0" in e for e in report.errors)
 
 
 def test_provenance_and_metadata_written(tmp_path):

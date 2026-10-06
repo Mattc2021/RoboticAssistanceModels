@@ -1,4 +1,4 @@
-"""Raw teleop episode -> canonical RoverEpisode (schema 1.0 today).
+"""Raw teleop episode -> canonical RoverEpisode (schema 2.0: left/right motor torque).
 
 This converter is the only place raw teleop data becomes a RoverEpisode, and
 it is deliberately strict:
@@ -262,6 +262,7 @@ class TeleopConverter(RoverEpisodeConverter):
             success=(True if outcome is EventType.EPISODE_SUCCESS else False if outcome in (EventType.EPISODE_FAILURE, EventType.EPISODE_ABORT) else None),
             failure_reason=(report.outcome if outcome in (EventType.EPISODE_FAILURE, EventType.EPISODE_ABORT) else None),
             operator=raw_meta.get("operator"),
+            action_source=report.action_stream,
         )
         episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=raw_meta["instruction"]),
                                steps=steps, metadata=metadata)

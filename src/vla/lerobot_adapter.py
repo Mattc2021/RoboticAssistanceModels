@@ -13,7 +13,8 @@ Mapping (Adapter V1, single camera):
     RoverTask.instruction                  -> "task"
     RoverObservation.front_left.image_path -> "observation.images.front"
     RoverObservation.state (as_vector)     -> "observation.state"  [x, y, yaw, v, omega]
-    RoverAction (as_vector)                -> "action"             [v_cmd, omega_cmd]
+    RoverAction (as_vector)                -> "action"             [left_motor_torque_nm, right_motor_torque_nm]
+    LegacyVelocityAction (schema 1.0)      -> "action"             [v_cmd, omega_cmd]
 
 front_right is preserved on the canonical RoverEpisode but ignored by
 Adapter V1 -- it is NOT mapped to a LeRobot observation key by default
@@ -28,12 +29,14 @@ silently loses it even when V1 doesn't use it as a model input.
 from __future__ import annotations
 
 from vla.schemas import (
-    ACTION_FIELDS,
+    ACTION_CLASS_BY_SCHEMA,
+    ACTION_FIELDS_BY_SCHEMA,
     PRIMARY_CAMERA,
+    ROVER_EPISODE_SCHEMA_VERSION,
     SECONDARY_CAMERA,
     STATE_FIELDS,
+    ActionType,
     CameraObservation,
-    RoverAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -56,7 +59,7 @@ def rover_state_to_vector(state: RoverState) -> list[float]:
     return list(state.as_vector())
 
 
-def rover_action_to_vector(action: RoverAction) -> list[float]:
+def rover_action_to_vector(action: ActionType) -> list[float]:
     return list(action.as_vector())
 
 
@@ -66,10 +69,11 @@ def vector_to_rover_state(vector: list[float]) -> RoverState:
     return RoverState(**dict(zip(STATE_FIELDS, vector)))
 
 
-def vector_to_rover_action(vector: list[float]) -> RoverAction:
-    if len(vector) != len(ACTION_FIELDS):
-        raise ValueError(f"expected a {len(ACTION_FIELDS)}-d action vector {ACTION_FIELDS}, got {vector!r}")
-    return RoverAction(**dict(zip(ACTION_FIELDS, vector)))
+def vector_to_rover_action(vector: list[float], schema_version: str = ROVER_EPISODE_SCHEMA_VERSION) -> ActionType:
+    fields = ACTION_FIELDS_BY_SCHEMA[schema_version]
+    if len(vector) != len(fields):
+        raise ValueError(f"expected a {len(fields)}-d action vector {fields}, got {vector!r}")
+    return ACTION_CLASS_BY_SCHEMA[schema_version](**dict(zip(fields, vector)))
 
 
 def step_to_lerobot_frame(
@@ -121,7 +125,7 @@ def lerobot_frames_to_episode(frames: list[dict], *, episode_id: str, metadata: 
     steps = []
     for f in sorted(frames, key=lambda row: row["frame_index"]):
         state = vector_to_rover_state(f[STATE_KEY])
-        action = vector_to_rover_action(f[ACTION_KEY])
+        action = vector_to_rover_action(f[ACTION_KEY], metadata.schema_version)
         front_left = CameraObservation(
             image_path=f[_CAMERA_TO_LEROBOT_KEY[PRIMARY_CAMERA]], timestamp_s=f["timestamp"],
         )

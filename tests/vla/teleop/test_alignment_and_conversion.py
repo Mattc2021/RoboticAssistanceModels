@@ -64,7 +64,7 @@ ALL_STATE = {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0, "linear_velocity_mps": 0.1,
 
 
 def _identity_mapping(values):
-    return RoverAction(linear_velocity_mps=values["linear_velocity_mps"], angular_velocity_radps=values["angular_velocity_radps"])
+    return RoverAction(left_motor_torque_nm=values["left_motor_torque_nm"], right_motor_torque_nm=values["right_motor_torque_nm"])
 
 
 def _frame(i, camera="front_left", t=None):
@@ -84,7 +84,7 @@ def _write_raw_episode(root: Path, *, n=12, telemetry_fields=STATE_FIELDS, with_
         if with_right:
             rec.offer_frame(_frame(i, camera="front_right", t=t + 0.005))
         rec.write_telemetry(StateSample(t + 0.01, {f: ALL_STATE[f] for f in telemetry_fields}))
-        rec.write_command(CommandSample(t + 0.02, {"linear_velocity_mps": 0.2, "angular_velocity_radps": 0.05}, command_kind))
+        rec.write_command(CommandSample(t + 0.02, {"left_motor_torque_nm": 0.2, "right_motor_torque_nm": 0.05}, command_kind))
     rec.close(outcome=outcome)
     return root / episode_id
 
@@ -195,7 +195,7 @@ def test_validation_rejects_schema_version_mismatch(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
     TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
-    codes = {i.code for i in validate_teleop_promoted_episode(out, expected_schema_version="2.0", min_usable_frames=5)
+    codes = {i.code for i in validate_teleop_promoted_episode(out, expected_schema_version="1.0", min_usable_frames=5)
              if i.severity == "ERROR"}
     assert "SCHEMA_VERSION_MISMATCH" in codes
 
@@ -216,3 +216,15 @@ def test_alignment_report_counts_unmatched_camera_frames(tmp_path):
                                 ).convert_with_report(raw, None, alignment_only=True)
     assert report.frames_usable == len(kept)
     assert report.unmatched_camera_frames == 12 - len(kept)
+
+
+def test_promoted_episode_records_schema_2_torque_and_action_source(tmp_path):
+    raw = _write_raw_episode(tmp_path / "raw", n=12)
+    out = tmp_path / "out"
+    episode, _ = TeleopConverter(action_mapping=_identity_mapping,
+                                 alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    assert episode.metadata.schema_version == "2.0"
+    assert episode.metadata.action_source == "controller_accepted"
+    header = (out / "steps.csv").read_text(encoding="utf-8").splitlines()[0]
+    assert "action_left_motor_torque_nm" in header and "action_right_motor_torque_nm" in header
+    assert "action_linear_velocity_mps" not in header

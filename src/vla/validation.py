@@ -23,7 +23,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from vla.schemas import ACTION_FIELDS, ROVER_EPISODE_SCHEMA_VERSION, STATE_FIELDS, VALID_SOURCES
+from vla.schemas import (
+    ACTION_FIELDS_BY_SCHEMA,
+    LEGACY_VELOCITY_SCHEMA_VERSION,
+    ROVER_EPISODE_SCHEMA_VERSION,
+    STATE_FIELDS,
+    SUPPORTED_SCHEMA_VERSIONS,
+    VALID_SOURCES,
+)
+
+
+def _action_columns(schema_version: str) -> tuple[str, ...]:
+    return tuple(f"action_{f}" for f in ACTION_FIELDS_BY_SCHEMA[schema_version])
 
 
 @dataclass(frozen=True)
@@ -109,11 +120,12 @@ def validate_episode_directory(
         issues.append(ValidationIssue("ERROR", "MISSING_INSTRUCTION", "instruction is empty or missing"))
 
     schema_version = metadata.get("schema_version")
-    if schema_version != ROVER_EPISODE_SCHEMA_VERSION:
+    if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
         issues.append(ValidationIssue(
-            "WARNING", "UNKNOWN_SCHEMA_VERSION",
-            f"schema_version={schema_version!r}, expected {ROVER_EPISODE_SCHEMA_VERSION!r}",
+            "ERROR", "UNKNOWN_SCHEMA_VERSION",
+            f"schema_version={schema_version!r}, supported: {SUPPORTED_SCHEMA_VERSIONS}",
         ))
+    action_cols = _action_columns(schema_version) if schema_version in SUPPORTED_SCHEMA_VERSIONS else ()
     if metadata.get("source") not in VALID_SOURCES:
         issues.append(ValidationIssue(
             "ERROR", "UNKNOWN_SOURCE", f"source={metadata.get('source')!r} not in {VALID_SOURCES}",
@@ -145,20 +157,19 @@ def validate_episode_directory(
             elif not math.isfinite(value):
                 issues.append(ValidationIssue("ERROR", "NONFINITE_STATE", f"step {i}: {field_name}={value}"))
 
-        action_linear = _to_float(row.get(f"action_{ACTION_FIELDS[0]}"))
-        action_angular = _to_float(row.get(f"action_{ACTION_FIELDS[1]}"))
-        if action_linear is None or action_angular is None:
+        action_values = [_to_float(row.get(c)) for c in action_cols]
+        if not action_cols or any(v is None for v in action_values):
             issues.append(ValidationIssue("ERROR", "INVALID_ACTION", f"step {i}: unparseable action"))
-        else:
-            if not (math.isfinite(action_linear) and math.isfinite(action_angular)):
-                issues.append(ValidationIssue(
-                    "ERROR", "NONFINITE_ACTION", f"step {i}: action=({action_linear}, {action_angular})",
-                ))
-            elif action_bounds is not None and not action_bounds.contains(action_linear, action_angular):
-                issues.append(ValidationIssue(
-                    "ERROR", "ACTION_OUT_OF_BOUNDS",
-                    f"step {i}: action=({action_linear}, {action_angular}) outside configured bounds",
-                ))
+        elif not all(math.isfinite(v) for v in action_values):
+            issues.append(ValidationIssue(
+                "ERROR", "NONFINITE_ACTION", f"step {i}: action={tuple(action_values)}",
+            ))
+        elif (schema_version == LEGACY_VELOCITY_SCHEMA_VERSION and action_bounds is not None
+              and not action_bounds.contains(*action_values)):
+            issues.append(ValidationIssue(
+                "ERROR", "ACTION_OUT_OF_BOUNDS",
+                f"step {i}: action={tuple(action_values)} outside configured velocity bounds",
+            ))
 
         front_left_path = row.get("front_left_path") or ""
         if not front_left_path:
@@ -271,6 +282,10 @@ def validate_teleop_promoted_episode(
     if not meta.get("source_version"):
         issues.append(ValidationIssue("ERROR", "MISSING_PROVENANCE",
                                       "metadata.source_version (raw format version) is empty"))
+    if meta.get("action_source") not in ("controller_accepted", "operator_requested"):
+        issues.append(ValidationIssue("ERROR", "MISSING_PROVENANCE",
+                                      f"metadata.action_source={meta.get('action_source')!r}; must be "
+                                      "controller_accepted or operator_requested"))
 
     rows_path = episode_dir / "steps.csv"
     if rows_path.is_file():
@@ -278,7 +293,7 @@ def validate_teleop_promoted_episode(
 
         with rows_path.open(encoding="utf-8") as f:
             header = next(_csv.reader(f), [])
-        for col in ("action_linear_velocity_mps", "action_angular_velocity_radps"):
+        for col in _action_columns(expected_schema_version) if expected_schema_version in SUPPORTED_SCHEMA_VERSIONS else ():
             if col not in header:
                 issues.append(ValidationIssue("ERROR", "ACTION_DIMENSION",
                                               f"steps.csv is missing action column {col!r}"))

@@ -169,7 +169,7 @@ def test_default_config_loads_with_explicit_open_question_errors(tmp_path):
     joined = " ".join(loaded.config_errors)
     assert "operator" in joined
     assert "telemetry_fields" in joined
-    assert "command_fields" in joined
+    assert "command_fields" not in joined  # torque command fields are declared in the config
     assert loaded.action_mapping_declared is False
 
 

@@ -34,8 +34,12 @@ sources:
 # Leave empty until confirmed. Nothing is recorded that is not listed here.
 telemetry_fields: []            # OPEN QUESTION 2
 
-# Fields carried by the operator / controller command records.
-command_fields: []              # OPEN QUESTION 1
+# Fields carried by the operator / controller command records. Schema 2.0 action:
+# motor torque in newton-meters, positive = forward for both motors.
+command_fields:
+  - left_motor_torque_nm
+  - right_motor_torque_nm
+# OPEN QUESTION 1 (remaining): whether the controller reports applied torque back (Question 6)
 
 # No software ESTOP exists in this repository. The collector must not claim one.
 estop:

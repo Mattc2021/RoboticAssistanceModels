@@ -22,17 +22,20 @@ interfaces are placeholders until the hardware team answers the questions in
 Raw data goes to `datasets/raw/teleop/<session_id>/`. It is gitignored and never modified after
 it is written.
 
-## Action schema (Task 1: not migrated)
+## Action schema
 
-The canonical action is still `RoverAction = [linear_velocity_mps, angular_velocity_radps]`,
-`ROVER_EPISODE_SCHEMA_VERSION = "1.0"`. We did **not** rename it to torque or bump it to 2.0.
-The repository has no motor command interface, no units, and no definition of what a
-command field means (torque, current, PWM, duty cycle, or velocity). Renaming the action
-without that information would be a guess that silently poisons the dataset. The schema change
-waits for Question 1.
+Physical teleop episodes use **schema 2.0**: the action is
+`[left_motor_torque_nm, right_motor_torque_nm]` in newton-meters. Positive torque is
+forward for both motors, with the same sign convention on each side. Each episode's
+`action_source` records whether the action came from `controller_accepted` (the torque
+the controller applied, preferred for training) or `operator_requested` (fallback).
 
-Legacy schema-1 episodes are labelled `LEGACY_VELOCITY_ACTION_SCHEMA_1_0` in dataset metadata.
-The LeRobot writer refuses to mix schema versions in one training dataset.
+Legacy schema 1.0 episodes (simulation and fixture data) keep the velocity action
+`[linear_velocity_mps, angular_velocity_radps]`. They are never reinterpreted as
+torque. The LeRobot writer refuses to mix schema 1.0 and 2.0 in one dataset.
+
+The promotion script still refuses to run until `action_mapping` is implemented in code.
+Whether the motor controller reports applied torque back (Question 6) is still open.
 
 ## Running a session
 
@@ -78,10 +81,10 @@ Preflight refuses to start while any of these is true: an unconfigured required 
 These block collection and promotion. Each answer should be written into
 `configs/teleop_collection.yaml`, not guessed.
 
-1. **Motor command interface.** What is sent to the motor controller, in what units, and is it
-   torque, current, PWM/duty cycle, or velocity? Which command fields are recorded? Does the
-   controller report accepted commands back? (Blocks the action schema, promotion, and
-   `command_fields`.)
+1. **Motor command interface.** Confirmed: the action is torque in N·m for left and right
+   motors. Still to confirm: how the controller takes that torque (direct, or converted from a
+   lower-level command inside a hardware adapter), and the controller's torque limits.
+   (Blocks promotion; `action_mapping` is not yet implemented.)
 2. **Rover telemetry fields.** Which state fields does the rover actually report? The canonical
    `RoverState` needs `x_m`, `y_m`, `yaw_rad`, `linear_velocity_mps`, `angular_velocity_radps`.
    Episodes missing any of these are rejected, never filled in. (Blocks `telemetry_fields`.)
@@ -92,8 +95,9 @@ These block collection and promotion. Each answer should be written into
    topic, or other)? Navigation's ROS 2 topic names are owned by the navigation team and are not
    used here.
 5. **Teleop input API.** How does the operator's controller send commands, and at what rate?
-6. **Accepted-command feedback.** Does the controller report which command it actually applied,
-   and with what timestamp? If not, only `operator_requested` is available.
+6. **Accepted-command feedback.** Does the controller report the torque it actually applied,
+   and with what timestamp? If not, promotion falls back to `operator_requested` and records
+   that in `action_source`.
 
 Also to confirm: the controller update rate, the clock source for each stream, and safety action
 bounds. Action bounds are not invented; `validate_teleop_promoted_episode` warns when none are set.
@@ -157,8 +161,8 @@ After each session:
 
 All of these must be true. Until then, do not train on rover data.
 
-1. Action mapping implemented in code from the confirmed motor interface (Question 1), with the
-   schema version decided (1.0 legacy vs. 2.0 torque) and recorded.
+1. Action mapping implemented in code from the confirmed motor interface (Question 1), producing
+   schema 2.0 torque actions.
 2. Telemetry provides all five `RoverState` fields (Question 2).
 3. Promotion produces episodes that pass `validate_vla_dataset.py --teleop` with no ERROR.
 4. Safety action bounds configured from hardware limits, not guessed.

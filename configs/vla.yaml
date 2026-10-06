@@ -34,6 +34,10 @@ inputs:
     - angular_velocity_radps
   language: true
 
+# Legacy schema 1.0 velocity action, used by the SmolVLA pipeline built on
+# simulation/fixture data. The physical teleop path uses schema 2.0 torque
+# actions (left_motor_torque_nm, right_motor_torque_nm); this section does
+# not describe that contract, and no torque bounds are configured.
 outputs:
   action:
     - linear_velocity_mps

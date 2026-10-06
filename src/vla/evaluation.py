@@ -1,9 +1,7 @@
 """Offline evaluation of a trained rover SmolVLA checkpoint against
 held-out RoverEpisode-derived data: compare the policy's predicted
 [v, omega] against the recorded expert action for the same observation,
-never against a live rollout unless a rollout is explicitly available (see
-`rollout_evaluate` below, which reuses src/vla/sim/toy_rover_sim.py's own
-kinematics to drive the *policy's* actions instead of the expert's).
+never against a live rollout (no rollout evaluation exists yet).
 
 Reuses `predict_action_chunk` (stateless per call -- no cross-call action
 queue, unlike `select_action`) so held-out frames can be evaluated as

@@ -1086,6 +1086,8 @@ enforces the privileged/observable boundary at the type level (only state
 target position, never does — kept only as an optional
 `privileged_metadata.json` sidecar).
 
+> **Removed.** The toy simulator, `SimulationConverter`, and the demonstration generator were deleted once the physical rover became the data source. The synthetic `approach_v1` episodes already on disk (gitignored) and the schema 1.0 velocity pipeline that uses them remain. This section describes what was built and is no longer runnable.
+
 **The first demonstration dataset** (seed=42): `src/vla/sim/toy_rover_sim.py`
 is a minimal, deterministic simulator for exactly one task scope — target
 visible at episode start → approach → stop near target. 2D unicycle
