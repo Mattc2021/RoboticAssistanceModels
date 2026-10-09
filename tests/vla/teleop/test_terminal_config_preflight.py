@@ -169,8 +169,8 @@ def test_default_config_loads_with_explicit_open_question_errors(tmp_path):
     joined = " ".join(loaded.config_errors)
     assert "operator" in joined
     assert "telemetry_fields" in joined
-    assert "command_fields" not in joined  # torque command fields are declared in the config
-    assert loaded.action_mapping_declared is False
+    assert "command_fields" not in joined  # wheel-velocity command fields are declared in the config
+    assert loaded.wheel_velocity_bounds is None  # null in the default config -- not invented
 
 
 def test_estop_available_true_is_rejected(tmp_path):

@@ -32,6 +32,10 @@ from vla.schemas import (
     VALID_SOURCES,
 )
 
+# TODO(SAFETY): No per-wheel velocity bounds exist for schema 2.0 yet. They must come from the
+# hardware team (min/max m/s per wheel) and are never invented here. Unblocked by real limits
+# from the rover builder; see WheelVelocityActionBounds below and docs/teleop_collection.md.
+
 
 def action_bounds_from_config(config) -> ActionBounds:
     limits = config.action_limits
@@ -56,6 +60,9 @@ class ValidationIssue:
 
 @dataclass(frozen=True)
 class ActionBounds:
+    """Schema 1.0 (legacy velocity) bounds only. Do not reuse for schema 2.0
+    per-wheel actions -- see WheelVelocityActionBounds."""
+
     linear_velocity_min: float
     linear_velocity_max: float
     angular_velocity_min: float
@@ -65,6 +72,26 @@ class ActionBounds:
         return (
             self.linear_velocity_min <= linear_velocity_mps <= self.linear_velocity_max
             and self.angular_velocity_min <= angular_velocity_radps <= self.angular_velocity_max
+        )
+
+
+@dataclass(frozen=True)
+class WheelVelocityActionBounds:
+    """Schema 2.0 (per-wheel velocity) bounds. None of these are invented --
+    construct this only from real hardware limits supplied by the rover
+    builder. Finite values are still always required (see NONFINITE_ACTION
+    below); these bounds are a separate, optional safety check on top of
+    that, enforced only when configured."""
+
+    left_wheel_velocity_min_mps: float
+    left_wheel_velocity_max_mps: float
+    right_wheel_velocity_min_mps: float
+    right_wheel_velocity_max_mps: float
+
+    def contains(self, left_wheel_velocity_mps: float, right_wheel_velocity_mps: float) -> bool:
+        return (
+            self.left_wheel_velocity_min_mps <= left_wheel_velocity_mps <= self.left_wheel_velocity_max_mps
+            and self.right_wheel_velocity_min_mps <= right_wheel_velocity_mps <= self.right_wheel_velocity_max_mps
         )
 
 
@@ -105,6 +132,7 @@ def validate_episode_directory(
     episode_dir: Path,
     *,
     action_bounds: Optional[ActionBounds] = None,
+    wheel_velocity_bounds: Optional[WheelVelocityActionBounds] = None,
     require_front_right: bool = False,
 ) -> dict:
     """Validate one persisted episode directory. Returns a report dict with
@@ -180,6 +208,12 @@ def validate_episode_directory(
                 "ERROR", "ACTION_OUT_OF_BOUNDS",
                 f"step {i}: action={tuple(action_values)} outside configured velocity bounds",
             ))
+        elif (schema_version == ROVER_EPISODE_SCHEMA_VERSION and wheel_velocity_bounds is not None
+              and not wheel_velocity_bounds.contains(*action_values)):
+            issues.append(ValidationIssue(
+                "ERROR", "ACTION_OUT_OF_BOUNDS",
+                f"step {i}: action={tuple(action_values)} outside configured per-wheel velocity bounds",
+            ))
 
         front_left_path = row.get("front_left_path") or ""
         if not front_left_path:
@@ -215,7 +249,10 @@ def validate_episode_directory(
     }
 
 
-def validate_dataset(root_dir: Path, *, action_bounds: Optional[ActionBounds] = None) -> dict:
+def validate_dataset(
+    root_dir: Path, *, action_bounds: Optional[ActionBounds] = None,
+    wheel_velocity_bounds: Optional[WheelVelocityActionBounds] = None,
+) -> dict:
     """Validate every episode directory under `root_dir` (one level deep,
     each containing metadata.yaml + steps.csv) and check episode_id
     uniqueness across the whole dataset."""
@@ -228,7 +265,7 @@ def validate_dataset(root_dir: Path, *, action_bounds: Optional[ActionBounds] = 
     seen_ids: dict[str, Path] = {}
     cross_episode_issues: list[ValidationIssue] = []
     for episode_dir in episode_dirs:
-        report = validate_episode_directory(episode_dir, action_bounds=action_bounds)
+        report = validate_episode_directory(episode_dir, action_bounds=action_bounds, wheel_velocity_bounds=wheel_velocity_bounds)
         reports[episode_dir.name] = report
         episode_id = report["episode_id"]
         if episode_id is not None:
@@ -262,16 +299,18 @@ def validate_teleop_promoted_episode(
     expected_schema_version: str = ROVER_EPISODE_SCHEMA_VERSION,
     min_usable_frames: int = 10,
     action_bounds: Optional[ActionBounds] = None,
+    wheel_velocity_bounds: Optional[WheelVelocityActionBounds] = None,
 ) -> list[ValidationIssue]:
     """Physical-teleop checks layered on top of validate_episode_directory.
 
-    Action bounds are enforced only when real hardware bounds are passed in.
-    None means no bounds are configured, and that is reported as absent, not
-    replaced by an invented default.
+    Action bounds are enforced only when real hardware bounds are passed in
+    (ActionBounds for legacy schema 1.0, WheelVelocityActionBounds for the
+    physical schema 2.0 path). None means no bounds are configured, and
+    that is reported as absent, not replaced by an invented default.
     """
     episode_dir = Path(episode_dir)
     issues: list[ValidationIssue] = []
-    base = validate_episode_directory(episode_dir, action_bounds=action_bounds)
+    base = validate_episode_directory(episode_dir, action_bounds=action_bounds, wheel_velocity_bounds=wheel_velocity_bounds)
     issues.extend(base["issues"])
 
     metadata_path = episode_dir / "metadata.yaml"
@@ -312,7 +351,11 @@ def validate_teleop_promoted_episode(
             issues.append(ValidationIssue("ERROR", "TOO_FEW_FRAMES",
                                           f"{usable} usable frames; minimum is {min_usable_frames}"))
 
-    if action_bounds is None:
+    bounds_missing = (
+        (expected_schema_version == LEGACY_VELOCITY_SCHEMA_VERSION and action_bounds is None)
+        or (expected_schema_version == ROVER_EPISODE_SCHEMA_VERSION and wheel_velocity_bounds is None)
+    )
+    if bounds_missing:
         issues.append(ValidationIssue("WARNING", "ACTION_BOUNDS_NOT_CONFIGURED",
                                       "no real hardware action bounds configured; bounds were not checked"))
     return issues

@@ -9,8 +9,9 @@ ordinary shuffled batches rather than needing strict per-episode temporal
 replay.
 """
 # TODO(EVAL): Add closed-loop rollout evaluation, where the policy's own actions drive a
-# rover. Blocked until a physical rover can execute schema 2.0 torque actions under an agreed
-# safety envelope. Unblocked by a validated torque mapping and that envelope.
+# rover. Blocked until a physical rover can safely execute schema 2.0 wheel-velocity actions
+# under an agreed safety envelope. Unblocked by validated per-wheel velocity bounds (see
+# vla.validation.WheelVelocityActionBounds) and that envelope from the hardware/safety team.
 from __future__ import annotations
 
 import csv

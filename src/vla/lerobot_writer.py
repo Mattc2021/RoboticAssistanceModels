@@ -102,7 +102,7 @@ class WriteReport:
 
 
 LEGACY_VELOCITY_ACTION_SCHEMA = "LEGACY_VELOCITY_ACTION_SCHEMA_1_0"
-TORQUE_ACTION_SCHEMA = "TORQUE_ACTION_SCHEMA_2_0"
+WHEEL_VELOCITY_ACTION_SCHEMA = "WHEEL_VELOCITY_ACTION_SCHEMA_2_0"
 
 
 def action_schema_label(schema_version: str) -> str:
@@ -111,7 +111,7 @@ def action_schema_label(schema_version: str) -> str:
     if schema_version == "1.0":
         return LEGACY_VELOCITY_ACTION_SCHEMA
     if schema_version == "2.0":
-        return TORQUE_ACTION_SCHEMA
+        return WHEEL_VELOCITY_ACTION_SCHEMA
     return f"UNRECOGNIZED_SCHEMA_{schema_version}"
 
 

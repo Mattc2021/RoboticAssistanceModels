@@ -5,15 +5,18 @@
         --output datasets/custom/vla/rover_episodes/<collection_name>
 
 Always writes alignment_report.json (unmatched state, command, and camera
-records, with reasons) first. Promotion itself needs a confirmed action
-mapping (configs/teleop_collection.yaml action_mapping). That mapping is not
-confirmed yet, so this script stops after the alignment report and says so.
+records, with reasons) first. Promotion then uses the confirmed schema 2.0
+action mapping (left/right wheel velocity in m/s, a direct pass-through --
+see vla.converters.teleop.wheel_velocity_action_mapping) on every COMPLETE
+episode whose raw command_fields include left_wheel_velocity_mps and
+right_wheel_velocity_mps. An episode missing those fields is rejected with a
+clear reason, not guessed.
 
 Raw episodes are read and their images copied. The raw directory is never
 modified. INCOMPLETE episodes (abrupt shutdown) are skipped unless
 --include-incomplete is given.
 
-Exit codes: 0 promoted cleanly, 1 some episodes rejected, 2 blocked.
+Exit codes: 0 promoted cleanly, 1 some episodes rejected, 2 blocked/none promoted.
 """
 from __future__ import annotations
 
@@ -55,17 +58,19 @@ def main() -> int:
         print(f"CONFIGURATION ERROR: {exc}")
         return 2
 
-    converter_for_alignment = TeleopConverter(action_mapping=None, alignment=loaded.alignment)
+    converter = TeleopConverter(alignment=loaded.alignment)  # defaults to wheel_velocity_action_mapping
     args.output.mkdir(parents=True, exist_ok=True)
 
     alignment_rows = []
     skipped_incomplete = []
+    considered = []
     for ep_dir in _episode_dirs(args.session):
         recovery = scan_episode_recovery(ep_dir)
         if recovery["status"] != "COMPLETE" and not args.include_incomplete:
             skipped_incomplete.append(ep_dir.name)
             continue
-        _, rep = converter_for_alignment.convert_with_report(ep_dir, None, alignment_only=True)
+        considered.append(ep_dir)
+        _, rep = converter.convert_with_report(ep_dir, None, alignment_only=True)
         alignment_rows.append(rep.__dict__ | {"episode_dir": ep_dir.name, "recovery_status": recovery["status"]})
 
     totals = {
@@ -87,17 +92,25 @@ def main() -> int:
     if skipped_incomplete:
         print(f"Skipped INCOMPLETE episodes (use --include-incomplete to keep them): {skipped_incomplete}")
 
-    if not loaded.action_mapping_declared:
-        print("\nPROMOTION BLOCKED: no action mapping is configured.")
-        print("The motor command interface, its units, and whether it is torque, current, duty cycle, or")
-        print("velocity are not confirmed. Promotion will not guess. See docs/teleop_collection.md (Question 1).")
-        return 2
+    promoted_ids: list[str] = []
+    rejected: list[dict] = []
+    for ep_dir in considered:
+        episode, rep = converter.convert_with_report(ep_dir, args.output)
+        if episode is None:
+            rejected.append({"episode_dir": ep_dir.name, "reasons": rep.reasons})
+        else:
+            promoted_ids.append(episode.episode_id)
 
-    # A declared mapping is not implementable in this repository yet: a YAML value cannot
-    # express a Python callable, and the interface itself is unconfirmed.
-    print("\nPROMOTION BLOCKED: action_mapping is declared, but no mapping loader exists yet.")
-    print("Implement the confirmed mapping in code first (see docs/teleop_collection.md).")
-    return 2
+    print(f"\nPromoted {len(promoted_ids)} episode(s) to {args.output}")
+    if rejected:
+        print(f"Rejected {len(rejected)} episode(s):")
+        for r in rejected:
+            print(f"  {r['episode_dir']}: {'; '.join(r['reasons'])}")
+
+    if not promoted_ids:
+        print("\nNo episodes were promoted.")
+        return 2
+    return 1 if rejected else 0
 
 
 if __name__ == "__main__":

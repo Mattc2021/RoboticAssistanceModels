@@ -7,8 +7,8 @@ angular_velocity_radps], natural-language task.
 Model output: [commanded_linear_velocity_mps, commanded_angular_velocity_radps].
 
 LEGACY: this trains only on schema 1.0 velocity datasets.
-TODO(VLA): Accept schema 2.0 torque actions (left/right motor torque). Blocked until the
-# torque action mapping exists and promoted teleop episodes pass validation.
+TODO(VLA): Accept schema 2.0 wheel-velocity actions (left/right wheel velocity, m/s).
+# Blocked until promoted, validated physical teleop episodes exist to train on.
 
 Does not claim convergence or useful control from training loss alone --
 see scripts/evaluate_rover_vla.py for offline evaluation against held-out

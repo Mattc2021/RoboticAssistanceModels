@@ -13,7 +13,7 @@ Mapping (Adapter V1, single camera):
     RoverTask.instruction                  -> "task"
     RoverObservation.front_left.image_path -> "observation.images.front"
     RoverObservation.state (as_vector)     -> "observation.state"  [x, y, yaw, v, omega]
-    RoverAction (as_vector)                -> "action"             [left_motor_torque_nm, right_motor_torque_nm]
+    RoverAction (as_vector)                -> "action"             [left_wheel_velocity_mps, right_wheel_velocity_mps]
     LegacyVelocityAction (schema 1.0)      -> "action"             [v_cmd, omega_cmd]
 
 front_right is preserved on the canonical RoverEpisode but ignored by

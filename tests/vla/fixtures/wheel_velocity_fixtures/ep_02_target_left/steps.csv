@@ -1,0 +1,5 @@
+timestamp_s,task,x_m,y_m,yaw_rad,linear_velocity_mps,angular_velocity_radps,action_left_wheel_velocity_mps,action_right_wheel_velocity_mps,front_left_path,front_left_timestamp_s,front_right_path,front_right_timestamp_s
+0.0,approach the target on the left,0.0,0.0,0.0,0.0,0.0,0.1,0.3,front_left/frame_0.png,0.0,,
+0.1,approach the target on the left,0.020000000000000004,0.0,0.06666666666666667,0.2,0.6666666666666666,0.1,0.3,front_left/frame_1.png,0.1,,
+0.2,approach the target on the left,0.04000000000000001,0.0,0.13333333333333333,0.2,0.6666666666666666,0.1,0.3,front_left/frame_2.png,0.2,,
+0.30000000000000004,approach the target on the left,0.06000000000000001,0.0,0.2,0.2,0.6666666666666666,0.1,0.3,front_left/frame_3.png,0.30000000000000004,,

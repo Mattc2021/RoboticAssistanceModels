@@ -3,12 +3,22 @@
 Reuses `vla.episode.load_episode` (read-only) for everything
 schema-stable (task, metadata, per-step state, timestamps) rather than
 re-parsing CSVs by hand. The one thing that genuinely needs raw-CSV
-introspection is action-schema detection: schema 2.0 (current) episodes carry
-`action_left_motor_torque_nm`/`action_right_motor_torque_nm` columns and
-schema 1.0 (legacy) episodes carry the velocity columns. This module reports
-whichever schema the on-disk `steps.csv` actually has. It never fabricates
-torque values from velocity data and never renames a field to make a plot
-work. Torque-specific plots are skipped, with a stated reason, for legacy data.
+introspection is action-schema detection: schema 2.0 (current, physical
+teleop) episodes carry `action_left_wheel_velocity_mps`/
+`action_right_wheel_velocity_mps` columns and schema 1.0 (legacy,
+simulation/fixture) episodes carry the `[linear_velocity_mps,
+angular_velocity_radps]` columns. This module reports whichever schema the
+on-disk `steps.csv` actually has. It never fabricates one schema's values
+from the other and never renames a field to make a plot work.
+Wheel-velocity-specific plots are skipped, with a stated reason, for
+legacy data.
+
+SUPERSEDED DESIGN DECISION: an earlier revision of schema 2.0 used motor
+torque (`action_left_motor_torque_nm`/`action_right_motor_torque_nm`). The
+rover builder clarified the motor-control software works in wheel velocity,
+not torque, so schema 2.0 was redefined (see src/vla/schemas.py). No real
+torque dataset was ever produced, so torque detection/plotting has been
+removed from this module rather than kept as dead code.
 """
 from __future__ import annotations
 
@@ -24,7 +34,7 @@ import yaml
 from analysis.common import (
     DATA_NOT_YET_AVAILABLE,
     LEGACY_VELOCITY_SCHEMA_LABEL,
-    TORQUE_SCHEMA_LABEL,
+    WHEEL_VELOCITY_SCHEMA_LABEL,
     apply_readable_axes,
     descriptive_stats,
     pearson_correlation,
@@ -36,13 +46,13 @@ from vla.validation import validate_dataset
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-TORQUE_ACTION_COLUMNS = ("action_left_motor_torque_nm", "action_right_motor_torque_nm")
+WHEEL_VELOCITY_ACTION_COLUMNS = ("action_left_wheel_velocity_mps", "action_right_wheel_velocity_mps")
 LEGACY_ACTION_COLUMNS = ("action_linear_velocity_mps", "action_angular_velocity_radps")
 
 
 @dataclass
 class ActionSchemaInfo:
-    schema: str  # TORQUE_SCHEMA_LABEL | LEGACY_VELOCITY_SCHEMA_LABEL | "UNKNOWN"
+    schema: str  # WHEEL_VELOCITY_SCHEMA_LABEL | LEGACY_VELOCITY_SCHEMA_LABEL | "UNKNOWN"
     available_columns: tuple[str, ...] = ()
 
 
@@ -58,8 +68,8 @@ def detect_action_schema(episodes_dir: Path) -> ActionSchemaInfo:
         return ActionSchemaInfo(schema="UNKNOWN")
     with steps_path.open(encoding="utf-8") as f:
         header = next(csv.reader(f))
-    if all(c in header for c in TORQUE_ACTION_COLUMNS):
-        return ActionSchemaInfo(schema=TORQUE_SCHEMA_LABEL, available_columns=TORQUE_ACTION_COLUMNS)
+    if all(c in header for c in WHEEL_VELOCITY_ACTION_COLUMNS):
+        return ActionSchemaInfo(schema=WHEEL_VELOCITY_SCHEMA_LABEL, available_columns=WHEEL_VELOCITY_ACTION_COLUMNS)
     if all(c in header for c in LEGACY_ACTION_COLUMNS):
         return ActionSchemaInfo(schema=LEGACY_VELOCITY_SCHEMA_LABEL, available_columns=LEGACY_ACTION_COLUMNS)
     return ActionSchemaInfo(schema="UNKNOWN", available_columns=tuple(header))
@@ -84,6 +94,7 @@ def load_episode_summary(episode_dir: Path) -> dict:
         "source": episode.metadata.source,
         "instruction": episode.task.instruction,
         "object_category": episode.metadata.object_category,
+        "object_instance_id": episode.metadata.object_instance_id,
         "environment_id": episode.metadata.environment_id,
         "success": episode.metadata.success,
         "frame_count": len(episode.steps),
@@ -161,90 +172,116 @@ def load_all_step_rows(episodes_dir: Path) -> list[dict]:
     return rows
 
 
-# --- EDA6: motor torque (schema-gated) ---------------------------------------
+# --- EDA6: wheel velocity (schema-gated) --------------------------------------
 
 
-def torque_distribution_stats(rows: list[dict], schema_info: ActionSchemaInfo) -> dict:
-    if schema_info.schema != TORQUE_SCHEMA_LABEL:
+def wheel_velocity_distribution_stats(rows: list[dict], schema_info: ActionSchemaInfo) -> dict:
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
         return {"available": False, "schema": schema_info.schema, "reason": DATA_NOT_YET_AVAILABLE}
-    left = [float(r[TORQUE_ACTION_COLUMNS[0]]) for r in rows if r.get(TORQUE_ACTION_COLUMNS[0])]
-    right = [float(r[TORQUE_ACTION_COLUMNS[1]]) for r in rows if r.get(TORQUE_ACTION_COLUMNS[1])]
+    left = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0])]
+    right = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])]
     return {"available": True, "left": descriptive_stats(left), "right": descriptive_stats(right)}
 
 
-def plot_left_right_torque_distribution(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> bool:
-    if schema_info.schema != TORQUE_SCHEMA_LABEL:
+def plot_left_right_wheel_velocity_distribution(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> bool:
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
         return False
-    left = [float(r[TORQUE_ACTION_COLUMNS[0]]) for r in rows if r.get(TORQUE_ACTION_COLUMNS[0])]
-    right = [float(r[TORQUE_ACTION_COLUMNS[1]]) for r in rows if r.get(TORQUE_ACTION_COLUMNS[1])]
+    left = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0])]
+    right = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])]
     fig, ax = plt.subplots(figsize=(9, 5))
-    ax.hist(left, bins=20, alpha=0.6, label="left_motor_torque_nm", color="#4C72B0")
-    ax.hist(right, bins=20, alpha=0.6, label="right_motor_torque_nm", color="#C44E52")
-    apply_readable_axes(ax, title="Left vs. right motor torque distribution", xlabel="Torque (N*m)", ylabel="Number of frames")
+    ax.hist(left, bins=20, alpha=0.6, label="left_wheel_velocity_mps", color="#4C72B0")
+    ax.hist(right, bins=20, alpha=0.6, label="right_wheel_velocity_mps", color="#C44E52")
+    apply_readable_axes(ax, title="Left vs. right wheel velocity distribution", xlabel="Wheel velocity (m/s)", ylabel="Number of frames")
     ax.legend()
     save_fig(fig, output_path)
     return True
 
 
-def plot_differential_torque_distribution(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> bool:
-    if schema_info.schema != TORQUE_SCHEMA_LABEL:
+def plot_differential_wheel_velocity_distribution(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> bool:
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
         return False
     diffs = [
-        float(r[TORQUE_ACTION_COLUMNS[0]]) - float(r[TORQUE_ACTION_COLUMNS[1]])
-        for r in rows if r.get(TORQUE_ACTION_COLUMNS[0]) and r.get(TORQUE_ACTION_COLUMNS[1])
+        float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) - float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]])
+        for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0]) and r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])
     ]
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.hist(diffs, bins=20, edgecolor="black", color="#55A868")
-    apply_readable_axes(ax, title="Differential torque (left - right)", xlabel="Differential torque (N*m)", ylabel="Number of frames")
+    apply_readable_axes(ax, title="Differential wheel velocity (left - right)", xlabel="Differential wheel velocity (m/s)", ylabel="Number of frames")
     save_fig(fig, output_path)
     return True
 
 
-def plot_left_vs_right_torque_scatter(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> bool:
-    if schema_info.schema != TORQUE_SCHEMA_LABEL:
+def plot_left_vs_right_wheel_velocity_scatter(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> bool:
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
         return False
-    left = [float(r[TORQUE_ACTION_COLUMNS[0]]) for r in rows if r.get(TORQUE_ACTION_COLUMNS[0])]
-    right = [float(r[TORQUE_ACTION_COLUMNS[1]]) for r in rows if r.get(TORQUE_ACTION_COLUMNS[1])]
+    left = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0])]
+    right = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])]
     fig, ax = plt.subplots(figsize=(7, 6))
     ax.scatter(left, right, s=8, alpha=0.4, color="#4C72B0")
-    apply_readable_axes(ax, title="Left vs. right motor torque", xlabel="left_motor_torque_nm", ylabel="right_motor_torque_nm")
+    apply_readable_axes(ax, title="Left vs. right wheel velocity", xlabel="left_wheel_velocity_mps", ylabel="right_wheel_velocity_mps")
     save_fig(fig, output_path)
     return True
+
+
+def wheel_velocity_outliers(rows: list[dict], schema_info: ActionSchemaInfo) -> dict:
+    """Descriptive-only outlier count per wheel, via the standard 1.5*IQR
+    rule -- not a pass/fail safety check (see vla.validation's
+    WheelVelocityActionBounds for that, enforced only once hardware limits
+    are configured)."""
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
+        return {"available": False, "schema": schema_info.schema, "reason": DATA_NOT_YET_AVAILABLE}
+
+    def _outlier_count(values: list[float]) -> Optional[int]:
+        if len(values) < 4:
+            return None
+        stats = descriptive_stats(values)
+        iqr = stats["p75"] - stats["p25"]
+        lo, hi = stats["p25"] - 1.5 * iqr, stats["p75"] + 1.5 * iqr
+        return sum(1 for v in values if v < lo or v > hi)
+
+    left = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0])]
+    right = [float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]]) for r in rows if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])]
+    return {
+        "available": True, "total_frames": len(left),
+        "left_outliers": _outlier_count(left), "right_outliers": _outlier_count(right),
+    }
 
 
 # --- EDA7: state/action relationships (schema-gated) -------------------------
 
 
-def plot_velocity_vs_mean_torque(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> Optional[float]:
-    """Returns the Pearson r (descriptive only) if plotted, None if torque
-    data isn't available."""
-    if schema_info.schema != TORQUE_SCHEMA_LABEL:
+def plot_linear_velocity_vs_mean_wheel_velocity(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> Optional[float]:
+    """Returns the Pearson r (descriptive only) if plotted, None if wheel
+    velocity data isn't available."""
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
         return None
-    velocities, mean_torques = [], []
+    state_velocities, mean_wheel_velocities = [], []
     for r in rows:
-        if not (r.get("linear_velocity_mps") and r.get(TORQUE_ACTION_COLUMNS[0]) and r.get(TORQUE_ACTION_COLUMNS[1])):
+        if not (r.get("linear_velocity_mps") and r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0]) and r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])):
             continue
-        velocities.append(float(r["linear_velocity_mps"]))
-        mean_torques.append((float(r[TORQUE_ACTION_COLUMNS[0]]) + float(r[TORQUE_ACTION_COLUMNS[1]])) / 2)
+        state_velocities.append(float(r["linear_velocity_mps"]))
+        mean_wheel_velocities.append((float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) + float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]])) / 2)
     fig, ax = plt.subplots(figsize=(7, 6))
-    ax.scatter(velocities, mean_torques, s=8, alpha=0.4, color="#55A868")
-    apply_readable_axes(ax, title="Linear velocity vs. mean motor torque", xlabel="linear_velocity_mps", ylabel="mean_torque (N*m)")
+    ax.scatter(state_velocities, mean_wheel_velocities, s=8, alpha=0.4, color="#55A868")
+    apply_readable_axes(ax, title="State linear velocity vs. mean commanded wheel velocity",
+                        xlabel="linear_velocity_mps (state)", ylabel="mean wheel velocity (m/s, action)")
     save_fig(fig, output_path)
-    return pearson_correlation(velocities, mean_torques)
+    return pearson_correlation(state_velocities, mean_wheel_velocities)
 
 
-def plot_angular_velocity_vs_differential_torque(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> Optional[float]:
-    if schema_info.schema != TORQUE_SCHEMA_LABEL:
+def plot_angular_velocity_vs_differential_wheel_velocity(rows: list[dict], schema_info: ActionSchemaInfo, output_path: Path) -> Optional[float]:
+    if schema_info.schema != WHEEL_VELOCITY_SCHEMA_LABEL:
         return None
     omegas, diffs = [], []
     for r in rows:
-        if not (r.get("angular_velocity_radps") and r.get(TORQUE_ACTION_COLUMNS[0]) and r.get(TORQUE_ACTION_COLUMNS[1])):
+        if not (r.get("angular_velocity_radps") and r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0]) and r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1])):
             continue
         omegas.append(float(r["angular_velocity_radps"]))
-        diffs.append(float(r[TORQUE_ACTION_COLUMNS[0]]) - float(r[TORQUE_ACTION_COLUMNS[1]]))
+        diffs.append(float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]) - float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]]))
     fig, ax = plt.subplots(figsize=(7, 6))
     ax.scatter(omegas, diffs, s=8, alpha=0.4, color="#C44E52")
-    apply_readable_axes(ax, title="Angular velocity vs. differential torque", xlabel="angular_velocity_radps", ylabel="differential_torque (N*m)")
+    apply_readable_axes(ax, title="State angular velocity vs. differential wheel velocity",
+                        xlabel="angular_velocity_radps (state)", ylabel="differential wheel velocity (m/s, action)")
     save_fig(fig, output_path)
     return pearson_correlation(omegas, diffs)
 
@@ -260,8 +297,8 @@ class ActionBalanceThresholds:
     stop_linear_mps: float = 0.05
     stop_angular_radps: float = 0.05
     turn_deadband_radps: float = 0.05
-    stop_torque_nm: float = 0.05
-    turn_deadband_torque_nm: float = 0.05
+    stop_wheel_velocity_mps: float = 0.05
+    turn_deadband_wheel_velocity_mps: float = 0.05
 
 
 def classify_action_legacy(v: float, omega: float, thresholds: ActionBalanceThresholds) -> str:
@@ -278,29 +315,46 @@ def classify_action_legacy(v: float, omega: float, thresholds: ActionBalanceThre
     return "OTHER"
 
 
-def classify_action_torque(left: float, right: float, thresholds: ActionBalanceThresholds) -> str:
-    mean_torque = (left + right) / 2
-    diff = left - right
-    if abs(mean_torque) <= thresholds.stop_torque_nm and abs(diff) <= thresholds.turn_deadband_torque_nm:
+def classify_action_wheel_velocity(left: float, right: float, thresholds: ActionBalanceThresholds) -> str:
+    """Schema 2.0 classification, per the canonical positive-forward sign
+    convention only -- no other hardware assumption is hard-coded.
+
+    STOP: both wheels within stop_wheel_velocity_mps of zero.
+    SPIN_LEFT/SPIN_RIGHT: wheels turning in opposite directions (a pivot,
+    checked before FORWARD_STRAIGHT/REVERSE since it is never "approximately
+    equal" in the same-sign sense those use).
+    FORWARD_STRAIGHT/REVERSE: both wheels the same sign and approximately
+    equal (within turn_deadband_wheel_velocity_mps).
+    LEFT_TURN/RIGHT_TURN: whichever wheel is faster, for any other
+    differential-drive combination.
+    """
+    stop = thresholds.stop_wheel_velocity_mps
+    deadband = thresholds.turn_deadband_wheel_velocity_mps
+    if abs(left) <= stop and abs(right) <= stop:
         return "STOP"
-    if mean_torque > thresholds.stop_torque_nm and abs(diff) <= thresholds.turn_deadband_torque_nm:
+    if left < 0 and right > 0:
+        return "SPIN_LEFT"
+    if left > 0 and right < 0:
+        return "SPIN_RIGHT"
+    diff = left - right
+    if left > 0 and right > 0 and abs(diff) <= deadband:
         return "FORWARD_STRAIGHT"
-    if mean_torque < -thresholds.stop_torque_nm and abs(diff) <= thresholds.turn_deadband_torque_nm:
+    if left < 0 and right < 0 and abs(diff) <= deadband:
         return "REVERSE"
-    if diff > thresholds.turn_deadband_torque_nm:
-        return "RIGHT_TURN"  # left wheel torque > right wheel torque -> turns right
-    if diff < -thresholds.turn_deadband_torque_nm:
+    if right > left:
         return "LEFT_TURN"
+    if left > right:
+        return "RIGHT_TURN"
     return "OTHER"
 
 
 def action_balance(rows: list[dict], schema_info: ActionSchemaInfo, thresholds: Optional[ActionBalanceThresholds] = None) -> dict:
     thresholds = thresholds or ActionBalanceThresholds()
     classes: list[str] = []
-    if schema_info.schema == TORQUE_SCHEMA_LABEL:
+    if schema_info.schema == WHEEL_VELOCITY_SCHEMA_LABEL:
         for r in rows:
-            if r.get(TORQUE_ACTION_COLUMNS[0]) and r.get(TORQUE_ACTION_COLUMNS[1]):
-                classes.append(classify_action_torque(float(r[TORQUE_ACTION_COLUMNS[0]]), float(r[TORQUE_ACTION_COLUMNS[1]]), thresholds))
+            if r.get(WHEEL_VELOCITY_ACTION_COLUMNS[0]) and r.get(WHEEL_VELOCITY_ACTION_COLUMNS[1]):
+                classes.append(classify_action_wheel_velocity(float(r[WHEEL_VELOCITY_ACTION_COLUMNS[0]]), float(r[WHEEL_VELOCITY_ACTION_COLUMNS[1]]), thresholds))
     elif schema_info.schema == LEGACY_VELOCITY_SCHEMA_LABEL:
         for r in rows:
             if r.get(LEGACY_ACTION_COLUMNS[0]) and r.get(LEGACY_ACTION_COLUMNS[1]):
@@ -320,7 +374,7 @@ def action_balance(rows: list[dict], schema_info: ActionSchemaInfo, thresholds: 
 def plot_action_balance(balance: dict, output_path: Path) -> bool:
     if not balance.get("available"):
         return False
-    order = ["STOP", "FORWARD_STRAIGHT", "LEFT_TURN", "RIGHT_TURN", "REVERSE", "OTHER"]
+    order = ["STOP", "FORWARD_STRAIGHT", "LEFT_TURN", "RIGHT_TURN", "SPIN_LEFT", "SPIN_RIGHT", "REVERSE", "OTHER"]
     counts = [balance["counts"].get(k, 0) for k in order]
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.bar(order, counts, color="#4C72B0")

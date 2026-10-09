@@ -1,12 +1,19 @@
-"""Raw teleop episode -> canonical RoverEpisode (schema 2.0: left/right motor torque).
+"""Raw teleop episode -> canonical RoverEpisode (schema 2.0: left/right wheel
+velocity in m/s).
 
 This converter is the only place raw teleop data becomes a RoverEpisode, and
 it is deliberately strict:
 
-* It REFUSES to produce an action unless an action_mapping is supplied. The
-  motor command interface, its units, and whether it is torque, current,
-  duty cycle, or velocity are not confirmed in this repository. Passing
-  action_mapping=None raises ActionMappingNotConfigured instead of guessing.
+* The default action mapping (`wheel_velocity_action_mapping`) is a direct,
+  no-conversion pass-through: the raw command's `left_wheel_velocity_mps`/
+  `right_wheel_velocity_mps` fields become the RoverAction verbatim. This is
+  safe because the hardware team confirmed the software-level command is
+  already wheel velocity in m/s -- the motor-driver ROS2 node, not this
+  converter, owns converting that to ODrive turns/second. If the raw
+  episode's declared command_fields do not include both required fields,
+  promotion rejects the episode with a clear reason instead of guessing or
+  crashing on a KeyError. A caller may still pass a different
+  `action_mapping` explicitly (e.g. for tests).
 * It never fabricates state or commands. A state record with any missing
   declared-required field is excluded and counted, not filled in.
 * It never interpolates. A frame is kept only if a state record AND a command
@@ -14,7 +21,8 @@ it is deliberately strict:
   original raw timestamp.
 * Action source is chosen explicitly and never mixed: the controller-accepted
   command stream if the episode has one, otherwise the operator-requested
-  stream, and the choice is recorded in the report.
+  stream, and the choice is recorded in the report and in
+  RoverEpisodeMetadata.action_source.
 * Raw files are only read and copied. Nothing under the raw directory is
   modified.
 """
@@ -53,13 +61,18 @@ from vla.teleop.synchronization import match_nearest
 
 ActionMapping = Callable[[Mapping[str, float]], RoverAction]
 
+WHEEL_VELOCITY_COMMAND_FIELDS = ("left_wheel_velocity_mps", "right_wheel_velocity_mps")
 
-# TODO(HARDWARE): Implement the motor-command -> torque mapping (schema 2.0 action) in code.
-# Blocked until the controller's torque interface, units, and sign convention are confirmed
-# (open question 1). Unblocked by a datasheet or bench measurement tying a commanded value to
-# applied torque, reviewed with the hardware team.
-class ActionMappingNotConfigured(RuntimeError):
-    pass
+
+def wheel_velocity_action_mapping(command: Mapping[str, float]) -> RoverAction:
+    """The confirmed schema 2.0 mapping: the raw command already carries
+    wheel velocity in m/s, so this is a direct pass-through -- no
+    conversion to torque, PWM, current, or ODrive turns/second, which are
+    all below this boundary and owned by the motor-driver ROS2 node."""
+    return RoverAction(
+        left_wheel_velocity_mps=command["left_wheel_velocity_mps"],
+        right_wheel_velocity_mps=command["right_wheel_velocity_mps"],
+    )
 
 
 @dataclass(frozen=True)
@@ -112,9 +125,11 @@ def _current_commit() -> Optional[str]:
 
 
 class TeleopConverter(RoverEpisodeConverter):
-    def __init__(self, *, action_mapping: Optional[ActionMapping], alignment: TeleopAlignmentConfig = TeleopAlignmentConfig(),
+    def __init__(self, *, action_mapping: Optional[ActionMapping] = None, alignment: TeleopAlignmentConfig = TeleopAlignmentConfig(),
                  output_dir: Optional[Path] = None):
-        self.action_mapping = action_mapping
+        # Defaults to the confirmed wheel-velocity mapping; pass an explicit
+        # action_mapping only to override it (e.g. in tests).
+        self.action_mapping = action_mapping or wheel_velocity_action_mapping
         self.alignment = alignment
         self.output_dir = Path(output_dir) if output_dir is not None else None
 
@@ -128,14 +143,9 @@ class TeleopConverter(RoverEpisodeConverter):
     def convert_with_report(self, raw_episode_dir: Path, output_dir: Optional[Path], *,
                             alignment_only: bool = False) -> tuple[Optional[RoverEpisode], TeleopConversionReport]:
         """alignment_only=True runs every timestamp check and returns the
-        counts without needing an action mapping and without writing an episode.
-        It is how unmatched data is reported before the motor interface is
-        confirmed."""
-        if self.action_mapping is None and not alignment_only:
-            raise ActionMappingNotConfigured(
-                "no action mapping configured. The motor command interface, its units, and whether it is "
-                "torque/current/duty-cycle/velocity are unconfirmed; see docs/teleop_collection.md (Question 1)."
-            )
+        counts without invoking the action mapping and without writing an
+        episode. It is how unmatched data is reported even before promotion
+        is attempted."""
         raw_episode_dir = Path(raw_episode_dir)
         if output_dir is None and not alignment_only:
             raise ValueError("an output directory is required to write the promoted episode")
@@ -224,6 +234,19 @@ class TeleopConverter(RoverEpisodeConverter):
             report.status = "ALIGNMENT_ONLY"
             return None, report
 
+        # Fail cleanly (one reason, not a mid-loop KeyError) if the raw
+        # session's declared command_fields don't support the action mapping --
+        # e.g. an older session recorded before left/right_wheel_velocity_mps
+        # were the declared command fields.
+        try:
+            self.action_mapping(cmd_vals[0])
+        except KeyError as exc:
+            report.reasons.append(
+                f"raw command_fields {cmd_fields} do not include field {exc} required by the action "
+                "mapping; see docs/teleop_collection.md (hardware questions)."
+            )
+            return None, report
+
         # --- copy (never move) the referenced images into the promoted episode
         output_dir.mkdir(parents=True, exist_ok=True)
         steps: list[RoverStep] = []
@@ -232,7 +255,7 @@ class TeleopConverter(RoverEpisodeConverter):
             state_values = state_vals[state_by_frame[p_idx]]
             command_values = cmd_vals[cmd_by_frame[p_idx]]
             state = RoverState(**{f: state_values[f] for f in STATE_FIELDS})
-            action = self.action_mapping(command_values)  # mapping is guaranteed non-None here
+            action = self.action_mapping(command_values)
             if not isinstance(action, RoverAction):
                 raise TypeError("action_mapping must return a RoverAction")
 

@@ -19,6 +19,7 @@ from vla.teleop.sources import (
     UnconfiguredTeleopCommandSource,
     WebcamDevCameraSource,
 )
+from vla.validation import WheelVelocityActionBounds
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TELEOP_CONFIG = REPO_ROOT / "configs" / "teleop_collection.yaml"
@@ -38,9 +39,29 @@ class LoadedTeleopConfig:
     collection: CollectionConfig
     sources: SourceSet
     alignment: TeleopAlignmentConfig
-    action_mapping_declared: bool
+    wheel_velocity_bounds: Optional[WheelVelocityActionBounds]
     source_types: dict[str, str]
     config_errors: list[str]
+
+
+_WHEEL_VELOCITY_BOUNDS_FIELDS = (
+    "left_wheel_velocity_min_mps", "left_wheel_velocity_max_mps",
+    "right_wheel_velocity_min_mps", "right_wheel_velocity_max_mps",
+)
+
+
+def _wheel_velocity_bounds_block(raw: dict) -> Optional[WheelVelocityActionBounds]:
+    """None means NOT CONFIGURED -- never a fabricated default. Real limits
+    must come from the hardware team (see docs/teleop_collection.md,
+    TODO(HARDWARE): confirm min/max per-wheel velocity limits)."""
+    block = raw.get("wheel_velocity_bounds")
+    if block is None:
+        return None
+    if not isinstance(block, dict) or any(block.get(f) is None for f in _WHEEL_VELOCITY_BOUNDS_FIELDS):
+        raise TeleopConfigError(
+            f"wheel_velocity_bounds must be null, or a mapping with all of {_WHEEL_VELOCITY_BOUNDS_FIELDS}"
+        )
+    return WheelVelocityActionBounds(**{f: float(block[f]) for f in _WHEEL_VELOCITY_BOUNDS_FIELDS})
 
 
 def _source_block(raw: dict, name: str) -> dict:
@@ -110,9 +131,9 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
     if not operator:
         config_errors.append("session.operator is empty")
     if not telemetry_fields:
-        config_errors.append("telemetry_fields is empty -- list only the rover state fields it actually reports (open question 2)")
+        config_errors.append("telemetry_fields is empty -- list only the rover state fields it actually reports (hardware question 13)")
     if not command_fields:
-        config_errors.append("command_fields is empty -- list the command fields actually recorded (open question 1)")
+        config_errors.append("command_fields is empty -- list the command fields actually recorded (hardware question 1)")
 
     # Placeholders below are used ONLY when config_errors is non-empty, and
     # preflight reports those errors as FAIL, so nothing is ever recorded with them.
@@ -124,7 +145,6 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
         camera_queue_size=int(session.get("camera_queue_size", 8)),
         min_free_disk_gb=float(session.get("min_free_disk_gb", 5.0)),
         estop_available=estop_available,
-        action_mapping_configured=raw.get("action_mapping") is not None,
     )
 
     alignment_raw = raw.get("alignment") or {}
@@ -140,7 +160,7 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
         collection=collection,
         sources=sources,
         alignment=alignment,
-        action_mapping_declared=raw.get("action_mapping") is not None,
+        wheel_velocity_bounds=_wheel_velocity_bounds_block(raw),
         source_types=source_types,
         config_errors=config_errors,
     )

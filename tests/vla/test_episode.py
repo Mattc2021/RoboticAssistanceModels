@@ -6,6 +6,7 @@ from vla.episode import RoverEpisodeConverter, load_episode, save_episode
 from vla.schemas import (
     CameraObservation,
     LegacyVelocityAction,
+    RoverAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -45,6 +46,36 @@ def test_save_and_load_episode_roundtrip(tmp_path):
         assert restored.observation.front_left.image_path == original.observation.front_left.image_path
         assert restored.observation.front_right is None
         assert original.observation.front_right is None
+
+
+def _tiny_wheel_velocity_episode() -> RoverEpisode:
+    steps = []
+    for i in range(3):
+        state = RoverState(x_m=float(i), y_m=0.0, yaw_rad=0.0, linear_velocity_mps=0.1, angular_velocity_radps=0.0)
+        front_left = CameraObservation(image_path=f"front_left/frame_{i}.jpg", timestamp_s=i * 0.1)
+        obs = RoverObservation(timestamp_s=i * 0.1, front_left=front_left, state=state)
+        action = RoverAction(left_wheel_velocity_mps=0.3 + i * 0.01, right_wheel_velocity_mps=0.25)
+        steps.append(RoverStep(observation=obs, action=action))
+    metadata = RoverEpisodeMetadata(episode_id="ep_tiny_wv", source="teleop", schema_version="2.0", action_source="controller_accepted")
+    return RoverEpisode(episode_id="ep_tiny_wv", task=RoverTask(instruction="find the red bottle"), steps=steps, metadata=metadata)
+
+
+def test_schema_2_wheel_velocity_save_and_load_roundtrip(tmp_path):
+    episode = _tiny_wheel_velocity_episode()
+    save_episode(episode, tmp_path / "ep_tiny_wv")
+
+    header = (tmp_path / "ep_tiny_wv" / "steps.csv").read_text(encoding="utf-8").splitlines()[0]
+    assert "action_left_wheel_velocity_mps" in header and "action_right_wheel_velocity_mps" in header
+    assert "action_linear_velocity_mps" not in header
+
+    reloaded = load_episode(tmp_path / "ep_tiny_wv")
+    assert reloaded.metadata.schema_version == "2.0"
+    assert reloaded.metadata.action_source == "controller_accepted"
+    assert isinstance(reloaded.steps[0].action, RoverAction)
+    for original, restored in zip(episode.steps, reloaded.steps):
+        assert restored.action.as_vector() == pytest.approx(original.action.as_vector())
+        assert restored.action.left_wheel_velocity_mps == pytest.approx(original.action.left_wheel_velocity_mps)
+        assert restored.action.right_wheel_velocity_mps == pytest.approx(original.action.right_wheel_velocity_mps)
 
 
 def test_save_and_load_preserves_front_right_independent_timestamp(tmp_path):

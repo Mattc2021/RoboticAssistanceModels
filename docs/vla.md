@@ -186,7 +186,7 @@ different lifecycles and may version independently).
   not the VLA dataset layer's.
 - **`RoverState`**: `[x_m, y_m, yaw_rad, linear_velocity_mps,
   angular_velocity_radps]`.
-- **`RoverAction`** (schema 2.0): `[left_motor_torque_nm, right_motor_torque_nm]` in N·m, the learned action space. **`LegacyVelocityAction`** (schema 1.0): `[linear_velocity_mps, angular_velocity_radps]`, kept for historical data only. PWM, per-wheel voltage, and motor duty cycle are explicitly disallowed from entering either contract.
+- **`RoverAction`** (schema 2.0): `[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s, the learned action space -- the same quantity the rover's motor-driver ROS2 node accepts before converting to ODrive turns/second. **`LegacyVelocityAction`** (schema 1.0): `[linear_velocity_mps, angular_velocity_radps]`, kept for historical data only. Turns/second, PWM, per-wheel voltage, motor duty cycle, and torque are explicitly disallowed from entering either contract -- that conversion belongs to the motor-driver node, not this schema. (SUPERSEDED DESIGN DECISION: schema 2.0 was originally defined as `[left_motor_torque_nm, right_motor_torque_nm]`; the rover builder clarified the control software works in wheel velocity, not torque, before any torque data was collected.)
 - **`CameraObservation`**: `image_path` (a media reference, never an
   embedded array) + its own `timestamp_s`.
 - **`RoverObservation`**: a timestamp, a required `front_left:
@@ -587,13 +587,13 @@ not silently skipped.
 
 | Kind | Example | What it's evidence of |
 |---|---|---|
-| Synthetic fixture | `tests/vla/fixtures/simple_rover_episode/` | Schema/validator/adapter software correctness only |
-| Simulated demonstration | `rover_vla_sim_approach_v1` (this week) | The training/evaluation *pipeline* works end-to-end on rover-shaped data |
+| Synthetic fixture | `tests/vla/fixtures/simple_rover_episode/` (schema 1.0), `tests/vla/fixtures/wheel_velocity_fixtures/` (schema 2.0) | Schema/validator/adapter/LeRobot-writer software correctness only -- the schema 2.0 fixtures are additionally proven through one real SmolVLA forward pass (`pytest -m vla_integration`), never a training step |
+| Simulated demonstration | `rover_vla_sim_approach_v1` (this week; simulator since removed) | The training/evaluation *pipeline* worked end-to-end on rover-shaped data, historically |
 | Reference SmolVLA arm data | `lerobot/svla_so100_pickplace` (Day 6.0) | The external LeRobot+SmolVLA *framework* works in this environment |
-| Future physical rover data | not yet collected | The only thing that can ever be cited as real rover performance |
+| Physical teleop data | schema 2.0, `source: teleop`, not yet collected | The only thing that can ever be cited as real rover performance -- see `docs/teleop_collection.md`'s Stage A/B/C plan |
 
 None of the first three should be read as evidence the rover VLA "works" in
-any real-world sense -- only the fourth can be, once it exists.
+any real-world sense -- only physical teleop data can be, once it exists.
 
 ### What this week explicitly did not do
 
@@ -610,10 +610,14 @@ Collection tooling for real rover demonstrations is built and mock-tested; no
 physical data has been collected. Entry point:
 `python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml`.
 Physical episodes use schema 2.0, where the action is
-`[left_motor_torque_nm, right_motor_torque_nm]` in N·m (positive = forward on
-both motors). Simulation and fixture episodes stay on legacy schema 1.0
+`[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s (positive = forward on
+both wheels; the motor-driver ROS2 node, not this layer, converts to ODrive
+turns/second). Simulation and fixture episodes stay on legacy schema 1.0
 (`[linear_velocity_mps, angular_velocity_radps]`) and are never reinterpreted.
 The SmolVLA training and evaluation scripts still target the 1.0 velocity
-action; no torque training run has been started. Promotion is blocked until an
-action mapping is implemented. Full pilot plan and open hardware questions:
+action; no wheel-velocity training run has been started. The action mapping
+itself is implemented; promotion is still blocked per episode until a raw
+session actually has `left_wheel_velocity_mps`/`right_wheel_velocity_mps`
+command fields, and real hardware interfaces (camera, telemetry, teleop
+input) remain unconfirmed. Full pilot plan and open hardware questions:
 `docs/teleop_collection.md`.

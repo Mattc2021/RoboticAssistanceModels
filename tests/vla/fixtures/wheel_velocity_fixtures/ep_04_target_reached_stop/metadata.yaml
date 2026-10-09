@@ -1,0 +1,20 @@
+episode_id: ep_04_target_reached_stop
+instruction: approach and stop at the target
+metadata:
+  episode_id: ep_04_target_reached_stop
+  source: synthetic_fixture
+  source_run: schema2_wheel_velocity_fixture_generation
+  source_version: null
+  source_commit: null
+  environment_id: synthetic
+  object_category: target
+  object_instance_id: null
+  start_configuration_id: null
+  target_configuration_id: null
+  success: true
+  failure_reason: null
+  lighting_condition: null
+  occlusion_condition: null
+  operator: null
+  schema_version: '2.0'
+  action_source: null

@@ -37,7 +37,7 @@ def _render(path: Path, color=(200, 30, 30)) -> None:
 
 
 def _build_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps: int = 3, with_front_right: bool = False,
-                   torque: bool = False) -> Path:
+                   wheel_velocity: bool = False) -> Path:
     steps = []
     for i in range(n_steps):
         t = i * 0.1
@@ -53,12 +53,12 @@ def _build_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps
             timestamp_s=t, front_left=CameraObservation(image_path=front_left_path, timestamp_s=t),
             state=state, front_right=front_right,
         )
-        if torque:
-            action = RoverAction(left_motor_torque_nm=0.5 + i * 0.01, right_motor_torque_nm=0.4)
+        if wheel_velocity:
+            action = RoverAction(left_wheel_velocity_mps=0.5 + i * 0.01, right_wheel_velocity_mps=0.4)
         else:
             action = LegacyVelocityAction(linear_velocity_mps=0.3 + i * 0.01, angular_velocity_radps=-0.1)
         steps.append(RoverStep(observation=obs, action=action))
-    schema_version = "2.0" if torque else "1.0"
+    schema_version = "2.0" if wheel_velocity else "1.0"
     metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", object_category="bottle",
                                     schema_version=schema_version)
     episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=instruction), steps=steps, metadata=metadata)
@@ -238,27 +238,27 @@ def test_deterministic_repeated_conversion(tmp_path):
         assert ds_a[i]["task"] == ds_b[i]["task"]
 
 
-def test_torque_episode_writes_torque_action_schema(tmp_path):
-    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it", torque=True)
+def test_wheel_velocity_episode_writes_wheel_velocity_action_schema(tmp_path):
+    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it", wheel_velocity=True)
     out = tmp_path / "ds"
-    report = build_lerobot_dataset([ep_dir], repo_id="local/torque", output_root=out)
+    report = build_lerobot_dataset([ep_dir], repo_id="local/wheel_velocity", output_root=out)
     assert report.ok, report.errors
     metadata = read_dataset_metadata(out)
     assert metadata["schema_version"] == "2.0"
-    assert metadata["action_schema"] == "TORQUE_ACTION_SCHEMA_2_0"
-    assert metadata["action_fields"] == ["left_motor_torque_nm", "right_motor_torque_nm"]
+    assert metadata["action_schema"] == "WHEEL_VELOCITY_ACTION_SCHEMA_2_0"
+    assert metadata["action_fields"] == ["left_wheel_velocity_mps", "right_wheel_velocity_mps"]
 
 
-def test_mixing_velocity_and_torque_episodes_is_refused(tmp_path):
+def test_mixing_velocity_and_wheel_velocity_episodes_is_refused(tmp_path):
     legacy = _build_episode(tmp_path / "ep_legacy", "ep_legacy", "find it")
-    torque = _build_episode(tmp_path / "ep_torque", "ep_torque", "find it", torque=True)
-    report = build_lerobot_dataset([legacy, torque], repo_id="local/mixed", output_root=tmp_path / "ds")
+    wheel_velocity_ep = _build_episode(tmp_path / "ep_wv", "ep_wv", "find it", wheel_velocity=True)
+    report = build_lerobot_dataset([legacy, wheel_velocity_ep], repo_id="local/mixed", output_root=tmp_path / "ds")
     assert not report.ok
     assert any("refusing to mix" in e for e in report.errors)
 
 
 def test_explicit_action_fields_must_match_source_schema(tmp_path):
-    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it", torque=True)
+    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it", wheel_velocity=True)
     report = build_lerobot_dataset(
         [ep_dir], repo_id="local/mismatch", output_root=tmp_path / "ds",
         config=WriterConfig(action_fields=("linear_velocity_mps", "angular_velocity_radps")),

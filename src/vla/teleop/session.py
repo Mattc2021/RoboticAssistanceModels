@@ -61,7 +61,6 @@ class CollectionConfig:
     camera_queue_size: int = 8
     min_free_disk_gb: float = 5.0
     estop_available: bool = False
-    action_mapping_configured: bool = False
 
     def __post_init__(self) -> None:
         if not self.operator.strip():
@@ -204,7 +203,6 @@ class CollectionSession:
             "raw_format_version": RAW_FORMAT_VERSION,
             "sources": [d.__dict__ for d in self._declarations()],
             "estop_available": self.config.estop_available,
-            "action_mapping_configured": self.config.action_mapping_configured,
             "note": "Timestamps are stored exactly as each source reported them. See each declaration's clock_source.",
         }
         (self.session_dir / SESSION_FILENAME).write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")

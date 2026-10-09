@@ -15,6 +15,22 @@ compute:
 cameras:
   model: waveshare_imx219_83_stereo
 
+  # Confirmed by the sensor datasheet -- the IMX219's full native resolution.
+  # This is NOT the capture resolution (how the Jetson actually streams frames,
+  # still TODO(HARDWARE) below) and NOT the model input resolution (whatever
+  # SmolVLA's own preprocessing resizes to -- see src/vla/config.py /
+  # configs/vla.yaml; no downsample size is hard-coded here since none exists
+  # in the training pipeline yet).
+  sensor_resolution:
+    width_px: 3280
+    height_px: 2464
+
+  # TODO(HARDWARE): capture resolution (what the Jetson actually streams at)
+  # is not yet decided. Do not assume it matches sensor_resolution above.
+  capture_resolution:
+    width_px: null
+    height_px: null
+
   front_left:
     enabled: true
     sensor_id: null
@@ -26,6 +42,12 @@ cameras:
     role: auxiliary_camera
 
   baseline_m: 0.060
+
+  # TODO(HARDWARE): confirm the Jetson-side camera access method (ROS2 node,
+  # GStreamer, V4L2, or other), the dev-laptop stream method, the frame
+  # timestamp source, and which physical camera is front_left vs. front_right
+  # (hardware questions 9-12 in docs/teleop_collection.md). None of these are
+  # guessed here.
 
 imu:
   model: icm20948

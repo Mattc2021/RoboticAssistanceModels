@@ -4,18 +4,20 @@ from pathlib import Path
 import pytest
 import yaml
 
-from analysis.common import DATA_NOT_YET_AVAILABLE, LEGACY_VELOCITY_SCHEMA_LABEL, TORQUE_SCHEMA_LABEL
+from analysis.common import DATA_NOT_YET_AVAILABLE, LEGACY_VELOCITY_SCHEMA_LABEL, WHEEL_VELOCITY_SCHEMA_LABEL
 from analysis.vla_eda import (
     ActionBalanceThresholds,
+    ActionSchemaInfo,
     action_balance,
     build_episode_table,
     classify_action_legacy,
-    classify_action_torque,
+    classify_action_wheel_velocity,
     detect_action_schema,
     discover_rover_episode_dirs,
     plot_action_balance,
     split_summary,
-    torque_distribution_stats,
+    wheel_velocity_distribution_stats,
+    wheel_velocity_outliers,
 )
 from vla.episode import save_episode
 from vla.schemas import (CameraObservation, LegacyVelocityAction, LegacyVelocityAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask)
@@ -85,7 +87,7 @@ def test_duplicate_episode_ids_across_directories_both_present_in_table(tmp_path
     assert ids.count("dup_id") == 2  # EDA reports the duplication, it does not deduplicate silently
 
 
-# --- action-schema detection (legacy vs. torque) --------------------------------
+# --- action-schema detection (legacy vs. wheel velocity) ------------------------
 
 
 def test_detect_action_schema_legacy_velocity(tmp_path):
@@ -95,59 +97,74 @@ def test_detect_action_schema_legacy_velocity(tmp_path):
     assert info.available_columns == ("action_linear_velocity_mps", "action_angular_velocity_radps")
 
 
-def test_detect_action_schema_torque(tmp_path):
-    """Simulates a future torque-schema dataset by hand-writing a steps.csv
-    with the torque column names -- the real writer doesn't produce this
-    yet (schema hasn't transitioned), but detection must activate the
-    instant the columns exist, without a code change."""
-    episode_dir = tmp_path / "ep_torque"
+def test_detect_action_schema_wheel_velocity(tmp_path):
+    """Hand-writes a steps.csv with the real schema 2.0 column names (the
+    canonical converter produces exactly these -- see
+    src/vla/converters/teleop.py) and checks detection activates on them."""
+    episode_dir = tmp_path / "ep_wv"
     episode_dir.mkdir(parents=True)
     (episode_dir / "metadata.yaml").write_text(yaml.safe_dump({
-        "episode_id": "ep_torque", "instruction": "find it",
-        "metadata": {"episode_id": "ep_torque", "source": "simulation", "schema_version": "1.0"},
+        "episode_id": "ep_wv", "instruction": "find it",
+        "metadata": {"episode_id": "ep_wv", "source": "teleop", "schema_version": "2.0"},
     }), encoding="utf-8")
     (episode_dir / "steps.csv").write_text(
         "timestamp_s,task,x_m,y_m,yaw_rad,linear_velocity_mps,angular_velocity_radps,"
-        "action_left_motor_torque_nm,action_right_motor_torque_nm,front_left_path,front_left_timestamp_s,front_right_path,front_right_timestamp_s\n"
-        "0.0,find it,0,0,0,0,0,1.5,1.2,front_left/frame_0.png,0.0,,\n",
+        "action_left_wheel_velocity_mps,action_right_wheel_velocity_mps,front_left_path,front_left_timestamp_s,front_right_path,front_right_timestamp_s\n"
+        "0.0,find it,0,0,0,0,0,0.3,0.25,front_left/frame_0.png,0.0,,\n",
         encoding="utf-8",
     )
     info = detect_action_schema(tmp_path)
-    assert info.schema == TORQUE_SCHEMA_LABEL
+    assert info.schema == WHEEL_VELOCITY_SCHEMA_LABEL
 
 
-# --- torque derived features (schema-gated) -------------------------------------
+# --- wheel velocity derived features (schema-gated) -----------------------------
 
 
-def test_torque_distribution_stats_not_available_for_legacy_schema(tmp_path):
+def test_wheel_velocity_distribution_stats_not_available_for_legacy_schema(tmp_path):
     _build_episode(tmp_path / "ep1", "ep1")
     info = detect_action_schema(tmp_path)
     from analysis.vla_eda import load_all_step_rows
     rows = load_all_step_rows(tmp_path)
-    stats = torque_distribution_stats(rows, info)
+    stats = wheel_velocity_distribution_stats(rows, info)
     assert stats["available"] is False
     assert stats["schema"] == LEGACY_VELOCITY_SCHEMA_LABEL
 
 
-def test_torque_distribution_stats_computed_when_present():
-    from analysis.vla_eda import ActionSchemaInfo
-    info = ActionSchemaInfo(schema=TORQUE_SCHEMA_LABEL)
+def test_wheel_velocity_distribution_stats_computed_when_present():
+    info = ActionSchemaInfo(schema=WHEEL_VELOCITY_SCHEMA_LABEL)
     rows = [
-        {"action_left_motor_torque_nm": "1.0", "action_right_motor_torque_nm": "0.8"},
-        {"action_left_motor_torque_nm": "2.0", "action_right_motor_torque_nm": "1.8"},
+        {"action_left_wheel_velocity_mps": "1.0", "action_right_wheel_velocity_mps": "0.8"},
+        {"action_left_wheel_velocity_mps": "2.0", "action_right_wheel_velocity_mps": "1.8"},
     ]
-    stats = torque_distribution_stats(rows, info)
+    stats = wheel_velocity_distribution_stats(rows, info)
     assert stats["available"] is True
     assert stats["left"]["mean"] == pytest.approx(1.5)
     assert stats["right"]["mean"] == pytest.approx(1.3)
 
 
-def test_plot_left_right_torque_distribution_skipped_for_legacy_schema(tmp_path):
-    from analysis.vla_eda import ActionSchemaInfo, plot_left_right_torque_distribution
+def test_plot_left_right_wheel_velocity_distribution_skipped_for_legacy_schema(tmp_path):
+    from analysis.vla_eda import plot_left_right_wheel_velocity_distribution
     info = ActionSchemaInfo(schema=LEGACY_VELOCITY_SCHEMA_LABEL)
-    plotted = plot_left_right_torque_distribution([], info, tmp_path / "14.png")
+    plotted = plot_left_right_wheel_velocity_distribution([], info, tmp_path / "14.png")
     assert plotted is False
     assert not (tmp_path / "14.png").exists()
+
+
+def test_wheel_velocity_outliers_not_available_for_legacy_schema():
+    info = ActionSchemaInfo(schema=LEGACY_VELOCITY_SCHEMA_LABEL)
+    result = wheel_velocity_outliers([], info)
+    assert result["available"] is False
+
+
+def test_wheel_velocity_outliers_counts_values_outside_iqr_fence():
+    info = ActionSchemaInfo(schema=WHEEL_VELOCITY_SCHEMA_LABEL)
+    normal = [0.20, 0.21, 0.19, 0.20, 0.22, 0.18, 0.21, 0.19]
+    rows = [{"action_left_wheel_velocity_mps": str(v), "action_right_wheel_velocity_mps": str(v)} for v in normal]
+    rows.append({"action_left_wheel_velocity_mps": "9.0", "action_right_wheel_velocity_mps": "0.20"})
+    result = wheel_velocity_outliers(rows, info)
+    assert result["available"] is True
+    assert result["left_outliers"] == 1
+    assert result["right_outliers"] == 0
 
 
 # --- action classification -------------------------------------------------------
@@ -173,20 +190,32 @@ def test_classify_action_legacy_right_turn():
     assert classify_action_legacy(0.0, -0.4, ActionBalanceThresholds()) == "RIGHT_TURN"
 
 
-def test_classify_action_torque_stop():
-    assert classify_action_torque(0.0, 0.0, ActionBalanceThresholds()) == "STOP"
+def test_classify_action_wheel_velocity_stop():
+    assert classify_action_wheel_velocity(0.0, 0.0, ActionBalanceThresholds()) == "STOP"
 
 
-def test_classify_action_torque_straight():
-    assert classify_action_torque(1.0, 1.0, ActionBalanceThresholds()) == "FORWARD_STRAIGHT"
+def test_classify_action_wheel_velocity_straight():
+    assert classify_action_wheel_velocity(1.0, 1.0, ActionBalanceThresholds()) == "FORWARD_STRAIGHT"
 
 
-def test_classify_action_torque_right_turn_when_left_exceeds_right():
-    assert classify_action_torque(1.0, 0.2, ActionBalanceThresholds()) == "RIGHT_TURN"
+def test_classify_action_wheel_velocity_reverse():
+    assert classify_action_wheel_velocity(-1.0, -1.0, ActionBalanceThresholds()) == "REVERSE"
 
 
-def test_classify_action_torque_left_turn_when_right_exceeds_left():
-    assert classify_action_torque(0.2, 1.0, ActionBalanceThresholds()) == "LEFT_TURN"
+def test_classify_action_wheel_velocity_right_turn_when_left_exceeds_right():
+    assert classify_action_wheel_velocity(1.0, 0.2, ActionBalanceThresholds()) == "RIGHT_TURN"
+
+
+def test_classify_action_wheel_velocity_left_turn_when_right_exceeds_left():
+    assert classify_action_wheel_velocity(0.2, 1.0, ActionBalanceThresholds()) == "LEFT_TURN"
+
+
+def test_classify_action_wheel_velocity_spin_left_when_left_negative_right_positive():
+    assert classify_action_wheel_velocity(-0.5, 0.5, ActionBalanceThresholds()) == "SPIN_LEFT"
+
+
+def test_classify_action_wheel_velocity_spin_right_when_left_positive_right_negative():
+    assert classify_action_wheel_velocity(0.5, -0.5, ActionBalanceThresholds()) == "SPIN_RIGHT"
 
 
 def test_action_balance_percentages_sum_to_100(tmp_path):

@@ -35,16 +35,18 @@ inputs:
   language: true
 
 # Legacy schema 1.0 velocity action, used by the SmolVLA pipeline built on
-# simulation/fixture data. The physical teleop path uses schema 2.0 torque
-# actions (left_motor_torque_nm, right_motor_torque_nm); this section does
-# not describe that contract, and no torque bounds are configured.
+# simulation/fixture data. The physical teleop path uses schema 2.0 wheel-velocity
+# actions (left_wheel_velocity_mps, right_wheel_velocity_mps); this section does
+# not describe that contract, and its bounds live separately -- see
+# configs/teleop_collection.yaml's wheel_velocity_bounds (vla.validation.WheelVelocityActionBounds).
 outputs:
   action:
     - linear_velocity_mps
     - angular_velocity_radps
 
-# TODO(SAFETY): No torque action bounds exist for schema 2.0. They must come from the hardware
-# or safety owner and are not invented here. Unblocked by the motor limits from that owner.
+# TODO(SAFETY): These are schema 1.0 (legacy velocity) bounds only. Schema 2.0 per-wheel
+# velocity bounds are configured separately in configs/teleop_collection.yaml
+# (wheel_velocity_bounds), and are null until the hardware/safety owner supplies real limits.
 # Placeholder bounds -- NOT sourced from any real safety analysis yet.
 # Tighten (or loosen) these once the robot/safety team specifies real
 # limits; validate_vla_dataset.py rejects any demonstration action outside

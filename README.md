@@ -17,14 +17,14 @@ below) -- see `docs/vla.md` for what that does and doesn't mean yet.
 - **VLA software and training pipeline proven:** LeRobot dataset writing, SmolVLA training and offline evaluation run end to end, on legacy schema 1.0 data only.
 - **Simulation is historical:** the toy simulator was used for software validation and has been removed. Its episodes and results remain on disk and are described in the Day 6 and "This week" sections, marked as historical.
 - **Physical teleoperation is the primary data source.** Collection tooling is built and mock-tested. Real hardware adapters (camera transport, telemetry, teleop input, motor command) are not yet implemented.
-- **Schema 2.0 (current):** the action is `[left_motor_torque_nm, right_motor_torque_nm]` in N·m, positive = forward on both motors. **Schema 1.0 (legacy):** `[linear_velocity_mps, angular_velocity_radps]`, used only by the historical simulation-derived data. The two are never mixed in one training dataset.
-- **Not yet done:** no physical VLA dataset has been collected. No physical closed-loop SmolVLA result exists. Training and evaluation scripts do not yet accept schema 2.0 torque actions.
+- **Schema 2.0 (current):** the action is `[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s, positive = forward on both wheels. This is the same command the rover's motor-driver ROS2 node accepts before converting to ODrive turns/second -- the VLA/dataset layer never commands torque, PWM, current, or turns/second directly. (An earlier design used motor torque here; superseded once the rover builder confirmed the control software works in wheel velocity -- see `docs/vla.md`.) **Schema 1.0 (legacy):** `[linear_velocity_mps, angular_velocity_radps]`, used only by the historical simulation-derived data. The two are never mixed in one training dataset.
+- **Not yet done:** no physical VLA dataset has been collected. No physical closed-loop SmolVLA result exists. Training and evaluation scripts do not yet accept schema 2.0 wheel-velocity actions.
 
 Sections titled "Day N" or "This week" are historical records of what was built and measured at that time. Their commands and numbers are kept as evidence, not as current instructions. For what to run now, see **Current commands** below.
 
 ## Current commands
 
-Status tags: **[USABLE]** runs now. **[BLOCKED: hardware adapters]** needs real rover interfaces that are not implemented yet. **[BLOCKED: action mapping]** needs the motor-command mapping that is not implemented yet. **[LEGACY]** runs only on schema 1.0 data.
+Status tags: **[USABLE]** runs now. **[BLOCKED: hardware adapters]** needs real rover interfaces that are not implemented yet. **[BLOCKED: no data]** the code path works but no real episodes exist yet to run it on. **[LEGACY]** runs only on schema 1.0 data.
 
 ```bash
 # Tests. Default run excludes GPU and hardware tests.                                  [USABLE]
@@ -36,23 +36,34 @@ python -m pytest -m teleop_hardware      # needs a laptop webcam                
 python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml --preflight-only   # [BLOCKED: hardware adapters] exits 2 until configured
 python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml                    # [BLOCKED: hardware adapters]
 
-# Promotion: raw immutable session -> RoverEpisode schema 2.0. Always writes alignment_report.json.
-python scripts/promote_teleop_dataset.py --session datasets/raw/teleop/<session_id>     --output datasets/custom/vla/rover_episodes/<collection_name>                                   # [BLOCKED: action mapping]
+# Promotion: raw immutable session -> RoverEpisode schema 2.0 (wheel velocity mapping is implemented).
+# Always writes alignment_report.json; promotes any episode whose raw command_fields
+# include left/right_wheel_velocity_mps.
+python scripts/promote_teleop_dataset.py --session datasets/raw/teleop/<session_id>     --output datasets/custom/vla/rover_episodes/<collection_name>                                   # [BLOCKED: no data]
 
 # Dataset validation (add --teleop for physical-episode checks)
 python scripts/validate_vla_dataset.py --path datasets/custom/vla/rover_episodes/<collection_name> --dataset --teleop   # [USABLE on promoted data]
 
+# Split by whole episode, build the training-data manifest, run physical-only EDA
+python scripts/create_vla_splits.py --episodes-dir <rover_episodes_dir> --output <splits.yaml>      # [USABLE]
+python scripts/build_teleop_manifest.py --episodes-dir <rover_episodes_dir> --splits <splits.yaml> --output <manifest.csv>   # [USABLE; filters to source=="teleop"]
+python scripts/run_physical_teleop_eda.py --episodes-dir <rover_episodes_dir> --splits <splits.yaml> --output outputs/eda/physical_teleop/<run>   # [USABLE; refuses non-teleop data]
+
 # LeRobot dataset build (schema-consistent episodes only)
 python scripts/build_vla_dataset.py --episodes-dir datasets/custom/vla/rover_episodes/<collection_name>     --repo-id rover/<collection_name> --output datasets/custom/vla/lerobot/<collection_name>        # [USABLE]
 
-# SmolVLA training and offline evaluation
-python scripts/create_vla_splits.py --episodes-dir <rover_episodes_dir> --output <splits.yaml>      # [USABLE]
+# SmolVLA training and offline evaluation -- still schema 1.0 only (TODO(VLA))
 python scripts/train_rover_vla.py --dataset-root <lerobot_dir> --splits <splits.yaml>     --output outputs/vla/training/<run> --steps 2000 --batch-size 8 --seed 42                      # [LEGACY: velocity only]
 python scripts/evaluate_rover_vla.py --checkpoint outputs/vla/training/<run>/checkpoint     --dataset-root <lerobot_dir> --splits <splits.yaml> --eval-split test --output outputs/vla/evaluation/<run>   # [LEGACY: velocity only]
 
-# EDA (reads whatever schema is on disk; torque plots appear only for schema 2.0 data)
+# EDA (reads whatever schema is on disk; wheel-velocity plots appear only for schema 2.0 data)
 python scripts/run_lesson6_eda.py --output outputs/eda/lesson6                                     # [USABLE]
 ```
+
+The schema 2.0 software pipeline (save/load, validation, LeRobot writer, reload, one real
+SmolVLA forward pass) is proven end to end against 5 `synthetic_fixture` episodes -- NOT
+physical data -- in `tests/vla/fixtures/wheel_velocity_fixtures/`, exercised by `pytest -m
+vla_integration`. See `docs/teleop_collection.md`.
 
 Grounding commands are in the Day 2 and Day 3 sections below and are still current.
 

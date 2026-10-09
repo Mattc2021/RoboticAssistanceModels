@@ -4,6 +4,17 @@ Date: 2026-10-05. Reviewed commit: `de98d2f`. Changes are uncommitted in the wor
 
 Scope: maintenance only. No intentional behaviour changes, no new features, no retraining, no navigation, SLAM, LiDAR, motor, or safety logic changed, no hardware behaviour guessed. Historical experiment outputs, datasets, and report evidence were kept.
 
+> **SUPERSEDED DESIGN DECISION (addendum, 2026-10-09).** At the time of this report, schema
+> 2.0's action was motor torque (`left_motor_torque_nm`/`right_motor_torque_nm`), and several
+> items below (the HARDWARE/SAFETY TODO table, the torque-mapping blocker, the EDA docstring
+> description) describe that design. The rover builder subsequently clarified that the
+> motor-control software works in wheel velocity, not torque, and the motor-driver node owns
+> the velocity -> turns/second -> ODrive conversion. Schema 2.0 was redefined to
+> `[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s. No real torque dataset was ever
+> collected under the design described below, so nothing here was invalidated data -- only the
+> target interface changed. This report is left as a point-in-time record rather than rewritten;
+> see `docs/vla.md` and `docs/teleop_collection.md` for the current schema 2.0 definition.
+
 ## 1. Files deleted
 
 | File | Reason |

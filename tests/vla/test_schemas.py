@@ -75,17 +75,17 @@ def test_rover_state_rejects_inf():
 
 
 def test_rover_action_valid():
-    action = RoverAction(left_motor_torque_nm=0.3, right_motor_torque_nm=-0.2)
+    action = RoverAction(left_wheel_velocity_mps=0.3, right_wheel_velocity_mps=-0.2)
     assert action.as_vector() == (0.3, -0.2)
 
 
 def test_rover_action_rejects_nan():
     with pytest.raises(ValueError):
-        RoverAction(left_motor_torque_nm=math.nan, right_motor_torque_nm=0.0)
+        RoverAction(left_wheel_velocity_mps=math.nan, right_wheel_velocity_mps=0.0)
 
 
 def test_rover_action_dimension_is_always_two():
-    action = RoverAction(left_motor_torque_nm=1.0, right_motor_torque_nm=1.0)
+    action = RoverAction(left_wheel_velocity_mps=1.0, right_wheel_velocity_mps=1.0)
     assert len(action.as_vector()) == 2
 
 
@@ -207,15 +207,15 @@ def test_rover_episode_valid():
     assert len(episode.steps) == 2
 
 
-def _torque_step(left, right, t=0.0):
+def _wheel_velocity_step(left, right, t=0.0):
     obs = RoverObservation(timestamp_s=t, front_left=_camera(timestamp_s=t), state=_state())
-    return RoverStep(observation=obs, action=RoverAction(left_motor_torque_nm=left, right_motor_torque_nm=right))
+    return RoverStep(observation=obs, action=RoverAction(left_wheel_velocity_mps=left, right_wheel_velocity_mps=right))
 
 
-def test_rover_episode_torque_schema_valid():
+def test_rover_episode_wheel_velocity_schema_valid():
     episode = RoverEpisode(
         episode_id="ep_t", task=RoverTask(instruction="find the red backpack"),
-        steps=[_torque_step(0.5, 0.4), _torque_step(0.5, 0.4, t=0.1)], metadata=_metadata(episode_id="ep_t"),
+        steps=[_wheel_velocity_step(0.5, 0.4), _wheel_velocity_step(0.5, 0.4, t=0.1)], metadata=_metadata(episode_id="ep_t"),
     )
     assert episode.metadata.schema_version == "2.0"
     assert episode.steps[0].action.as_vector() == (0.5, 0.4)

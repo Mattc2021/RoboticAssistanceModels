@@ -28,25 +28,41 @@ out-of-bounds actions) live in `src/vla/validation.py`.
 
 Units and sign conventions (frozen -- do not change without bumping
 ROVER_EPISODE_SCHEMA_VERSION):
-    x_m, y_m               meters, map/world frame
-    yaw_rad                radians; 0 faces +x; positive = counterclockwise
-                            (right-hand rule about +z, i.e. a left turn)
-    linear_velocity_mps    meters/second; positive = forward, negative = reverse
-    angular_velocity_radps radians/second; positive = counterclockwise/left,
-                            negative = clockwise/right
-    left_motor_torque_nm   newton-meters; positive = forward/ahead, negative = reverse
-    right_motor_torque_nm  newton-meters; positive = forward/ahead, negative = reverse
-                            (same canonical sign convention as the left motor)
-    timestamp_s             seconds, monotonic from episode start (0.0 at the
-                            first step) -- never a wall-clock/absolute date;
-                            an original absolute timestamp may be kept
-                            separately as provenance metadata if needed later
+    x_m, y_m                 meters, map/world frame
+    yaw_rad                  radians; 0 faces +x; positive = counterclockwise
+                             (right-hand rule about +z, i.e. a left turn)
+    linear_velocity_mps      meters/second; positive = forward, negative = reverse
+    angular_velocity_radps   radians/second; positive = counterclockwise/left,
+                             negative = clockwise/right
+    left_wheel_velocity_mps  meters/second; positive = wheel motion that drives
+                             the rover forward, negative = backward
+    right_wheel_velocity_mps meters/second; same canonical sign convention as
+                             the left wheel (positive = forward). If a physical
+                             motor is wired/mounted inverted, the hardware
+                             adapter below this schema must normalize it --
+                             this contract never carries a raw, unnormalized sign.
+    timestamp_s               seconds, monotonic from episode start (0.0 at the
+                             first step) -- never a wall-clock/absolute date;
+                             an original absolute timestamp may be kept
+                             separately as provenance metadata if needed later
 
-Schema 2.0 (current): the action is RoverAction = [left_motor_torque_nm,
-right_motor_torque_nm]. Schema 1.0 (legacy): the action is
+Schema 2.0 (current): the action is RoverAction = [left_wheel_velocity_mps,
+right_wheel_velocity_mps], in meters/second -- the same quantity the rover's
+own motor-driver ROS2 node already accepts before it converts to ODrive
+turns/second internally. Nothing below that boundary (turns/second, PWM,
+current, torque) is exposed here. Schema 1.0 (legacy): the action is
 LegacyVelocityAction = [linear_velocity_mps, angular_velocity_radps]. Legacy
-episodes are never reinterpreted as torque, and 1.0 and 2.0 episodes must not
-be mixed in one training dataset.
+episodes are never reinterpreted, and 1.0 and 2.0 episodes must not be mixed
+in one training dataset.
+
+SUPERSEDED DESIGN DECISION: an earlier revision of this schema defined
+RoverAction as [left_motor_torque_nm, right_motor_torque_nm] (newton-meters).
+The rover builder clarified that the motor-control software works in wheel
+velocity, not torque, and that the motor-driver node (not the VLA/dataset
+layer) owns the velocity -> turns/second -> ODrive conversion. That torque
+design was never used for a real training run; it is recorded here, not
+erased, because the Day 6.5/teleop-collection history in docs/vla.md and
+docs/teleop_collection.md references it.
 """
 from __future__ import annotations
 
@@ -59,7 +75,7 @@ LEGACY_VELOCITY_SCHEMA_VERSION = "1.0"
 SUPPORTED_SCHEMA_VERSIONS = (LEGACY_VELOCITY_SCHEMA_VERSION, ROVER_EPISODE_SCHEMA_VERSION)
 
 STATE_FIELDS = ("x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps")
-ACTION_FIELDS = ("left_motor_torque_nm", "right_motor_torque_nm")
+ACTION_FIELDS = ("left_wheel_velocity_mps", "right_wheel_velocity_mps")
 LEGACY_VELOCITY_ACTION_FIELDS = ("linear_velocity_mps", "angular_velocity_radps")
 ACTION_FIELDS_BY_SCHEMA = {
     LEGACY_VELOCITY_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
@@ -95,6 +111,15 @@ class RoverTask:
             raise ValueError("RoverTask.instruction must be a non-empty string")
 
 
+# TODO(HARDWARE): The physical source of every RoverState field below is
+# unconfirmed on the real rover. x_m/y_m/yaw_rad need a localization source
+# (not yet chosen -- navigation-owned, never fabricated here); linear/angular
+# velocity need either odometry or a kinematic estimate from the two wheel
+# velocities (wheelbase-dependent, not yet implemented). None of these are
+# invented: promotion keeps rejecting an episode that is missing any of the
+# five, per Day 6.5's strict RoverState contract, until the hardware team
+# confirms what the rover actually reports. This may require a later
+# state-contract revision once that is known.
 @dataclass
 class RoverState:
     """Minimal platform-independent state: s_t = [x, y, yaw, v, omega]."""
@@ -114,19 +139,21 @@ class RoverState:
 
 @dataclass
 class RoverAction:
-    """Schema 2.0 action: a_t = [left_motor_torque_nm, right_motor_torque_nm]
-    in newton-meters. Nothing lower-level (PWM, duty cycle, voltage) is allowed
-    into this contract.
+    """Schema 2.0 action: a_t = [left_wheel_velocity_mps, right_wheel_velocity_mps]
+    in meters/second -- the same command the rover's motor-driver ROS2 node
+    accepts before it converts to ODrive turns/second. Nothing lower-level
+    (turns/second, PWM, current, torque) is allowed into this contract; that
+    conversion is the motor-driver node's job, not the VLA/dataset layer's.
     """
 
-    left_motor_torque_nm: float
-    right_motor_torque_nm: float
+    left_wheel_velocity_mps: float
+    right_wheel_velocity_mps: float
 
     def __post_init__(self) -> None:
         _require_finite("RoverAction", *self.as_vector())
 
     def as_vector(self) -> tuple[float, float]:
-        return (self.left_motor_torque_nm, self.right_motor_torque_nm)
+        return (self.left_wheel_velocity_mps, self.right_wheel_velocity_mps)
 
 
 @dataclass

@@ -1,14 +1,16 @@
 """Timestamp alignment, the raw -> RoverEpisode converter, and promoted-episode
-validation. The action mapping used here is a TEST-ONLY identity mapping; it
-is not a confirmed motor interface and is never used by any script."""
+validation. TeleopConverter defaults to the real, confirmed schema 2.0 mapping
+(vla.converters.teleop.wheel_velocity_action_mapping) -- a direct pass-through
+of the raw command's left/right_wheel_velocity_mps fields, since the hardware
+team confirmed the software-level command is already wheel velocity in m/s."""
 import csv
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from vla.converters.teleop import ActionMappingNotConfigured, TeleopAlignmentConfig, TeleopConverter
-from vla.schemas import ACTION_FIELDS, STATE_FIELDS, RoverAction
+from vla.converters.teleop import TeleopAlignmentConfig, TeleopConverter
+from vla.schemas import ACTION_FIELDS, STATE_FIELDS
 from vla.teleop.recorder import EpisodeRecorder
 from vla.teleop.schemas import EpisodeMetadata, RAW_FORMAT_VERSION
 from vla.teleop.sources import CameraFrame, CommandSample, StateSample
@@ -61,10 +63,7 @@ def test_alignment_config_rejects_negative_tolerance():
 # --- converter -----------------------------------------------------------------
 
 ALL_STATE = {"x_m": 0.0, "y_m": 0.0, "yaw_rad": 0.0, "linear_velocity_mps": 0.1, "angular_velocity_radps": 0.0}
-
-
-def _identity_mapping(values):
-    return RoverAction(left_motor_torque_nm=values["left_motor_torque_nm"], right_motor_torque_nm=values["right_motor_torque_nm"])
+DEFAULT_COMMAND_VALUES = {"left_wheel_velocity_mps": 0.2, "right_wheel_velocity_mps": 0.05}
 
 
 def _frame(i, camera="front_left", t=None):
@@ -73,33 +72,58 @@ def _frame(i, camera="front_left", t=None):
 
 
 def _write_raw_episode(root: Path, *, n=12, telemetry_fields=STATE_FIELDS, with_right=False,
-                       outcome=None, episode_id="ep_test", command_kind="controller_accepted"):
+                       outcome=None, episode_id="ep_test", command_kind="controller_accepted",
+                       command_fields=ACTION_FIELDS, command_values=None,
+                       also_write_operator_requested=False):
+    command_values = command_values or DEFAULT_COMMAND_VALUES
     meta = EpisodeMetadata(episode_id=episode_id, session_id="sess_test", instruction="find the red backpack",
                            object_category="backpack", environment_id="lab_a", operator="tester")
     rec = EpisodeRecorder(root / episode_id, meta, cameras=("front_left", "front_right") if with_right else ("front_left",),
-                          telemetry_fields=telemetry_fields, command_fields=ACTION_FIELDS, camera_queue_size=64)
+                          telemetry_fields=telemetry_fields, command_fields=command_fields, camera_queue_size=64)
     for i in range(n):
         t = i * 0.1
         rec.offer_frame(_frame(i, t=t))
         if with_right:
             rec.offer_frame(_frame(i, camera="front_right", t=t + 0.005))
         rec.write_telemetry(StateSample(t + 0.01, {f: ALL_STATE[f] for f in telemetry_fields}))
-        rec.write_command(CommandSample(t + 0.02, {"left_motor_torque_nm": 0.2, "right_motor_torque_nm": 0.05}, command_kind))
+        rec.write_command(CommandSample(t + 0.02, command_values, command_kind))
+        if also_write_operator_requested and command_kind != "operator_requested":
+            rec.write_command(CommandSample(t + 0.02, {f: 9.0 for f in command_fields}, "operator_requested"))
     rec.close(outcome=outcome)
     return root / episode_id
 
 
-def test_converter_refuses_to_produce_actions_without_mapping(tmp_path):
-    raw = _write_raw_episode(tmp_path / "raw")
-    converter = TeleopConverter(action_mapping=None)
-    with pytest.raises(ActionMappingNotConfigured):
-        converter.convert_with_report(raw, tmp_path / "out")
+def test_converter_uses_default_wheel_velocity_mapping_without_an_explicit_one(tmp_path):
+    """No action_mapping is passed -- the converter must still promote,
+    using the confirmed default (wheel_velocity_action_mapping)."""
+    raw = _write_raw_episode(tmp_path / "raw", n=12, outcome=None)
+    out = tmp_path / "promoted" / "ep_test"
+    converter = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5))
+    episode, report = converter.convert_with_report(raw, out)
+    assert report.status == "PROMOTED"
+    assert episode.steps[0].action.left_wheel_velocity_mps == pytest.approx(0.2)
+    assert episode.steps[0].action.right_wheel_velocity_mps == pytest.approx(0.05)
+
+
+def test_converter_rejects_raw_commands_missing_wheel_velocity_fields(tmp_path):
+    """An older or incompatible raw session (e.g. recorded before
+    left/right_wheel_velocity_mps were the declared command fields) is
+    rejected with a clear reason -- never a mid-promotion KeyError."""
+    raw = _write_raw_episode(
+        tmp_path / "raw", n=12,
+        command_fields=("left_motor_torque_nm", "right_motor_torque_nm"),
+        command_values={"left_motor_torque_nm": 0.2, "right_motor_torque_nm": 0.1},
+    )
+    _, report = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, tmp_path / "out")
+    assert report.status == "REJECTED"
+    assert any("left_wheel_velocity_mps" in r for r in report.reasons)
+    assert not (tmp_path / "out").exists()
 
 
 def test_alignment_only_runs_without_mapping_and_writes_nothing(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
-    converter = TeleopConverter(action_mapping=None, alignment=TeleopAlignmentConfig(min_usable_frames=5))
+    converter = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5))
     _, report = converter.convert_with_report(raw, out, alignment_only=True)
     assert report.status == "ALIGNMENT_ONLY"
     assert report.frames_usable == 12
@@ -107,10 +131,10 @@ def test_alignment_only_runs_without_mapping_and_writes_nothing(tmp_path):
     assert not out.exists()
 
 
-def test_converter_promotes_with_test_only_mapping(tmp_path):
+def test_converter_promotes_with_default_mapping(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12, outcome=None)
     out = tmp_path / "promoted" / "ep_test"
-    converter = TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5))
+    converter = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5))
     episode, report = converter.convert_with_report(raw, out)
     assert report.status == "PROMOTED"
     assert len(episode.steps) == 12
@@ -123,8 +147,7 @@ def test_converter_promotes_with_test_only_mapping(tmp_path):
 def test_converter_never_modifies_raw_directory(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     before = {p.name: p.read_bytes() for p in raw.rglob("*") if p.is_file()}
-    TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(
-        raw, tmp_path / "out")
+    TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, tmp_path / "out")
     after = {p.name: p.read_bytes() for p in raw.rglob("*") if p.is_file()}
     assert before == after
 
@@ -132,23 +155,32 @@ def test_converter_never_modifies_raw_directory(tmp_path):
 def test_converter_rejects_episode_missing_required_state_field(tmp_path):
     partial = tuple(f for f in STATE_FIELDS if f != "yaw_rad")
     raw = _write_raw_episode(tmp_path / "raw", telemetry_fields=partial)
-    _, report = TeleopConverter(action_mapping=_identity_mapping).convert_with_report(raw, tmp_path / "out")
+    _, report = TeleopConverter().convert_with_report(raw, tmp_path / "out")
     assert report.status == "REJECTED"
     assert any("yaw_rad" in r and "not fabricated" in r for r in report.reasons)
 
 
 def test_converter_uses_operator_stream_only_when_no_accepted_stream(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12, command_kind="operator_requested")
-    _, report = TeleopConverter(action_mapping=_identity_mapping,
-                                alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, tmp_path / "out")
+    _, report = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, tmp_path / "out")
     assert report.action_stream == "operator_requested"
     assert report.status == "PROMOTED"
 
 
+def test_converter_prefers_accepted_stream_when_both_exist(tmp_path):
+    raw = _write_raw_episode(tmp_path / "raw", n=12, command_kind="controller_accepted",
+                             also_write_operator_requested=True)
+    episode, report = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, tmp_path / "out")
+    assert report.action_stream == "controller_accepted"
+    assert report.status == "PROMOTED"
+    # the operator_requested rows (left/right = 9.0) must never leak into the promoted action
+    assert episode.steps[0].action.left_wheel_velocity_mps == pytest.approx(DEFAULT_COMMAND_VALUES["left_wheel_velocity_mps"])
+    assert episode.metadata.action_source == "controller_accepted"
+
+
 def test_converter_rejects_too_few_usable_frames(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=3)
-    _, report = TeleopConverter(action_mapping=_identity_mapping,
-                                alignment=TeleopAlignmentConfig(min_usable_frames=10)).convert_with_report(raw, tmp_path / "out")
+    _, report = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=10)).convert_with_report(raw, tmp_path / "out")
     assert report.status == "REJECTED"
     assert any("minimum is 10" in r for r in report.reasons)
 
@@ -156,8 +188,8 @@ def test_converter_rejects_too_few_usable_frames(tmp_path):
 def test_converter_pairs_right_camera_within_its_own_tolerance(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12, with_right=True)
     out = tmp_path / "out"
-    episode, _ = TeleopConverter(action_mapping=_identity_mapping,
-                                 alignment=TeleopAlignmentConfig(min_usable_frames=5, camera_tolerance_s=0.02)).convert_with_report(raw, out)
+    episode, _ = TeleopConverter(
+        alignment=TeleopAlignmentConfig(min_usable_frames=5, camera_tolerance_s=0.02)).convert_with_report(raw, out)
     assert all(step.observation.front_right is not None for step in episode.steps)
     assert (out / "front_right" / "frame_000000.jpg").is_file()
 
@@ -165,7 +197,7 @@ def test_converter_pairs_right_camera_within_its_own_tolerance(tmp_path):
 def test_validation_passes_for_promoted_teleop_episode(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
-    TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
     issues = validate_teleop_promoted_episode(out, min_usable_frames=5)
     errors = [i for i in issues if i.severity == "ERROR"]
     assert errors == []
@@ -176,7 +208,7 @@ def test_validation_passes_for_promoted_teleop_episode(tmp_path):
 def test_validation_flags_too_few_frames_for_teleop_episode(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
-    TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
     codes = {i.code for i in validate_teleop_promoted_episode(out, min_usable_frames=50) if i.severity == "ERROR"}
     assert "TOO_FEW_FRAMES" in codes
 
@@ -184,7 +216,7 @@ def test_validation_flags_too_few_frames_for_teleop_episode(tmp_path):
 def test_validation_rejects_non_teleop_source(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
-    TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
     meta_path = out / "metadata.yaml"
     meta_path.write_text(meta_path.read_text(encoding="utf-8").replace("source: teleop", "source: simulation"), encoding="utf-8")
     codes = {i.code for i in validate_teleop_promoted_episode(out, min_usable_frames=5) if i.severity == "ERROR"}
@@ -194,10 +226,18 @@ def test_validation_rejects_non_teleop_source(tmp_path):
 def test_validation_rejects_schema_version_mismatch(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
-    TeleopConverter(action_mapping=_identity_mapping, alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
     codes = {i.code for i in validate_teleop_promoted_episode(out, expected_schema_version="1.0", min_usable_frames=5)
              if i.severity == "ERROR"}
     assert "SCHEMA_VERSION_MISMATCH" in codes
+
+
+def test_validation_flags_wheel_velocity_bounds_not_configured(tmp_path):
+    raw = _write_raw_episode(tmp_path / "raw", n=12)
+    out = tmp_path / "out"
+    TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    codes = {i.code for i in validate_teleop_promoted_episode(out, min_usable_frames=5, wheel_velocity_bounds=None)}
+    assert "ACTION_BOUNDS_NOT_CONFIGURED" in codes
 
 
 def test_alignment_report_counts_unmatched_camera_frames(tmp_path):
@@ -212,19 +252,18 @@ def test_alignment_report_counts_unmatched_camera_frames(tmp_path):
         w = csv.DictWriter(f, fieldnames=header)
         w.writeheader()
         w.writerows(kept)
-    _, report = TeleopConverter(action_mapping=None, alignment=TeleopAlignmentConfig(state_tolerance_s=0.05, min_usable_frames=1)
+    _, report = TeleopConverter(alignment=TeleopAlignmentConfig(state_tolerance_s=0.05, min_usable_frames=1)
                                 ).convert_with_report(raw, None, alignment_only=True)
     assert report.frames_usable == len(kept)
     assert report.unmatched_camera_frames == 12 - len(kept)
 
 
-def test_promoted_episode_records_schema_2_torque_and_action_source(tmp_path):
+def test_promoted_episode_records_schema_2_wheel_velocity_and_action_source(tmp_path):
     raw = _write_raw_episode(tmp_path / "raw", n=12)
     out = tmp_path / "out"
-    episode, _ = TeleopConverter(action_mapping=_identity_mapping,
-                                 alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
+    episode, _ = TeleopConverter(alignment=TeleopAlignmentConfig(min_usable_frames=5)).convert_with_report(raw, out)
     assert episode.metadata.schema_version == "2.0"
     assert episode.metadata.action_source == "controller_accepted"
     header = (out / "steps.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert "action_left_motor_torque_nm" in header and "action_right_motor_torque_nm" in header
+    assert "action_left_wheel_velocity_mps" in header and "action_right_wheel_velocity_mps" in header
     assert "action_linear_velocity_mps" not in header

@@ -29,6 +29,7 @@ from analysis.common import (
     DATA_NOT_YET_AVAILABLE,
     LEGACY_VELOCITY_SCHEMA_LABEL,
     REFERENCE_ARM_LABEL,
+    WHEEL_VELOCITY_SCHEMA_LABEL,
     DataQualityIssue,
     write_csv_table,
     write_data_quality_csv,
@@ -274,12 +275,13 @@ def main() -> int:
         vla_eda.plot_object_category_distribution(episode_table, plots_dir / "13_vla_object_category_distribution.png")
 
         all_rows = vla_eda.load_all_step_rows(args.vla_episodes_dir)
-        torque_stats = vla_eda.torque_distribution_stats(all_rows, schema_info)
-        plotted_14 = vla_eda.plot_left_right_torque_distribution(all_rows, schema_info, plots_dir / "14_left_right_torque_distribution.png")
-        plotted_15 = vla_eda.plot_differential_torque_distribution(all_rows, schema_info, plots_dir / "15_differential_torque_distribution.png")
-        plotted_16 = vla_eda.plot_left_vs_right_torque_scatter(all_rows, schema_info, plots_dir / "16_left_vs_right_torque.png")
-        corr_v_torque = vla_eda.plot_velocity_vs_mean_torque(all_rows, schema_info, plots_dir / "17_velocity_vs_mean_torque.png")
-        corr_omega_torque = vla_eda.plot_angular_velocity_vs_differential_torque(all_rows, schema_info, plots_dir / "18_angular_velocity_vs_differential_torque.png")
+        wheel_velocity_stats = vla_eda.wheel_velocity_distribution_stats(all_rows, schema_info)
+        wheel_velocity_outliers = vla_eda.wheel_velocity_outliers(all_rows, schema_info)
+        plotted_14 = vla_eda.plot_left_right_wheel_velocity_distribution(all_rows, schema_info, plots_dir / "14_left_right_wheel_velocity_distribution.png")
+        plotted_15 = vla_eda.plot_differential_wheel_velocity_distribution(all_rows, schema_info, plots_dir / "15_differential_wheel_velocity_distribution.png")
+        plotted_16 = vla_eda.plot_left_vs_right_wheel_velocity_scatter(all_rows, schema_info, plots_dir / "16_left_vs_right_wheel_velocity.png")
+        corr_v_wheel = vla_eda.plot_linear_velocity_vs_mean_wheel_velocity(all_rows, schema_info, plots_dir / "17_linear_velocity_vs_mean_wheel_velocity.png")
+        corr_omega_wheel = vla_eda.plot_angular_velocity_vs_differential_wheel_velocity(all_rows, schema_info, plots_dir / "18_angular_velocity_vs_differential_wheel_velocity.png")
 
         balance = vla_eda.action_balance(all_rows, schema_info)
         vla_eda.plot_action_balance(balance, plots_dir / "19_vla_action_balance.png")
@@ -314,8 +316,8 @@ def main() -> int:
             "available": True, "action_schema": schema_info.schema, "num_episodes": len(episode_table),
             "num_frames": sum(frame_stats_list), "duration_stats": {"mean": sum(duration_stats_list) / len(duration_stats_list)},
             "instruction_frequency": instr_freq, "object_category_counts": dict(obj_counts),
-            "torque_stats": torque_stats, "action_balance": balance,
-            "velocity_torque_correlation": corr_v_torque, "angular_velocity_differential_torque_correlation": corr_omega_torque,
+            "wheel_velocity_stats": wheel_velocity_stats, "wheel_velocity_outliers": wheel_velocity_outliers, "action_balance": balance,
+            "linear_velocity_wheel_velocity_correlation": corr_v_wheel, "angular_velocity_differential_wheel_velocity_correlation": corr_omega_wheel,
             "delta_t_stats": delta_stats, "split_summary": split_summary,
             "validation": {"errors": validation["errors"], "warnings": validation["warnings"], "valid": validation["valid"]},
         }
@@ -323,7 +325,7 @@ def main() -> int:
         print(f"  Action balance: {balance.get('percentages')}")
         print(f"  Split leakage: {split_summary['has_leakage']}")
 
-        findings.append(f"Rover VLA action schema is currently {schema_info.schema} -- torque-specific plots (14-18) report {DATA_NOT_YET_AVAILABLE}.")
+        findings.append(f"Rover VLA action schema is currently {schema_info.schema} -- wheel-velocity-specific plots (14-18) report {DATA_NOT_YET_AVAILABLE} for non-schema-2.0 data.")
         if balance.get("available"):
             stop_pct = balance["percentages"].get("STOP", 0) or 0
             stop_finding = (f"Rover VLA action balance: STOP only {stop_pct:.1f}% of frames ({balance['counts'].get('STOP', 0)}/{balance['total_frames']}) "
@@ -472,16 +474,16 @@ def _write_markdown_summary(output: Path, summary: dict, inventory_rows: list[di
                           "sufficient to validate the training/evaluation pipeline, not to support any generalization claim.",
                   corrective="None required for its stated pipeline-validation purpose. A larger, more diverse dataset is needed before drawing conclusions about rover behavior.")
 
-        schema_known = v["action_schema"] in (LEGACY_VELOCITY_SCHEMA_LABEL, "TORQUE-ACTION SCHEMA")
+        schema_known = v["action_schema"] in (LEGACY_VELOCITY_SCHEMA_LABEL, WHEEL_VELOCITY_SCHEMA_LABEL)
         _section(lines, "14-18", "Motor action analysis",
-                  measured="Left/right motor torque distribution, differential torque, left-vs-right scatter, and torque-vs-state-velocity correlations.",
+                  measured="Left/right wheel velocity distribution, differential wheel velocity, left-vs-right scatter, outliers, and wheel-velocity-vs-state-velocity correlations.",
                   observed=(f"{DATA_NOT_YET_AVAILABLE} -- the on-disk action schema is `{v['action_schema']}` "
                             f"(velocity fields only: linear_velocity_mps/angular_velocity_radps). "
-                            f"No torque fields exist in steps.csv to plot." if schema_known and v["action_schema"] != "TORQUE-ACTION SCHEMA"
-                            else "Torque fields are present; see tables/vla_episode_summary.csv and the generated plots."),
-                  matters="The canonical rover action contract is transitioning to [left_motor_torque_nm, right_motor_torque_nm]; this section exists so it activates automatically once that data exists, without a code change.",
-                  corrective=("None -- correctly reporting absence, not fabricating torque values from velocity data." if v["action_schema"] != "TORQUE-ACTION SCHEMA"
-                              else "None -- torque data is present and plotted."))
+                            f"No per-wheel velocity fields exist in steps.csv to plot." if schema_known and v["action_schema"] != WHEEL_VELOCITY_SCHEMA_LABEL
+                            else "Per-wheel velocity fields are present; see tables/vla_episode_summary.csv and the generated plots."),
+                  matters="The canonical physical rover action contract (schema 2.0) is [left_wheel_velocity_mps, right_wheel_velocity_mps]; this section exists so it activates automatically once that data exists, without a code change.",
+                  corrective=("None -- correctly reporting absence, not fabricating wheel-velocity values from state velocity data." if v["action_schema"] != WHEEL_VELOCITY_SCHEMA_LABEL
+                              else "None -- wheel velocity data is present and plotted."))
 
         if v["action_balance"].get("available"):
             bal = v["action_balance"]
