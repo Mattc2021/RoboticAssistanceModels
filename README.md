@@ -58,6 +58,10 @@ python scripts/evaluate_rover_vla.py --checkpoint outputs/vla/training/<run>/che
 
 # EDA (reads whatever schema is on disk; wheel-velocity plots appear only for schema 2.0 data)
 python scripts/run_lesson6_eda.py --output outputs/eda/lesson6                                     # [USABLE]
+
+# SmolVLA hardware benchmark (CPU/RAM/GPU/VRAM/latency; separates cached select_action() calls
+# from real predict_action_chunk() inference -- see docs/vla.md "SmolVLA hardware benchmark")
+python scripts/benchmark_smolvla_windows.py --checkpoint <checkpoint> --mode both     --iterations 500 --warmup 25 --output outputs/vla/benchmarks/<run_name>                   # [USABLE, GPU]
 ```
 
 The schema 2.0 software pipeline (save/load, validation, LeRobot writer, reload, one real

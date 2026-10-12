@@ -621,3 +621,97 @@ session actually has `left_wheel_velocity_mps`/`right_wheel_velocity_mps`
 command fields, and real hardware interfaces (camera, telemetry, teleop
 input) remain unconfirmed. Full pilot plan and open hardware questions:
 `docs/teleop_collection.md`.
+
+## SmolVLA hardware benchmark
+
+`scripts/benchmark_smolvla_windows.py` (helpers in `src/vla/benchmark.py`) measures SmolVLA
+inference hardware cost on real hardware -- CPU, system and process RAM, GPU utilization,
+VRAM, PyTorch's own CUDA memory counters, GPU power and temperature, latency distribution, and
+action-chunk generation frequency. It is benchmarking tooling only: it does not retrain
+SmolVLA, change its architecture or action-chunk length, or touch any rover schema or
+interface.
+
+### Why two separate modes
+
+`policy.select_action()` is the high-level interface a real control loop would call -- it
+serves a cached/queued action most of the time and only periodically regenerates a full
+action chunk. Averaging its latency produces a misleading number (mostly near-zero cached
+calls diluting the rare expensive ones), so the benchmark measures it separately from
+`policy.predict_action_chunk()`, which forces a real model computation on every call and is
+the number that actually matters for judging inference hardware (including, eventually,
+Jetson). High-latency `select_action()` calls are reported as `probable_chunk_generation_events`
+-- never asserted as confirmed chunk generations, since SmolVLA's internals are not directly
+instrumented here.
+
+### Running it (Windows PowerShell; also runs on Linux/macOS)
+
+```powershell
+# Short test
+python scripts/benchmark_smolvla_windows.py `
+    --checkpoint <checkpoint> `
+    --mode both `
+    --iterations 100 `
+    --warmup 10 `
+    --output outputs/vla/benchmarks/smolvla_short
+
+# Full test
+python scripts/benchmark_smolvla_windows.py `
+    --checkpoint <checkpoint> `
+    --mode both `
+    --iterations 500 `
+    --warmup 25 `
+    --monitor-interval-ms 500 `
+    --output outputs/vla/benchmarks/smolvla_3090ti
+```
+
+`<checkpoint>` is a local directory from `scripts/vla_smoke_test.py --run` or
+`scripts/train_rover_vla.py` -- the same command works unchanged before and after rover
+fine-tuning; use `--label` (e.g. `smolvla_base_3090ti`, `rover_finetuned_orin`) to tell runs
+apart in `summary.json`. Hardware is sampled on an independent background thread
+(`--monitor-interval-ms`, default 500ms) -- nvidia-smi is never called synchronously inside
+the timed inference loop. Each run writes `summary.json`, `select_action_latency.csv`,
+`predict_action_chunk_latency.csv`, `gpu_samples.csv`, `system_samples.csv`, and
+`benchmark_config.yaml`.
+
+### Real RTX 3090 Ti result (500 iterations, 25 warmup, `lerobot/smolvla_base`)
+
+| | select_action() | predict_action_chunk() |
+|---|---:|---:|
+| Median | 2.46 ms | 398.28 ms |
+| P95 | 2.75 ms | 439.45 ms |
+| P99 | 393.93 ms | 475.27 ms |
+| Max | 406.91 ms | 540.51 ms |
+
+11 of 500 `select_action()` calls (2.2%) were probable chunk-generation events (threshold
+derived from the distribution itself: median + 10x median-absolute-deviation = 3.21 ms here,
+never a fixed 100ms constant) -- consistent with `predict_action_chunk()`'s own ~400ms median,
+and with roughly one chunk generation every ~45 calls. **The real per-inference cost is
+`predict_action_chunk()`'s ~400ms, not `select_action()`'s ~2.5ms median** -- do not call the
+latter "model inference latency."
+
+Memory: process RAM 1801 MB after load, 3248 MB peak. VRAM 3559 MB after load, 3925 MB peak.
+PyTorch's own peak CUDA allocation: 1220 MB -- deliberately reported separately from
+nvidia-smi's VRAM figure above; they measure different things (PyTorch's allocator cache vs.
+the driver's view of total GPU memory in use). Compute: GPU utilization mean/peak 29.6/64.0%
+during `select_action()`, 33.2/64.0% during `predict_action_chunk()`; process CPU mean 98.6%
+(dataset/preprocessor work is not free even when the GPU is idle); GPU power mean/peak
+157.8/173.5 W; GPU temperature mean/peak 54.1/58.0 C.
+
+This is an RTX 3090 Ti result. It is not a Jetson performance claim -- the whole point of
+separating the two call modes is to have a defensible `predict_action_chunk()` number to later
+compare against a Jetson run of the same script, not to extrapolate from this one.
+
+### Limitations
+
+No Jetson run exists yet. `select_action()`'s queueing/caching behavior is observed only
+through timing, not direct instrumentation, so `probable_chunk_generation_events` is a
+statistical label, not a confirmed internal event. The fixed single dataset sample (`lerobot/
+svla_so100_pickplace`, `--sample-index 0`) measures model execution cost, not realistic
+image-loading or data-loader variability. CPU/GPU sampling is independent of the inference
+loop (by design, to avoid distorting scheduling), so a hardware sample and a specific
+inference call are correlated by timestamp/phase, not frame-exact.
+
+Tests: `tests/vla/test_benchmark.py` (statistics, spike classification, nvidia-smi parsing,
+hardware monitor, summary assembly -- no GPU needed) and
+`tests/vla/test_benchmark_integration.py` (`pytest -m vla_integration`, a real short run
+against whatever local checkpoint already exists).
