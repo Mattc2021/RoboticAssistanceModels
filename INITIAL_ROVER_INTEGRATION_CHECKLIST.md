@@ -10,7 +10,7 @@
 
 ## 1. Repository Baseline
 
-- [ ] Pull the latest repository state.
+- [X] Pull the latest repository state.
 
 ```bash
 cd RoboticAssistanceModels
@@ -19,19 +19,19 @@ git rev-parse HEAD
 git status
 ```
 
-- [ ] Record the exact commit used tonight.
+- [X] Record the exact commit used tonight.
 
 ```bash
 git rev-parse HEAD > integration_commit.txt
 ```
 
-- [ ] Activate the Python environment.
+- [X] Activate the Python environment.
 
 ```bash
 source .venv/bin/activate
 ```
 
-- [ ] Confirm Python, PyTorch, CUDA, and GPU visibility.
+- [X] Confirm Python, PyTorch, CUDA, and GPU visibility.
 
 ```bash
 python --version
@@ -44,13 +44,13 @@ python -c "import torch; print('torch:', torch.__version__); print('CUDA availab
 
 ## 2. Software Sanity Check
 
-- [ ] Run the normal test suite.
+- [X] Run the normal test suite.
 
 ```bash
 python -m pytest
 ```
 
-- [ ] Run compile/import checks.
+- [X] Run compile/import checks.
 
 ```bash
 python -m compileall src scripts tests
@@ -62,7 +62,7 @@ python -m compileall src scripts tests
 
 ## 3. Prove Schema 2.0 Before Touching Hardware
 
-- [ ] Validate the current wheel-velocity fixtures.
+- [X] Validate the current wheel-velocity fixtures.
 
 ```bash
 python scripts/validate_vla_dataset.py \
@@ -70,7 +70,7 @@ python scripts/validate_vla_dataset.py \
     --dataset
 ```
 
-- [ ] Confirm the intended physical action contract is:
+- [X] Confirm the intended physical action contract is:
 
 ```text
 [left_wheel_velocity_mps, right_wheel_velocity_mps]
@@ -89,6 +89,24 @@ python scripts/collect_rover_dataset.py \
     --config configs/teleop_collection.yaml \
     --preflight-only
 ```
+
+===============================================
+   SEEING-EYE ROVER DATA COLLECTION
+===============================================
+
+Configuration       FAIL      session.operator is empty; telemetry_fields is empty -- list only the rover state fields it actually reports (hardware question 13)
+Output directory    PASS      datasets/raw/teleop
+Front-left camera   FAIL      no adapter configured -- see docs/teleop_collection.md (open hardware questions)
+Front-right camera  OPTIONAL  not configured (optional)
+Robot telemetry     FAIL      no adapter configured -- see docs/teleop_collection.md (open hardware questions)
+Teleop input        FAIL      no adapter configured -- see docs/teleop_collection.md (open hardware questions)
+Motor connection    FAIL      no adapter configured -- see docs/teleop_collection.md (open hardware questions)
+Disk space          PASS      202.7 GB free
+
+NOT READY -- collection is blocked until every required row is PASS
+
+Collection blocked. Fix every FAIL row above, then run again.
+
 
 - [ ] Record every `FAIL` row.
 
@@ -117,11 +135,51 @@ telemetry_fields empty
 ros2 node list
 ```
 
+/joy_linux_node
+/odrive_driver
+/robot_state_publisher
+/rviz
+/sllidar_node
+/stereo_camera
+/teleop_data_logger
+/teleop_twist_joy_node
+/transform_listener_impl_aaab250004a0
+/twist_mux
+
+
 - [ ] List ROS2 topics.
 
 ```bash
 ros2 topic list
 ```
+
+/camera/left/image_raw
+/camera/right/image_raw
+/clicked_point
+/cmd_vel
+/cmd_vel_joy
+/cmd_vel_nav
+/diagnostics
+/goal_pose
+/initialpose
+/joint_states
+/joy
+/joy/set_feedback
+/odrive/left/encoder_count
+/odrive/left/position
+/odrive/left/velocity
+/odrive/right/encoder_count
+/odrive/right/position
+/odrive/right/velocity
+/parameter_events
+/robot_description
+/rosout
+/scan
+/tf
+/tf_static
+
+ODrive telemetry is 20Hz
+Video Data is XXX
 
 - [ ] Save both lists.
 
@@ -135,6 +193,8 @@ ros2 topic list > rover_topics.txt
 ```bash
 ros2 topic list | grep -Ei "motor|wheel|drive|cmd|velocity|odom|encoder|odrive|imu|camera|image|telemetry"
 ```
+
+ros2 topic list | grep -Ei "motor|wheel|drive|cmd|velocity|odom|encoder|odrive|imu|camera|image|telemetry"
 
 **Pass condition:** ROS2 graph is visible and likely motor/camera/IMU/telemetry interfaces are identified.
 
