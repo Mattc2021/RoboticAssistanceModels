@@ -46,11 +46,13 @@ ROVER_EPISODE_SCHEMA_VERSION):
                              an original absolute timestamp may be kept
                              separately as provenance metadata if needed later
 
-Schema 2.0 (current): the action is RoverAction = [left_wheel_velocity_mps,
-right_wheel_velocity_mps], in meters/second -- the same quantity the rover's
-own motor-driver ROS2 node already accepts before it converts to ODrive
-turns/second internally. Nothing below that boundary (turns/second, PWM,
-current, torque) is exposed here. Schema 1.0 (legacy): the action is
+Schema 2.0 (current): the learned action is RoverAction =
+[left_wheel_velocity_mps, right_wheel_velocity_mps], in meters/second.
+The currently observed physical ROS2 command interface is body-space Twist
+(/cmd_vel); therefore a verified hardware/control adapter must translate
+between canonical wheel m/s and the rover's actual command interface. Nothing
+below the canonical boundary (ODrive turns/second, PWM, current, torque) is
+exposed here. Schema 1.0 (legacy): the action is
 LegacyVelocityAction = [linear_velocity_mps, angular_velocity_radps]. Legacy
 episodes are never reinterpreted, and 1.0 and 2.0 episodes must not be mixed
 in one training dataset.
@@ -140,10 +142,10 @@ class RoverState:
 @dataclass
 class RoverAction:
     """Schema 2.0 action: a_t = [left_wheel_velocity_mps, right_wheel_velocity_mps]
-    in meters/second -- the same command the rover's motor-driver ROS2 node
-    accepts before it converts to ODrive turns/second. Nothing lower-level
-    (turns/second, PWM, current, torque) is allowed into this contract; that
-    conversion is the motor-driver node's job, not the VLA/dataset layer's.
+    in meters/second. The real rover currently exposes body-space Twist at
+    /cmd_vel, so a verified adapter may be required between this canonical
+    action and the motor-driver interface. Turns/second, PWM, current, and
+    torque remain below this contract and are never emitted by the VLA.
     """
 
     left_wheel_velocity_mps: float
@@ -258,26 +260,3 @@ class RoverEpisodeMetadata:
 
 
 @dataclass
-class RoverEpisode:
-    """One demonstration: a task, its steps in temporal order, and metadata."""
-
-    episode_id: str
-    task: RoverTask
-    steps: list[RoverStep]
-    metadata: RoverEpisodeMetadata
-
-    def __post_init__(self) -> None:
-        if not self.episode_id:
-            raise ValueError("RoverEpisode.episode_id must be non-empty")
-        if self.metadata.episode_id != self.episode_id:
-            raise ValueError(
-                f"episode_id mismatch: RoverEpisode={self.episode_id!r} "
-                f"metadata={self.metadata.episode_id!r}"
-            )
-        expected = ACTION_CLASS_BY_SCHEMA[self.metadata.schema_version]
-        wrong = [i for i, step in enumerate(self.steps) if not isinstance(step.action, expected)]
-        if wrong:
-            raise ValueError(
-                f"schema {self.metadata.schema_version} episode requires {expected.__name__} actions; "
-                f"steps {wrong[:5]} do not match"
-            )
