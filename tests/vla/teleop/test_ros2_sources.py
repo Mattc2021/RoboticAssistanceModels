@@ -23,6 +23,7 @@ from vla.teleop.ros2_sources import (
     SignCandidate,
     _CacheEntry,
     _estimate_rate_hz,
+    all_generations_advanced,
     apply_diagnostic_sign_candidate,
     extract_scalar,
     header_stamp_to_seconds,
@@ -382,3 +383,9 @@ def test_cache_entry_generation_increments_in_fake_bridge():
     bridge.push("k", timestamp_s=2.0, value="b", received_at_s=2.0)
     second = bridge.latest("k")
     assert second.generation == first.generation + 1
+
+def test_all_generations_must_advance_before_new_odrive_snapshot():
+    assert all_generations_advanced((1, 1, 1), None) is True
+    assert all_generations_advanced((2, 2, 2), (1, 1, 1)) is True
+    assert all_generations_advanced((2, 1, 2), (1, 1, 1)) is False
+    assert all_generations_advanced((1, 1, 1), (1, 1, 1)) is False
