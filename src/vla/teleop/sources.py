@@ -182,6 +182,33 @@ class UnconfiguredMotorSink(MotorCommandSink):
         return None
 
 
+class NoFeedbackMotorSink(MotorCommandSink):
+    """Physical-collection sentinel for a rover that exposes no accepted/applied
+    command feedback topic.
+
+    This is intentionally NOT a command transport: preflight passes because
+    collection is read-only and may legitimately fall back to the
+    operator-requested command stream, while send() always raises so this
+    repository cannot accidentally move the rover through this object.
+    """
+
+    def __init__(self, name: str = "motor_controller"):
+        self.name = name
+
+    def preflight(self) -> SourceStatus:
+        return SourceStatus(
+            self.name,
+            ok=True,
+            detail="no accepted-command feedback configured; recording operator-requested commands only",
+        )
+
+    def send(self, command: Mapping[str, float]) -> None:
+        raise RuntimeError("NoFeedbackMotorSink is read-only; refusing to send motor commands")
+
+    def read_accepted(self) -> Optional[CommandSample]:
+        return None
+
+
 # --- replay / mock sources (tests and dry runs; no hardware) ----------------
 
 
