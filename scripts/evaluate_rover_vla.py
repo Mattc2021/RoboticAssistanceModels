@@ -1,13 +1,11 @@
 """Evaluate a trained rover SmolVLA checkpoint against held-out episodes.
 
-LEGACY: compares schema 1.0 velocity predictions only.
-TODO(VLA): Compare schema 2.0 wheel-velocity predictions. Blocked on the same validated
-# physical teleop episodes as train_rover_vla.py.
+Supports both persisted action schemas:
+- schema 1.0: [linear_velocity_mps, angular_velocity_radps]
+- schema 2.0: [left_wheel_velocity_mps, right_wheel_velocity_mps]
 
-Loads the checkpoint fresh (a genuinely separate process from training, the
-same "fresh reload" guarantee Day 6.0 established), compares its predicted
-[v, omega] against the recorded expert action for the same observation
-frame, and writes a failure-analysis CSV categorizing disagreements.
+The action semantics are read from rover_dataset_metadata.yaml rather than
+inferred from vector length.
 
 Usage:
     python scripts/evaluate_rover_vla.py \\
@@ -50,6 +48,7 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
 
     from vla.config import load_vla_config, select_device
+    from vla.lerobot_writer import read_dataset_metadata
     from vla.policy import reload_policy_for_inference
 
     config = load_vla_config()
@@ -72,9 +71,25 @@ def main() -> int:
     # No delta_timestamps here on purpose: evaluation compares against the
     # single recorded action per frame, not an action chunk.
     dataset = LeRobotDataset(args.repo_id, root=args.dataset_root, episodes=eval_indices)
-    print(f"Eval episodes: {len(eval_indices)}   Frames: {dataset.num_frames}\n")
+    dataset_metadata = read_dataset_metadata(args.dataset_root)
+    action_fields = tuple(dataset_metadata.get("action_fields") or ())
+    schema_version = str(dataset_metadata.get("schema_version"))
+    print(f"Eval episodes: {len(eval_indices)}   Frames: {dataset.num_frames}")
+    print(f"Schema: {schema_version}   Actions: {action_fields}\n")
 
-    summary, per_frame_rows = evaluate_offline(policy, preprocessor, dataset, device, batch_size=args.batch_size)
+    try:
+        summary, per_frame_rows = evaluate_offline(
+            policy,
+            preprocessor,
+            dataset,
+            device,
+            action_fields=action_fields,
+            schema_version=schema_version,
+            batch_size=args.batch_size,
+        )
+    except ValueError as exc:
+        print(f"Evaluation configuration error: {exc}")
+        return 1
     write_summary(summary, output / "summary.json")
     write_failure_analysis_csv(per_frame_rows, output / "failure_analysis.csv")
 
@@ -86,12 +101,21 @@ def main() -> int:
 
     print(f"Frames evaluated: {summary.num_frames}")
     print(f"Finite-action rate: {summary.finite_action_rate:.3f}")
-    print(f"MAE linear_velocity_mps: {summary.mae_linear_velocity:.4f}")
-    print(f"MAE angular_velocity_radps: {summary.mae_angular_velocity:.4f}")
-    print(f"Turn-direction agreement: {summary.turn_direction_agreement:.3f}")
+    if summary.mae_left_wheel_velocity is not None:
+        print(f"MAE left_wheel_velocity_mps: {summary.mae_left_wheel_velocity:.4f}")
+        print(f"MAE right_wheel_velocity_mps: {summary.mae_right_wheel_velocity:.4f}")
+        print(f"Steering-direction agreement: {summary.steering_direction_agreement:.3f}")
+        if summary.straight_motion_agreement is not None:
+            print(f"Straight-motion agreement: {summary.straight_motion_agreement:.3f}")
+    else:
+        print(f"MAE linear_velocity_mps: {summary.mae_linear_velocity:.4f}")
+        print(f"MAE angular_velocity_radps: {summary.mae_angular_velocity:.4f}")
+        print(f"Turn-direction agreement: {summary.turn_direction_agreement:.3f}")
     print(f"Motion-category (forward/reverse/stop) agreement: {summary.motion_category_agreement:.3f}")
     if summary.stop_accuracy is not None:
         print(f"Stop accuracy (on expert-stop frames): {summary.stop_accuracy:.3f}")
+    if summary.reverse_accuracy is not None:
+        print(f"Reverse accuracy (on expert-reverse frames): {summary.reverse_accuracy:.3f}")
     print(f"Mean action magnitude error: {summary.mean_action_magnitude_error:.4f}")
     if summary.mean_action_smoothness is not None:
         print(f"Mean action smoothness (consecutive-frame delta): {summary.mean_action_smoothness:.4f}")
