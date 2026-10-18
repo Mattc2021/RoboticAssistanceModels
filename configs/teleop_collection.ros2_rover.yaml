@@ -1,0 +1,85 @@
+# TEMPLATE for the real rover's ROS2 configuration. NOT used by any test, and
+# not loaded by default -- pass it explicitly:
+#
+#   python scripts/collect_rover_dataset.py --config configs/teleop_collection.ros2_rover.yaml --preflight-only
+#
+# configs/teleop_collection.yaml (the default) is deliberately left as the
+# ROS-free "unconfigured" template: the test suite copies/mutates that exact
+# file, and normal `pytest` must never require a ROS2 installation (see
+# docs/teleop_collection.md's "Physical ROS2 data path" section). This file
+# is where the real rover's ROS2 topic names belong instead.
+#
+# Everything marked CONFIRMED below comes from the first observed ROS2 graph
+# during rover integration (joystick -> teleop_twist_joy -> /cmd_vel_joy ->
+# twist_mux -> /cmd_vel -> odrive_driver). Everything marked NOT YET CONFIRMED
+# is left blank on purpose -- do not fill it with a guess; see
+# docs/teleop_collection.md's "Open hardware questions".
+
+session:
+  raw_root: datasets/raw/teleop
+  operator: ""                  # REQUIRED FOR FIRST CONTACT
+  min_free_disk_gb: 5.0
+  camera_queue_size: 8
+  ros2_node_name: teleop_data_logger_bridge   # OPTIONAL: rclpy node name for the shared bridge
+
+# Source types now include three ROS2 adapters (src/vla/teleop/ros2_sources.py):
+#   ros2_image   -- sensor_msgs/Image camera topic (cameras only)
+#   ros2_odrive  -- 6 raw ODrive telemetry topics, one per field (robot_telemetry only)
+#   ros2_twist   -- geometry_msgs/Twist command topic, reported as operator_requested (teleop_input only)
+sources:
+  front_left:
+    type: ros2_image
+    topic: ""                   # NOT YET CONFIRMED: exact front-left camera topic (hardware questions 9-11)
+  front_right:
+    type: ros2_image
+    optional: true
+    topic: ""                   # NOT YET CONFIRMED: exact front-right camera topic (hardware questions 9-11)
+  robot_telemetry:
+    type: ros2_odrive
+    message_type: std_msgs/Float32   # NOT YET CONFIRMED: adjust if the real topics use a different std_msgs type
+    topics:                     # NOT YET CONFIRMED: ODrive raw telemetry topic per field (hardware question 6)
+      left_encoder_count: ""
+      right_encoder_count: ""
+      left_position_turns: ""
+      right_position_turns: ""
+      left_velocity_turns_s: ""
+      right_velocity_turns_s: ""
+  teleop_input:
+    type: ros2_twist
+    topic: /cmd_vel_joy          # CONFIRMED: observed operator_requested_twist topic (joystick -> teleop_twist_joy)
+  motor_controller:
+    type: unconfigured           # REQUIRED FOR FIRST CONTACT: accepted-velocity feedback is not confirmed (hardware question 5);
+                                  # this stays unconfigured until a motor_controller adapter exists -- /cmd_vel is NOT
+                                  # proven to be "controller_accepted" (it is only the selected twist_mux output).
+
+# Raw ODrive telemetry field names (never renamed to wheel_velocity_mps here -- see
+# src/vla/teleop/ros2_sources.py:ODRIVE_FIELD_NAMES and the m/s-conversion TODO in that file).
+telemetry_fields:
+  - left_encoder_count
+  - right_encoder_count
+  - left_position_turns
+  - right_position_turns
+  - left_velocity_turns_s
+  - right_velocity_turns_s
+
+# These are body-space Twist fields (linear.x, angular.z) from /cmd_vel_joy, NOT the schema
+# 2.0 wheel-velocity action. Recording this config as-is does NOT make an episode promotable
+# to schema 2.0 -- src/vla/converters/teleop.py's wheel_velocity_action_mapping requires raw
+# command_fields left_wheel_velocity_mps/right_wheel_velocity_mps, which no confirmed ROS2
+# topic provides yet (see docs/teleop_collection.md's "Physical ROS2 data path"). This config
+# is for read-only hook verification, not for collecting training data.
+command_fields:
+  - linear_velocity_mps
+  - angular_velocity_radps
+
+estop:
+  available: false              # REQUIRED FOR FIRST CONTACT: must stay false until a safety-owner-reviewed ESTOP exists
+
+alignment:
+  state_tolerance_s: 0.05
+  command_tolerance_s: 0.05
+  camera_tolerance_s: 0.02
+  min_usable_frames: 10
+
+# NOT YET CONFIRMED (hardware question 4) -- left null on purpose.
+wheel_velocity_bounds: null

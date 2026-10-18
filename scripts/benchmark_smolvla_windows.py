@@ -41,6 +41,7 @@ import psutil
 import yaml
 
 from vla.benchmark import (
+    BENCHMARK_PHASES,
     GPU_SAMPLE_FIELDS,
     SYSTEM_SAMPLE_FIELDS,
     HardwareMonitor,
@@ -50,8 +51,10 @@ from vla.benchmark import (
     ensure_output_dir,
     format_terminal_report,
     mean_peak,
+    prepare_batch,
     query_nvidia_smi,
     reset_cuda_peak_stats,
+    run_timed_calls,
     samples_for_phases,
     summarize_cpu_phase,
     summarize_gpu_phase,
@@ -61,11 +64,6 @@ from vla.benchmark import (
 from vla.config import load_vla_config, select_device
 from vla.environment import _current_git_commit
 from vla.policy import reload_policy_for_inference
-
-ALL_PHASES = (
-    "baseline", "model_loaded", "select_action_warmup", "select_action",
-    "predict_action_chunk_warmup", "predict_action_chunk",
-)
 
 
 def parse_args() -> argparse.Namespace:
@@ -85,49 +83,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--label", default=None, help="Free-form run label, e.g. rover_finetuned_orin -- stored in summary.json, no effect on behavior")
     parser.add_argument("--output", type=Path, default=ROOT / "outputs" / "vla" / "benchmarks" / "smolvla_windows")
     return parser.parse_args()
-
-
-def prepare_batch(sample: dict, device, preprocessor) -> dict:
-    """Builds the single fixed batch used for every timed call. Runs once,
-    outside any timed section (Task 9) -- no disk/image loading is ever
-    inside the inference loop below."""
-    batch = {}
-    for key, value in sample.items():
-        if hasattr(value, "to"):
-            batch[key] = value.unsqueeze(0).to(device)
-        else:
-            batch[key] = [value]
-    return preprocessor(batch)
-
-
-def _is_finite(tensor) -> bool:
-    import torch
-
-    return bool(torch.isfinite(tensor).all().item())
-
-
-def run_timed_calls(call_fn, iterations: int, device, phase: str, monitor: HardwareMonitor):
-    """`iterations` timed calls to call_fn(), CUDA-synchronized immediately
-    before and after each one (Task 12). Returns (latencies_ms, shapes,
-    finite_flags); never includes warmup calls."""
-    import torch
-
-    monitor.set_phase(phase)
-    latencies_ms: list[float] = []
-    shapes: list[tuple] = []
-    finite_flags: list[bool] = []
-    for _ in range(iterations):
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
-        start = time.perf_counter()
-        with torch.inference_mode():
-            output = call_fn()
-        if device.type == "cuda":
-            torch.cuda.synchronize(device)
-        latencies_ms.append((time.perf_counter() - start) * 1000.0)
-        shapes.append(tuple(output.shape))
-        finite_flags.append(_is_finite(output))
-    return latencies_ms, shapes, finite_flags
 
 
 def main() -> int:
@@ -175,6 +130,10 @@ def main() -> int:
     time.sleep(args.baseline_seconds)
 
     # --- Load model -----------------------------------------------------------
+    # A distinct "model_loading" phase, set BEFORE the load call starts, so a
+    # multi-second load is never silently counted as baseline idle time in
+    # the hardware samples (Task 16).
+    monitor.set_phase("model_loading")
     reset_cuda_peak_stats(device)
     print("\nLoading SmolVLA...")
     policy, preprocessor, postprocessor, load_time_s = reload_policy_for_inference(args.checkpoint, device)
@@ -330,7 +289,7 @@ def main() -> int:
             "gpu_temperature_c": mean_peak(combined_gpu_rows, "gpu_temperature_c"),
             "by_phase": {
                 phase: {"gpu": summarize_gpu_phase(monitor.gpu_samples, phase), "cpu": summarize_cpu_phase(monitor.system_samples, phase)}
-                for phase in ALL_PHASES
+                for phase in BENCHMARK_PHASES
             },
         },
         **summary_sections,

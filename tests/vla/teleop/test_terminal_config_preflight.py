@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from vla.teleop.config import TeleopConfigError, load_teleop_config
+from vla.teleop.config import CAMERA_TYPES, TeleopConfigError, _TELEMETRY_TYPES, _COMMAND_TYPES, load_teleop_config
+from vla.teleop.ros2_sources import ODRIVE_FIELD_NAMES, Ros2NotAvailableError
 from vla.teleop.schemas import EventType
 from vla.teleop.session import CollectionConfig, CollectionSession, SourceSet, run_preflight, write_session_summary
 from vla.teleop.sources import (
@@ -185,9 +186,9 @@ def test_unknown_camera_type_is_rejected(tmp_path):
         load_teleop_config(path)
 
 
-def test_telemetry_source_cannot_claim_a_real_transport(tmp_path):
+def test_telemetry_source_cannot_claim_an_unimplemented_transport(tmp_path):
     path = _write_config(tmp_path, lambda raw: raw["sources"]["robot_telemetry"].update(type="serial"))
-    with pytest.raises(TeleopConfigError, match="only 'unconfigured'"):
+    with pytest.raises(TeleopConfigError, match="not one of"):
         load_teleop_config(path)
 
 
@@ -200,6 +201,102 @@ def test_missing_source_block_is_rejected(tmp_path):
 def test_missing_config_file_is_rejected(tmp_path):
     with pytest.raises(TeleopConfigError, match="not found"):
         load_teleop_config(tmp_path / "nope.yaml")
+
+
+# --- ROS2 source types ---------------------------------------------------------
+
+
+def test_ros2_types_are_registered():
+    assert "ros2_image" in CAMERA_TYPES
+    assert "ros2_odrive" in _TELEMETRY_TYPES
+    assert "ros2_twist" in _COMMAND_TYPES
+
+
+def test_ros2_image_camera_without_topic_is_rejected(tmp_path):
+    path = _write_config(tmp_path, lambda raw: raw["sources"]["front_left"].update(type="ros2_image"))
+    with pytest.raises(TeleopConfigError, match="topic"):
+        load_teleop_config(path)
+
+
+def test_ros2_odrive_telemetry_without_full_topic_set_is_rejected(tmp_path):
+    def mutate(raw):
+        raw["sources"]["robot_telemetry"].update(type="ros2_odrive", topics={"left_encoder_count": "/odrive/left/enc"})
+    path = _write_config(tmp_path, mutate)
+    with pytest.raises(TeleopConfigError, match="topics must list"):
+        load_teleop_config(path)
+
+
+def test_ros2_twist_command_without_topic_is_rejected(tmp_path):
+    path = _write_config(tmp_path, lambda raw: raw["sources"]["teleop_input"].update(type="ros2_twist"))
+    with pytest.raises(TeleopConfigError, match="topic"):
+        load_teleop_config(path)
+
+
+def test_ros2_twist_command_with_topic_fails_clearly_without_ros2_installed(tmp_path):
+    try:
+        import rclpy  # noqa: F401
+        pytest.skip("rclpy is actually installed on this machine; this path is not exercised")
+    except ImportError:
+        pass
+    path = _write_config(tmp_path, lambda raw: raw["sources"]["teleop_input"].update(type="ros2_twist", topic="/cmd_vel_joy"))
+    with pytest.raises(Ros2NotAvailableError):
+        load_teleop_config(path)
+
+
+def test_ros2_odrive_telemetry_with_full_topic_set_fails_clearly_without_ros2_installed(tmp_path):
+    try:
+        import rclpy  # noqa: F401
+        pytest.skip("rclpy is actually installed on this machine; this path is not exercised")
+    except ImportError:
+        pass
+
+    def mutate(raw):
+        raw["sources"]["robot_telemetry"].update(type="ros2_odrive", topics={f: f"/odrive/{f}" for f in ODRIVE_FIELD_NAMES})
+    path = _write_config(tmp_path, mutate)
+    with pytest.raises(Ros2NotAvailableError):
+        load_teleop_config(path)
+
+
+def test_default_config_never_touches_ros2(tmp_path):
+    # Loading the ROS-free default template must not require rclpy at all.
+    loaded = load_teleop_config(_write_config(tmp_path))
+    assert loaded.ros2_bridge is None
+
+
+def test_collect_rover_dataset_cli_fails_cleanly_on_ros2_config_without_rclpy(tmp_path, capsys):
+    """scripts/collect_rover_dataset.py must report a readable error and exit 2 for a
+    ros2_*-typed config on a machine without rclpy, not crash with a raw traceback
+    (the bug this test catches: Ros2NotAvailableError is a RuntimeError, not a
+    TeleopConfigError, and was originally left uncaught in main())."""
+    try:
+        import rclpy  # noqa: F401
+        pytest.skip("rclpy is actually installed on this machine; this path is not exercised")
+    except ImportError:
+        pass
+
+    import importlib.util
+    import sys
+
+    def mutate(raw):
+        raw["sources"]["front_left"].update(type="ros2_image", topic="/camera/left/image_raw")
+        raw["session"]["operator"] = "tester"
+        raw["telemetry_fields"] = ["x"]
+    path = _write_config(tmp_path, mutate)
+
+    script_path = Path("scripts/collect_rover_dataset.py").resolve()
+    spec = importlib.util.spec_from_file_location("collect_rover_dataset", script_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    old_argv = sys.argv
+    try:
+        sys.argv = ["collect_rover_dataset.py", "--config", str(path), "--preflight-only"]
+        exit_code = module.main()
+    finally:
+        sys.argv = old_argv
+
+    assert exit_code == 2
+    assert "ROS2 CONFIGURATION ERROR" in capsys.readouterr().out
 
 
 def test_mock_motor_declared_in_config_is_mock_sink(tmp_path):

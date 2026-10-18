@@ -92,20 +92,56 @@ FORBIDDEN_IMPORT_PREFIXES = (
 
 def test_no_lidar_sdk_import_anywhere_under_src_vla():
     """Static guard: nothing under src/vla/ (recursively -- includes
-    converters/, sim/) imports a LiDAR SDK, ROS client library, the
+    converters/, sim/) imports a LiDAR SDK, ROS1 client library, the
     navigation package, or a raw serial/motor-driver library. The RPLIDAR
     model name string ('slamtec_rplidar_c1') legitimately appears as config
     data in hardware.py/tests -- this only flags an actual import
-    statement."""
+    statement.
+
+    `src/vla/teleop/ros2_sources.py` is the one deliberate, documented
+    exception to the rclpy prefix: it is the sole module allowed to import
+    rclpy/ROS2 message packages, and only lazily (inside functions/methods,
+    never at module scope -- see its own module docstring and
+    test_ros2_sources.py's "module imports without ROS2 installed" test).
+    It reads camera/telemetry/joystick/twist topics for teleop data
+    collection; it does not touch LiDAR, IMU, navigation, or raw serial
+    motor control, and the guard below still enforces that for this file
+    too."""
     vla_src = Path(__file__).resolve().parents[2] / "src" / "vla"
+    ros2_exception_path = vla_src / "teleop" / "ros2_sources.py"
     offending = []
     for py_file in vla_src.rglob("*.py"):
         text = py_file.read_text(encoding="utf-8")
+        allowed_here = ("import rclpy", "from rclpy") if py_file == ros2_exception_path else ()
         for line in text.splitlines():
             stripped = line.strip()
             if any(stripped.startswith(prefix) for prefix in FORBIDDEN_IMPORT_PREFIXES):
+                if stripped.startswith(allowed_here):
+                    continue
                 offending.append(f"{py_file.relative_to(vla_src)}: {stripped}")
     assert offending == []
+
+
+def test_ros2_sources_module_never_imports_rclpy_at_module_scope():
+    """The guard test above allows rclpy imports only in ros2_sources.py,
+    trusting that they are lazy (function-scoped). This confirms that trust
+    with a real AST check rather than just a comment -- a module-level
+    `import rclpy` would make the whole teleop package fail to import on
+    every non-ROS dev machine, which is exactly what the lazy-import design
+    exists to avoid."""
+    import ast
+
+    path = Path(__file__).resolve().parents[2] / "src" / "vla" / "teleop" / "ros2_sources.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    module_level_names = []
+    for node in tree.body:  # tree.body is only module-level statements, not nested ones
+        if isinstance(node, ast.Import):
+            module_level_names.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module_level_names.append(node.module)
+    forbidden = {"rclpy", "sensor_msgs", "sensor_msgs.msg", "geometry_msgs", "geometry_msgs.msg",
+                "std_msgs", "std_msgs.msg", "cv_bridge"}
+    assert not (forbidden & set(module_level_names))
 
 
 def test_lerobot_adapter_frames_never_contain_a_lidar_key():

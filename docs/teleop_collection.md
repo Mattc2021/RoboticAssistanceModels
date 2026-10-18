@@ -22,9 +22,87 @@ interfaces are placeholders until the hardware team answers the questions in
 | Training-data manifest | `scripts/build_teleop_manifest.py` | tested; filters to `source == "teleop"` by default |
 | Physical-data EDA | `scripts/run_physical_teleop_eda.py` | tested on synthetic stand-in data; refuses to run on non-teleop episodes |
 | Software pipeline fixtures (NOT physical data) | `tests/vla/fixtures/wheel_velocity_fixtures/` (`scripts/_gen_wheel_velocity_fixture.py`) | 5 schema 2.0 `synthetic_fixture` episodes; proven through a real SmolVLA forward pass |
+| ROS2 adapters (read-only hooks) | `src/vla/teleop/ros2_sources.py` | camera/ODrive-telemetry/Twist-command adapters over one shared bridge; unit-tested without ROS2 installed; see "Physical ROS2 data path" below |
+| ROS2 diagnostic (read-only) | `scripts/check_ros2_rover_interfaces.py` | reports publisher/sample status per topic; never publishes |
+| Real-rover config template | `configs/teleop_collection.ros2_rover.yaml` | NOT the default config; fills in confirmed topics, leaves unconfirmed ones blank |
 
 Raw data goes to `datasets/raw/teleop/<session_id>/`. It is gitignored and never modified after
 it is written.
+
+## Physical ROS2 data path (read-only hooks -- not yet promotable to schema 2.0)
+
+`src/vla/teleop/ros2_sources.py` adds real ROS2 adapters (`Ros2CameraSource`, `Ros2OdriveTelemetrySource`,
+`Ros2TwistCommandSource`) behind one shared `Ros2TeleopBridge` (one rclpy node, one executor/spin
+thread). They are read-only: this repository still never publishes a ROS2 message. The goal of
+this layer is moving preflight substantially closer to READY against the real rover, not motor
+control, and it does not by itself make any episode promotable to schema 2.0 -- see "Remaining
+blockers" below.
+
+**CONFIRMED HOOKS** (observed on the real rover's ROS2 graph):
+
+- `/cmd_vel_joy` (`geometry_msgs/Twist`) -- the joystick's requested command, after
+  `teleop_twist_joy`, before `twist_mux`. Read by `Ros2TwistCommandSource`, always reported as
+  `operator_requested` (never `controller_accepted` -- see "Raw command semantics" below).
+- `/cmd_vel` (`geometry_msgs/Twist`) -- `twist_mux`'s selected output. Readable the same way, but
+  NOT wired into collection as `teleop_input`: it is the input to `odrive_driver`, not confirmed
+  proof of what the controller actually applied (see below). Diagnostic use only, via
+  `scripts/check_ros2_rover_interfaces.py`.
+- `/joy` (`sensor_msgs/Joy`) and `/joint_states` (`sensor_msgs/JointState`) -- diagnostic-only,
+  read via the same bridge, not part of the 4-slot collection pipeline.
+
+**NOT YET CONFIRMED** (left blank in `configs/teleop_collection.ros2_rover.yaml`, never guessed):
+
+- The front-left/front-right camera topics and exact `sensor_msgs/Image` encoding (hardware
+  questions 9-11). `Ros2CameraSource` decodes `rgb8`/`bgr8`/`rgba8`/`bgra8`/`mono8` directly and
+  falls back to `cv_bridge` for anything else, but the real topic names and encoding are unknown.
+- The 6 raw ODrive telemetry topics (`left/right_encoder_count`, `left/right_position_turns`,
+  `left/right_velocity_turns_s`) and their message type (hardware question 6). `std_msgs/Float32`
+  is a placeholder in the template config, not a confirmed fact.
+- Whether `odrive_driver` publishes an accepted/applied command back at all (hardware question
+  5) -- `/cmd_vel` is only known to be `twist_mux`'s *selected* output, not proof the motor
+  controller applied it or applied it unmodified. Until a real accepted-command topic is
+  confirmed, no source reports `kind="controller_accepted"`.
+- The `odrive_driver` <-> ODrive wiring, sign convention, and gear ratio/wheel diameter needed
+  for the `turns_per_second -> m/s` conversion (hardware questions 4, 6) -- see the `TODO(HARDWARE)`
+  comment directly above `apply_diagnostic_sign_candidate` in `ros2_sources.py`, which documents
+  the formula without implementing it.
+
+**Diagnostic command** (read-only; never publishes):
+
+```bash
+python scripts/check_ros2_rover_interfaces.py --wait-seconds 3
+# add --odrive-topic field=/topic/name (repeatable) once ODrive topics are confirmed
+# add --sign-check to also print the diagnostic left/right sign-candidate table
+```
+
+It reports, per topic: whether a publisher was seen, whether a sample arrived within the wait
+window, and a short decoded summary. It never feeds its sign-candidate table back into stored
+data or promotion -- that function (`apply_diagnostic_sign_candidate`) exists only for this
+script.
+
+**Raw command semantics**: every command sample this layer records is labelled
+`kind="operator_requested"`, matching `CommandSample`'s existing contract
+(`src/vla/teleop/sources.py`) -- it is what the operator asked for, not what the motor
+controller did. This is unchanged from before ROS2 integration; it just now has a real source
+instead of `UnconfiguredTeleopCommandSource`.
+
+**Remaining blockers before any physical schema 2.0 `RoverEpisode` can be promoted**:
+
+1. Confirmed camera topics/encoding (NOT YET CONFIRMED above).
+2. Confirmed ODrive telemetry topics (NOT YET CONFIRMED above) -- `robot_telemetry` currently
+   can only report raw `turns`/`encoder_count` fields, not the five canonical `RoverState`
+   fields (hardware question 13 is unchanged by this work).
+3. The `turns_per_second -> m/s` conversion (gear ratio, wheel diameter, motor-vs-wheel turns --
+   hardware question 6) -- documented, not implemented; promotion from raw ODrive telemetry to
+   `left/right_wheel_velocity_mps` stays blocked until this is confirmed.
+4. A real `teleop_input` raw command stream that reports `left_wheel_velocity_mps`/
+   `right_wheel_velocity_mps` (today's confirmed `/cmd_vel_joy` is body-space
+   `linear_velocity_mps`/`angular_velocity_radps`, a different, non-wheel-velocity command
+   space) -- `wheel_velocity_action_mapping` will keep rejecting episodes recorded from
+   `configs/teleop_collection.ros2_rover.yaml` as-is, by design, until this exists.
+
+This is expected: the task behind this section was explicitly to get read-only hooks working
+and preflight closer to READY, not to claim schema 2.0 readiness.
 
 ## Control boundary
 

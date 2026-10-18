@@ -1,6 +1,22 @@
 """Loads configs/teleop_collection.yaml into typed objects and builds the
 source set. Unknown source types are rejected, never defaulted to a real
-transport."""
+transport.
+
+ROS2 source types (ros2_image / ros2_odrive / ros2_twist) share ONE
+Ros2TeleopBridge per config load (see vla.teleop.ros2_sources) -- the bridge
+is built lazily, only if a ros2_* source is actually configured, so loading
+the default (ros2-free) config never touches rclpy. The shared bridge is
+returned on LoadedTeleopConfig.ros2_bridge so a caller (e.g.
+scripts/collect_rover_dataset.py) can shut it down cleanly on exit; it is
+None whenever no ros2_* source was configured.
+
+configs/teleop_collection.yaml itself is intentionally left as the
+ROS-free "unconfigured" template -- the existing test suite copies/mutates
+that exact file as a safe-by-default example, and normal `pytest` must
+never require a ROS2 installation (see docs/teleop_collection.md's
+"Physical ROS2 data path" section). The real rover configuration lives in
+configs/teleop_collection.ros2_rover.yaml instead; only this loader's
+accepted-type vocabulary is shared between the two files."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,6 +26,13 @@ from typing import Any, Optional
 import yaml
 
 from vla.converters.teleop import TeleopAlignmentConfig
+from vla.teleop.ros2_sources import (
+    ODRIVE_FIELD_NAMES,
+    Ros2CameraSource,
+    Ros2OdriveTelemetrySource,
+    Ros2TeleopBridge,
+    Ros2TwistCommandSource,
+)
 from vla.teleop.session import CollectionConfig, SourceSet
 from vla.teleop.sources import (
     MockMotorSink,
@@ -24,10 +47,10 @@ from vla.validation import WheelVelocityActionBounds
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TELEOP_CONFIG = REPO_ROOT / "configs" / "teleop_collection.yaml"
 
-CAMERA_TYPES = ("unconfigured", "webcam_dev")
+CAMERA_TYPES = ("unconfigured", "webcam_dev", "ros2_image")
 MOTOR_TYPES = ("unconfigured", "mock")
-_TELEMETRY_TYPES = ("unconfigured",)
-_COMMAND_TYPES = ("unconfigured",)
+_TELEMETRY_TYPES = ("unconfigured", "ros2_odrive")
+_COMMAND_TYPES = ("unconfigured", "ros2_twist")
 
 
 class TeleopConfigError(ValueError):
@@ -42,6 +65,7 @@ class LoadedTeleopConfig:
     wheel_velocity_bounds: Optional[WheelVelocityActionBounds]
     source_types: dict[str, str]
     config_errors: list[str]
+    ros2_bridge: Optional[Ros2TeleopBridge] = None
 
 
 _WHEEL_VELOCITY_BOUNDS_FIELDS = (
@@ -71,15 +95,65 @@ def _source_block(raw: dict, name: str) -> dict:
     return block
 
 
-def _build_camera(name: str, block: dict):
+class _LazyBridge:
+    """Builds the one shared Ros2TeleopBridge on first use, not at config
+    load time -- loading a config that declares no ros2_* source must
+    never construct an rclpy node (or require rclpy to be installed)."""
+
+    def __init__(self, node_name: str):
+        self._node_name = node_name
+        self._bridge: Optional[Ros2TeleopBridge] = None
+
+    def get(self) -> Ros2TeleopBridge:
+        if self._bridge is None:
+            self._bridge = Ros2TeleopBridge(self._node_name)
+        return self._bridge
+
+    @property
+    def built(self) -> Optional[Ros2TeleopBridge]:
+        return self._bridge
+
+
+def _build_camera(name: str, block: dict, bridge_holder: _LazyBridge):
     kind = block["type"]
     if kind not in CAMERA_TYPES:
         raise TeleopConfigError(f"sources.{name}.type {kind!r} is not one of {CAMERA_TYPES}")
     if kind == "unconfigured":
         return UnconfiguredCameraSource(name, optional=bool(block.get("optional", False)))
+    if kind == "ros2_image":
+        topic = block.get("topic")
+        if not topic:
+            raise TeleopConfigError(f"sources.{name}.topic is required for type 'ros2_image'")
+        return Ros2CameraSource(name, bridge_holder.get(), topic, optional=bool(block.get("optional", False)),
+                                device_id=block.get("device_id"))
     source = WebcamDevCameraSource(name, index=int(block.get("device_index", 0)))
     source.optional = bool(block.get("optional", False))
     return source
+
+
+def _build_telemetry(name: str, block: dict, bridge_holder: _LazyBridge):
+    kind = block["type"]
+    if kind not in _TELEMETRY_TYPES:
+        raise TeleopConfigError(f"sources.{name}.type {kind!r} is not one of {_TELEMETRY_TYPES}")
+    if kind == "unconfigured":
+        return UnconfiguredRobotStateSource(name)
+    topics = block.get("topics")
+    if not isinstance(topics, dict) or any(f not in topics for f in ODRIVE_FIELD_NAMES):
+        raise TeleopConfigError(f"sources.{name}.topics must list a topic for every one of {ODRIVE_FIELD_NAMES}")
+    return Ros2OdriveTelemetrySource(name, bridge_holder.get(), topics,
+                                     msg_type_name=block.get("message_type", "std_msgs/Float32"))
+
+
+def _build_command(name: str, block: dict, bridge_holder: _LazyBridge):
+    kind = block["type"]
+    if kind not in _COMMAND_TYPES:
+        raise TeleopConfigError(f"sources.{name}.type {kind!r} is not one of {_COMMAND_TYPES}")
+    if kind == "unconfigured":
+        return UnconfiguredTeleopCommandSource(name)
+    topic = block.get("topic")
+    if not topic:
+        raise TeleopConfigError(f"sources.{name}.topic is required for type 'ros2_twist'")
+    return Ros2TwistCommandSource(name, bridge_holder.get(), topic)
 
 
 def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
@@ -93,25 +167,23 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
     telemetry_fields = tuple(raw.get("telemetry_fields") or ())
     command_fields = tuple(raw.get("command_fields") or ())
 
+    bridge_holder = _LazyBridge(node_name=str(session.get("ros2_node_name") or "teleop_data_logger_bridge"))
+
     source_types: dict[str, str] = {}
     front_left_block = _source_block(raw, "front_left")
     state_block = _source_block(raw, "robot_telemetry")
     command_block = _source_block(raw, "teleop_input")
     motor_block = _source_block(raw, "motor_controller")
-    if state_block["type"] not in _TELEMETRY_TYPES:
-        raise TeleopConfigError(f"sources.robot_telemetry.type {state_block['type']!r}: only 'unconfigured' is implemented")
-    if command_block["type"] not in _COMMAND_TYPES:
-        raise TeleopConfigError(f"sources.teleop_input.type {command_block['type']!r}: only 'unconfigured' is implemented")
     if motor_block["type"] not in MOTOR_TYPES:
         raise TeleopConfigError(f"sources.motor_controller.type {motor_block['type']!r} is not one of {MOTOR_TYPES}")
 
-    front_left = _build_camera("front_left", front_left_block)
+    front_left = _build_camera("front_left", front_left_block, bridge_holder)
     front_right = None
     if "front_right" in (raw.get("sources") or {}):
-        front_right = _build_camera("front_right", _source_block(raw, "front_right"))
+        front_right = _build_camera("front_right", _source_block(raw, "front_right"), bridge_holder)
 
-    state_src = UnconfiguredRobotStateSource("robot_telemetry")
-    command_src = UnconfiguredTeleopCommandSource("teleop_input")
+    state_src = _build_telemetry("robot_telemetry", state_block, bridge_holder)
+    command_src = _build_command("teleop_input", command_block, bridge_holder)
     motor_src = UnconfiguredMotorSink("motor_controller") if motor_block["type"] == "unconfigured" else MockMotorSink()
 
     for name, block in (("front_left", front_left_block), ("robot_telemetry", state_block),
@@ -163,6 +235,7 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
         wheel_velocity_bounds=_wheel_velocity_bounds_block(raw),
         source_types=source_types,
         config_errors=config_errors,
+        ros2_bridge=bridge_holder.built,
     )
 
 

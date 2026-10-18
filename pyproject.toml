@@ -7,8 +7,10 @@ requires-python = ">=3.10"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-m 'not vla_integration and not teleop_hardware'"
+addopts = "-m 'not vla_integration and not teleop_hardware and not jetson_hardware and not ros2_hardware'"
 markers = [
     "vla_integration: requires GPU/internet/SmolVLA download; run explicitly with `pytest -m vla_integration`",
     "teleop_hardware: requires a real camera/robot/teleop device; run explicitly with `pytest -m teleop_hardware`",
+    "jetson_hardware: requires a real NVIDIA Jetson with tegrastats/JetPack; run explicitly with `pytest -m jetson_hardware`",
+    "ros2_hardware: requires a real ROS2 graph (rclpy + the rover's nodes/topics); run explicitly with `pytest -m ros2_hardware`",
 ]

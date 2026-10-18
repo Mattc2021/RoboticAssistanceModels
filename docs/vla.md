@@ -715,3 +715,130 @@ Tests: `tests/vla/test_benchmark.py` (statistics, spike classification, nvidia-s
 hardware monitor, summary assembly -- no GPU needed) and
 `tests/vla/test_benchmark_integration.py` (`pytest -m vla_integration`, a real short run
 against whatever local checkpoint already exists).
+
+## SmolVLA Jetson benchmark
+
+`scripts/benchmark_smolvla_jetson.py` is the Jetson Orin Nano counterpart to
+`scripts/benchmark_smolvla_windows.py`, sharing as much logic as practical
+through `src/vla/benchmark.py` (latency/spike statistics, CSV writing, CUDA
+memory reporting, count validation, output-directory creation, and the
+`prepare_batch`/`run_timed_calls` inference-timing helpers are the exact
+same code on both platforms). What differs is only what genuinely differs
+between the platforms: Jetson has no `nvidia-smi` and no discrete GPU, so
+hardware sampling uses `tegrastats` instead.
+
+This is inference/deployment characterization only. It does not train or
+fine-tune SmolVLA, and it is read-only with respect to Jetson hardware
+configuration: it never changes `nvpmodel` mode, `jetson_clocks`, fan
+settings, thermal configuration, the CPU governor, GPU clocks, or swap, and
+never touches ROS, motors, or cameras. The first run on new hardware should
+be model-only -- no camera, Grounding DINO, ROS2, or motor workload running
+at the same time; add those as separate, later, intentional benchmarks.
+
+### Why tegrastats, not nvidia-smi
+
+Jetson has neither `nvidia-smi` nor a discrete GPU/VRAM -- CPU and GPU share
+one physical memory pool, and `tegrastats` is JetPack's own tool for
+GPU/CPU/power/temperature. The benchmark launches **one** long-running
+`tegrastats --interval <ms>` process (never one per inference call) and
+reads its stdout on a background thread, tagging every parsed line with
+whichever phase (`baseline`, `model_loading`, `model_loaded`,
+`select_action[_warmup]`, `predict_action_chunk[_warmup]`) was active when
+it arrived. If `tegrastats` cannot be found at `/usr/bin/tegrastats`,
+`/usr/local/bin/tegrastats`, or on `PATH`, the benchmark fails immediately
+with a clear configuration error -- it never fabricates GPU/power/
+temperature numbers. Parsing is tolerant: every field (RAM, swap, per-core
+CPU, `GR3D_FREQ`, `EMC_FREQ`, `cpu`/`gpu`/`soc*`/`tj` temperatures,
+`VDD_IN`/other power rails) is searched for independently via regex, so a
+JetPack version that renames or omits one field never breaks the rest of
+the line, and a field tegrastats did not report comes back `None`, never a
+fabricated `0`.
+
+### Unified memory
+
+Jetson has **one shared physical memory pool** for CPU and GPU. This
+benchmark never reports a fake "VRAM used" number. Instead, `summary.json`'s
+`memory` section reports system RAM (baseline, after model load, peak),
+process RSS (baseline, after load, peak), and PyTorch's own
+`torch.cuda.memory_allocated`/`memory_reserved` counters side by side, with
+an explicit `note` field stating: **Jetson RAM and CUDA allocations share
+the physical memory pool -- the `cuda_*` values are a diagnostic subset of
+system RAM, not additional memory on top of it.**
+
+### Running it (Linux/JetPack)
+
+```bash
+# Short test
+python scripts/benchmark_smolvla_jetson.py \
+    --checkpoint <checkpoint> \
+    --mode both \
+    --iterations 50 \
+    --warmup 5 \
+    --monitor-interval-ms 500 \
+    --label smolvla_base_orin_short \
+    --output outputs/vla/benchmarks/smolvla_base_orin_short
+
+# Full test
+python scripts/benchmark_smolvla_jetson.py \
+    --checkpoint <checkpoint> \
+    --mode both \
+    --iterations 500 \
+    --warmup 25 \
+    --monitor-interval-ms 500 \
+    --baseline-seconds 10 \
+    --loaded-idle-seconds 10 \
+    --label smolvla_base_orin \
+    --output outputs/vla/benchmarks/smolvla_base_orin
+```
+
+`<checkpoint>` is the same local checkpoint directory the Windows benchmark
+uses (from `scripts/vla_smoke_test.py --run` or `scripts/train_rover_vla.py`)
+-- the exact same command works unchanged for the current 6-action reference
+checkpoint and, later, a rover fine-tuned 2-action checkpoint, since the
+dataset/batch preparation is schema-agnostic (`--dataset-root` for a local
+LeRobot dataset). `nvpmodel -q` and `jetson_clocks --show` are read
+(never written) and recorded in `summary.json.platform` so the report
+states the actual tested power configuration, not an assumed one.
+
+Output: `summary.json`, `select_action_latency.csv`,
+`predict_action_chunk_latency.csv`, `jetson_samples.csv`, `system_samples.csv`,
+`benchmark_config.yaml` -- deliberately parallel to the Windows benchmark's
+output, with `jetson_samples.csv` in place of `gpu_samples.csv`.
+
+### Cross-platform comparison
+
+```bash
+python scripts/compare_benchmark_summaries.py \
+    --summary rtx_3090ti=outputs/vla/benchmarks/smolvla_3090ti/summary.json \
+    --summary orin_nano=outputs/vla/benchmarks/smolvla_orin_nano/summary.json
+```
+
+Compares only the metrics that genuinely mean the same thing on both
+platforms (latency percentiles, finite-output rate, process/total CPU, GPU
+utilization, power in watts -- Jetson's native milliwatts are converted for
+this comparison only, never in the raw per-platform output -- and peak
+process RAM). RTX VRAM and Jetson's unified RAM are never compared against
+each other; that field is simply absent from the Jetson side.
+
+### Limitations
+
+No real Jetson run has been performed yet -- `tests/vla/test_benchmark_jetson_integration.py`
+(`pytest -m jetson_hardware`) skips on every dev machine used so far (all
+Windows/RTX), with a clear reason, exactly as intended. The script's full
+orchestration (model load, both inference modes, phase accounting, summary
+and terminal-report assembly, cleanup on exit) has been verified end to end
+on real GPU hardware by pointing `--tegrastats-path` at a stand-in binary
+that produces no real samples; every GPU/power/temperature field correctly
+came back `None` rather than fabricated, confirming the "never invent"
+behavior, but this is not a substitute for a real tegrastats run.
+JetPack-version-specific tegrastats field names (e.g. whether a dedicated
+`gpu@` temperature exists, vs. only `soc*`/`tj`) are handled tolerantly but
+have only been exercised against hand-built example lines, not a real
+JetPack's actual output.
+
+Tests: `tests/vla/test_benchmark.py` covers the tegrastats parser (including
+malformed/empty lines and missing optional fields), `TegrastatsMonitor`
+(fake process launcher, no real subprocess), `nvpmodel`/`jetson_clocks`/
+JetPack-version reading (fake runners), the Jetson phase summaries, the
+Jetson terminal report, and the cross-platform comparison helpers -- none
+need a GPU or a Jetson.

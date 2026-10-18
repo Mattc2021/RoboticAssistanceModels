@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from vla.converters.teleop import TeleopConverter
 from vla.teleop.config import TeleopConfigError, load_teleop_config
 from vla.teleop.recorder import scan_episode_recovery
+from vla.teleop.ros2_sources import Ros2NotAvailableError
 from vla.teleop.schemas import EPISODE_METADATA_FILENAME
 
 
@@ -57,6 +58,15 @@ def main() -> int:
     except TeleopConfigError as exc:
         print(f"CONFIGURATION ERROR: {exc}")
         return 2
+    except Ros2NotAvailableError as exc:
+        print(f"ROS2 CONFIGURATION ERROR: {exc}")
+        print("This config declares a ros2_* source but ROS2 is not available on this machine. "
+              "Promotion only needs --config for its alignment tolerances; pass a ROS-free config "
+              "(e.g. configs/teleop_collection.yaml) if ROS2 isn't installed here.")
+        return 2
+
+    if loaded.ros2_bridge is not None:
+        loaded.ros2_bridge.shutdown()  # promotion is offline; it never needs a live ROS2 connection
 
     converter = TeleopConverter(alignment=loaded.alignment)  # defaults to wheel_velocity_action_mapping
     args.output.mkdir(parents=True, exist_ok=True)

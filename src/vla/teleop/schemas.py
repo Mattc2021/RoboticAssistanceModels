@@ -75,4 +75,6 @@ class SourceDeclaration:
     source_type: str
     clock_source: str  # declared by the source; "unconfirmed" if the adapter doesn't say
     fields: tuple[str, ...] = ()
+    topic: str | None = None  # ROS2 sources only; None for every other source type
+    message_type: str | None = None  # ROS2 sources only; None for every other source type
 

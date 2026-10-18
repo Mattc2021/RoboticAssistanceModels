@@ -184,14 +184,25 @@ class CollectionSession:
             f.write(f"{stamp} {message}\n")
 
     def _declarations(self) -> list[SourceDeclaration]:
+        # topic/message_type are duck-typed via getattr: only ROS2 sources set them
+        # (src/vla/teleop/ros2_sources.py); every other source leaves them None,
+        # which is the honest answer for "what ROS topic backed this" when none did.
         s = self.sources
-        decls = [SourceDeclaration("front_left", type(s.front_left).__name__, s.front_left.clock_source)]
+        decls = [SourceDeclaration("front_left", type(s.front_left).__name__, s.front_left.clock_source,
+                                    topic=getattr(s.front_left, "topic", None),
+                                    message_type=getattr(s.front_left, "message_type_name", None))]
         if s.front_right is not None:
-            decls.append(SourceDeclaration("front_right", type(s.front_right).__name__, s.front_right.clock_source))
+            decls.append(SourceDeclaration("front_right", type(s.front_right).__name__, s.front_right.clock_source,
+                                           topic=getattr(s.front_right, "topic", None),
+                                           message_type=getattr(s.front_right, "message_type_name", None)))
         decls.append(SourceDeclaration("robot_telemetry", type(s.state).__name__, s.state.clock_source,
-                                        self.config.telemetry_fields))
+                                        self.config.telemetry_fields,
+                                        topic=getattr(s.state, "topic", None),
+                                        message_type=getattr(s.state, "message_type_name", None)))
         decls.append(SourceDeclaration("teleop_input", type(s.command).__name__, s.command.clock_source,
-                                        self.config.command_fields))
+                                        self.config.command_fields,
+                                        topic=getattr(s.command, "topic", None),
+                                        message_type=getattr(s.command, "message_type_name", None)))
         decls.append(SourceDeclaration("motor_controller", type(s.motor).__name__, "unconfirmed", self.config.command_fields))
         decls.append(SourceDeclaration("event_clock", "host", "host_monotonic"))
         return decls

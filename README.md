@@ -62,6 +62,9 @@ python scripts/run_lesson6_eda.py --output outputs/eda/lesson6                  
 # SmolVLA hardware benchmark (CPU/RAM/GPU/VRAM/latency; separates cached select_action() calls
 # from real predict_action_chunk() inference -- see docs/vla.md "SmolVLA hardware benchmark")
 python scripts/benchmark_smolvla_windows.py --checkpoint <checkpoint> --mode both     --iterations 500 --warmup 25 --output outputs/vla/benchmarks/<run_name>                   # [USABLE, GPU]
+
+# Jetson Orin Nano counterpart (tegrastats, unified memory -- see docs/vla.md "SmolVLA Jetson benchmark")
+python scripts/benchmark_smolvla_jetson.py --checkpoint <checkpoint> --mode both     --iterations 500 --warmup 25 --output outputs/vla/benchmarks/<run_name>                   # [USABLE on Jetson only]
 ```
 
 The schema 2.0 software pipeline (save/load, validation, LeRobot writer, reload, one real
@@ -1171,3 +1174,11 @@ deployable policy.
 checks the hardware. Collection stays blocked until the motor, telemetry,
 camera, and teleop-input interfaces are confirmed in `configs/teleop_collection.yaml`.
 See `docs/teleop_collection.md`.
+
+Real ROS2 adapters now exist (`src/vla/teleop/ros2_sources.py`, read-only) for camera, raw
+ODrive telemetry, and Twist commands, with `configs/teleop_collection.ros2_rover.yaml` as the
+real-rover config template (the default `teleop_collection.yaml` stays ROS-free on purpose).
+`python scripts/check_ros2_rover_interfaces.py` is a read-only diagnostic over the observed
+ROS2 graph. This moves preflight closer to READY; it does **not** yet make any episode
+promotable to schema 2.0 -- see `docs/teleop_collection.md`'s "Physical ROS2 data path" section
+for the confirmed vs. not-yet-confirmed topic list and the remaining blockers.

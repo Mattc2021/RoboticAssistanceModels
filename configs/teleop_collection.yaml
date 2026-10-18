@@ -20,6 +20,10 @@ session:
 #   unconfigured  -- placeholder; FAILS preflight (the safe default)
 #   webcam_dev    -- laptop webcam, DEV ONLY, never rover data (cameras only)
 #   mock          -- echoes commands to a mock sink, for rehearsal only (motor only)
+#   ros2_image / ros2_odrive / ros2_twist -- real ROS2 adapters (src/vla/teleop/ros2_sources.py).
+#     This file intentionally stays ROS-free (the test suite copies/mutates it as a safe
+#     template, and `pytest` must never require ROS2) -- see
+#     configs/teleop_collection.ros2_rover.yaml for the real rover's ROS2 configuration.
 sources:
   front_left:
     type: unconfigured          # REQUIRED FOR FIRST CONTACT: Jetson/dev-laptop camera transport (hardware questions 9, 10, 12)

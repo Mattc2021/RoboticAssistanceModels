@@ -10,23 +10,41 @@ from pathlib import Path
 import pytest
 
 from vla.benchmark import (
+    BENCHMARK_PHASES,
     GPU_SAMPLE_FIELDS,
+    JETSON_SAMPLE_FIELDS,
     SYSTEM_SAMPLE_FIELDS,
     HardwareMonitor,
+    TegrastatsMonitor,
+    TegrastatsNotFoundError,
     build_mode_summary,
     classify_spikes,
+    compare_benchmark_summaries,
+    cudnn_version_string,
     default_spike_threshold_ms,
     ensure_output_dir,
+    extract_comparable_metrics,
+    format_jetson_terminal_report,
     format_terminal_report,
+    jetpack_l4t_version,
+    jetson_clocks_status,
     latency_stats,
     mean_peak,
     parse_nvidia_smi_values,
+    parse_tegrastats_line,
     percentile,
     query_nvidia_smi,
+    read_nvpmodel_mode,
+    require_tegrastats_binary,
     samples_for_phase,
     samples_for_phases,
     summarize_cpu_phase,
     summarize_gpu_phase,
+    summarize_jetson_cpu_phase,
+    summarize_jetson_gpu_phase,
+    summarize_jetson_power_phase,
+    summarize_jetson_ram_phase,
+    summarize_jetson_temperature_phase,
     validate_counts,
     write_csv_rows,
 )
@@ -233,6 +251,43 @@ def test_hardware_monitor_background_thread_produces_samples_and_stops_cleanly()
     assert any(s["benchmark_phase"] == "predict_action_chunk" for s in monitor.gpu_samples)
 
 
+def test_benchmark_phases_separate_baseline_from_model_loading():
+    # Task 16: a multi-second model load must never be silently counted as
+    # baseline idle time -- "model_loading" has to be its own, distinct phase.
+    assert "baseline" in BENCHMARK_PHASES
+    assert "model_loading" in BENCHMARK_PHASES
+    assert "model_loaded" in BENCHMARK_PHASES
+    assert BENCHMARK_PHASES.index("baseline") < BENCHMARK_PHASES.index("model_loading") < BENCHMARK_PHASES.index("model_loaded")
+
+
+def test_hardware_monitor_keeps_baseline_and_model_loading_samples_separate():
+    monitor = HardwareMonitor(_FakeProcess(), interval_ms=500, nvidia_smi_runner=_fake_nvidia_smi_runner)
+    monitor.set_phase("baseline")
+    monitor.sample_once()
+    monitor.set_phase("model_loading")
+    monitor.sample_once()
+    monitor.set_phase("model_loaded")
+    monitor.sample_once()
+    phases = [s["benchmark_phase"] for s in monitor.gpu_samples]
+    assert phases == ["baseline", "model_loading", "model_loaded"]
+    assert summarize_gpu_phase(monitor.gpu_samples, "baseline")["sample_count"] == 1
+    assert summarize_gpu_phase(monitor.gpu_samples, "model_loading")["sample_count"] == 1
+
+
+def test_hardware_monitor_sample_gpu_false_skips_nvidia_smi_entirely():
+    calls = []
+
+    def tracking_runner(command, **kwargs):
+        calls.append(command)
+        raise AssertionError("nvidia-smi must not be called when sample_gpu=False")
+
+    monitor = HardwareMonitor(_FakeProcess(), interval_ms=500, nvidia_smi_runner=tracking_runner, sample_gpu=False)
+    monitor.sample_once()
+    assert calls == []
+    assert monitor.gpu_samples == []
+    assert len(monitor.system_samples) == 1  # psutil sampling still happens
+
+
 def test_hardware_monitor_double_start_raises():
     monitor = HardwareMonitor(_FakeProcess(), interval_ms=500, nvidia_smi_runner=_fake_nvidia_smi_runner)
     monitor.start()
@@ -403,3 +458,425 @@ def test_format_terminal_report_handles_missing_sections_gracefully():
     report = format_terminal_report({})
     assert "SmolVLA BENCHMARK" in report
     assert "SELECT_ACTION" not in report
+
+
+# =============================================================================
+# Jetson / tegrastats -- none of this needs a real Jetson or tegrastats binary
+# =============================================================================
+
+REALISTIC_TEGRASTATS_LINE = (
+    "10-12-2026 02:22:00 RAM 3200/7620MB (lfb 12x4MB) SWAP 120/3810MB (cached 10MB) "
+    "CPU [15%@1600,10%@1600,5%@1600,8%@1600,0%@1600,off] EMC_FREQ 20% GR3D_FREQ 45% "
+    "APE 174 cpu@45.5C soc0@44C soc1@44.5C soc2@44C tj@45.5C "
+    "VDD_IN 4532mW/4321mW VDD_CPU_GPU_CV 1200mW/1150mW VDD_SOC 1000mW/980mW"
+)
+
+
+def test_parse_tegrastats_line_realistic_full_line():
+    sample = parse_tegrastats_line(REALISTIC_TEGRASTATS_LINE)
+    assert sample.ram_used_mb == 3200.0
+    assert sample.ram_total_mb == 7620.0
+    assert sample.ram_percent == pytest.approx(3200 / 7620 * 100)
+    assert sample.swap_used_mb == 120.0
+    assert sample.swap_total_mb == 3810.0
+    assert sample.gpu_util_percent == 45.0
+    assert sample.emc_util_percent == 20.0
+    assert sample.cpu_core_util_percent == (15.0, 10.0, 5.0, 8.0, 0.0)  # "off" core contributes nothing
+    assert sample.cpu_mean_util_percent == pytest.approx(7.6)
+    assert sample.cpu_peak_core_util_percent == 15.0
+    assert sample.cpu_temp_c == 45.5
+    assert sample.soc_temp_c == 44.0
+    assert sample.gpu_temp_c is None  # this line has no "gpu@...C" field -- never fabricated
+    assert sample.other_temps_c == {"soc1": 44.5, "soc2": 44.0, "tj": 45.5}
+    assert sample.power_vdd_in_mw == 4532.0
+    assert sample.power_vdd_in_average_mw == 4321.0
+    assert sample.other_power_mw == {"VDD_CPU_GPU_CV": (1200.0, 1150.0), "VDD_SOC": (1000.0, 980.0)}
+
+
+def test_parse_tegrastats_line_with_explicit_gpu_temp_field():
+    line = "RAM 100/200MB CPU [10%@1000] GR3D_FREQ 5% cpu@40C gpu@42C soc@39C VDD_IN 1000mW/900mW"
+    sample = parse_tegrastats_line(line)
+    assert sample.gpu_temp_c == 42.0
+    assert sample.cpu_temp_c == 40.0
+    assert sample.soc_temp_c == 39.0
+
+
+def test_parse_tegrastats_line_missing_optional_fields_are_none_not_zero():
+    # No SWAP, no EMC_FREQ, no power fields at all -- an older/minimal JetPack line.
+    line = "RAM 500/4096MB CPU [20%@1000,30%@1000] GR3D_FREQ 10% cpu@35C"
+    sample = parse_tegrastats_line(line)
+    assert sample.swap_used_mb is None
+    assert sample.swap_total_mb is None
+    assert sample.emc_util_percent is None
+    assert sample.power_vdd_in_mw is None
+    assert sample.power_vdd_in_average_mw is None
+    assert sample.other_power_mw == {}
+    assert sample.ram_used_mb == 500.0  # the fields that ARE present still parse correctly
+
+
+def test_parse_tegrastats_line_empty_string_does_not_crash():
+    sample = parse_tegrastats_line("")
+    assert sample.ram_used_mb is None
+    assert sample.cpu_core_util_percent == ()
+    assert sample.raw_line == ""
+
+
+def test_parse_tegrastats_line_none_does_not_crash():
+    sample = parse_tegrastats_line(None)
+    assert sample.ram_used_mb is None
+
+
+def test_parse_tegrastats_line_malformed_garbage_does_not_crash():
+    sample = parse_tegrastats_line("this is not a tegrastats line at all !! @@ ##")
+    assert sample.ram_used_mb is None
+    assert sample.gpu_util_percent is None
+    assert sample.power_vdd_in_mw is None
+
+
+def test_parse_tegrastats_line_cpu_array_all_cores_off():
+    line = "RAM 100/200MB CPU [off,off,off,off] GR3D_FREQ 0%"
+    sample = parse_tegrastats_line(line)
+    assert sample.cpu_core_util_percent == ()
+    assert sample.cpu_mean_util_percent is None
+    assert sample.cpu_peak_core_util_percent is None
+
+
+def test_parse_tegrastats_line_ram_percent_computed_correctly():
+    sample = parse_tegrastats_line("RAM 1000/4000MB CPU [5%@1000]")
+    assert sample.ram_percent == pytest.approx(25.0)
+
+
+# --- tegrastats binary discovery ---------------------------------------------
+
+
+def test_require_tegrastats_binary_explicit_path_missing_raises():
+    with pytest.raises(TegrastatsNotFoundError):
+        require_tegrastats_binary("/definitely/not/a/real/path/tegrastats")
+
+
+def test_require_tegrastats_binary_explicit_path_present(tmp_path):
+    fake = tmp_path / "tegrastats"
+    fake.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert require_tegrastats_binary(str(fake)) == str(fake)
+
+
+def test_require_tegrastats_binary_raises_clear_message_when_not_discoverable(monkeypatch):
+    import vla.benchmark as benchmark_module
+
+    monkeypatch.setattr(benchmark_module, "find_tegrastats_binary", lambda: None)
+    with pytest.raises(TegrastatsNotFoundError, match="tegrastats"):
+        require_tegrastats_binary(None)
+
+
+# --- TegrastatsMonitor (fake process launcher, no real subprocess) ----------
+
+
+class _FakeStdout:
+    """Mimics Popen(...).stdout: iterating yields each line, then stops --
+    like a process that exited after printing its samples."""
+
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+class _FakeTegraProcess:
+    def __init__(self, lines):
+        self.stdout = _FakeStdout(lines)
+        self.terminated = False
+        self.killed = False
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        self.killed = True
+
+
+def test_tegrastats_monitor_rejects_non_positive_interval():
+    with pytest.raises(ValueError):
+        TegrastatsMonitor("tegrastats", interval_ms=0)
+
+
+def test_tegrastats_monitor_handle_line_records_phase_and_parses():
+    monitor = TegrastatsMonitor("tegrastats", interval_ms=500)
+    monitor.set_phase("predict_action_chunk")
+    monitor.handle_line(REALISTIC_TEGRASTATS_LINE)
+    assert len(monitor.samples) == 1
+    assert monitor.samples[0]["benchmark_phase"] == "predict_action_chunk"
+    assert monitor.samples[0]["gpu_util_percent"] == 45.0
+
+
+def test_tegrastats_monitor_handle_line_ignores_blank_lines():
+    monitor = TegrastatsMonitor("tegrastats", interval_ms=500)
+    monitor.handle_line("")
+    monitor.handle_line("   \n")
+    assert monitor.samples == []
+
+
+def test_tegrastats_monitor_start_reads_fake_process_output_and_stops_cleanly():
+    lines = [REALISTIC_TEGRASTATS_LINE + "\n", REALISTIC_TEGRASTATS_LINE + "\n"]
+    fake_process = _FakeTegraProcess(lines)
+
+    def fake_launcher(command, **kwargs):
+        assert command[0] == "tegrastats"
+        assert "--interval" in command
+        return fake_process
+
+    monitor = TegrastatsMonitor("tegrastats", interval_ms=100, process_launcher=fake_launcher)
+    monitor.start()
+    time.sleep(0.2)
+    monitor.stop()
+    assert len(monitor.samples) == 2
+    assert fake_process.terminated is True
+
+
+def test_tegrastats_monitor_double_start_raises():
+    fake_process = _FakeTegraProcess([])
+
+    def fake_launcher(command, **kwargs):
+        return fake_process
+
+    monitor = TegrastatsMonitor("tegrastats", interval_ms=500, process_launcher=fake_launcher)
+    monitor.start()
+    try:
+        with pytest.raises(RuntimeError):
+            monitor.start()
+    finally:
+        monitor.stop()
+
+
+def test_tegrastats_monitor_stop_cleans_up_even_if_wait_raises():
+    class _StubbornProcess(_FakeTegraProcess):
+        def wait(self, timeout=None):
+            raise Exception("process would not exit")
+
+    fake_process = _StubbornProcess([])
+
+    def fake_launcher(command, **kwargs):
+        return fake_process
+
+    monitor = TegrastatsMonitor("tegrastats", interval_ms=500, process_launcher=fake_launcher)
+    monitor.start()
+    monitor.stop()  # must not raise -- falls back to kill()
+    assert fake_process.killed is True
+
+
+# --- nvpmodel / jetson_clocks / platform metadata (fake runners) -----------
+
+
+def test_read_nvpmodel_mode_parses_stdout():
+    def fake_runner(command, **kwargs):
+        class _R:
+            stdout = "NV Power Mode: 15W\n"
+
+        return _R()
+
+    assert read_nvpmodel_mode(runner=fake_runner) == "NV Power Mode: 15W"
+
+
+def test_read_nvpmodel_mode_returns_none_when_unavailable():
+    def fake_runner(command, **kwargs):
+        raise FileNotFoundError("nvpmodel not found")
+
+    assert read_nvpmodel_mode(runner=fake_runner) is None
+
+
+def test_jetson_clocks_status_returns_none_when_unavailable():
+    def fake_runner(command, **kwargs):
+        raise FileNotFoundError("jetson_clocks not found")
+
+    assert jetson_clocks_status(runner=fake_runner) is None
+
+
+def test_jetson_clocks_status_parses_stdout():
+    def fake_runner(command, **kwargs):
+        class _R:
+            stdout = "jetson_clocks is not active\n"
+
+        return _R()
+
+    assert jetson_clocks_status(runner=fake_runner) == "jetson_clocks is not active"
+
+
+def test_jetpack_l4t_version_returns_none_when_file_absent(tmp_path):
+    assert jetpack_l4t_version(release_file=tmp_path / "does_not_exist") is None
+
+
+def test_jetpack_l4t_version_reads_real_file(tmp_path):
+    release_file = tmp_path / "nv_tegra_release"
+    release_file.write_text("# R36 (release), REVISION: 3.0\n", encoding="utf-8")
+    assert "R36" in jetpack_l4t_version(release_file=release_file)
+
+
+def test_cudnn_version_string_does_not_raise():
+    # Either a real version string (if torch/cudnn are present) or None --
+    # must never raise on a dev machine without Jetson's own cuDNN build.
+    result = cudnn_version_string()
+    assert result is None or isinstance(result, str)
+
+
+# --- Jetson phase summaries ---------------------------------------------------
+
+_JETSON_SAMPLE_ROWS = [
+    {"benchmark_phase": "select_action", "gpu_util_percent": 20.0, "emc_util_percent": 10.0,
+     "cpu_mean_util_percent": 15.0, "cpu_peak_core_util_percent": 30.0,
+     "cpu_temp_c": 45.0, "gpu_temp_c": 44.0, "soc_temp_c": 43.0,
+     "power_vdd_in_mw": 4500.0, "power_vdd_in_average_mw": 4400.0,
+     "ram_used_mb": 3000.0, "ram_percent": 40.0, "swap_used_mb": 100.0},
+    {"benchmark_phase": "select_action", "gpu_util_percent": 40.0, "emc_util_percent": 20.0,
+     "cpu_mean_util_percent": 25.0, "cpu_peak_core_util_percent": 50.0,
+     "cpu_temp_c": 47.0, "gpu_temp_c": 46.0, "soc_temp_c": 45.0,
+     "power_vdd_in_mw": 5000.0, "power_vdd_in_average_mw": 4800.0,
+     "ram_used_mb": 3200.0, "ram_percent": 42.0, "swap_used_mb": 120.0},
+]
+_SYSTEM_SAMPLE_ROWS = [
+    {"benchmark_phase": "select_action", "process_cpu_percent": 90.0, "total_cpu_percent": 20.0},
+]
+
+
+def test_summarize_jetson_gpu_phase():
+    result = summarize_jetson_gpu_phase(_JETSON_SAMPLE_ROWS, "select_action")
+    assert result["util_percent"]["mean"] == pytest.approx(30.0)
+    assert result["util_percent"]["peak"] == 40.0
+    assert result["sample_count"] == 2
+
+
+def test_summarize_jetson_power_phase():
+    result = summarize_jetson_power_phase(_JETSON_SAMPLE_ROWS, "select_action")
+    assert result["vdd_in_mw"]["mean"] == pytest.approx(4750.0)
+    assert result["vdd_in_mw"]["peak"] == 5000.0
+
+
+def test_summarize_jetson_temperature_phase():
+    result = summarize_jetson_temperature_phase(_JETSON_SAMPLE_ROWS, "select_action")
+    assert result["cpu_temp_c"]["mean"] == pytest.approx(46.0)
+    assert result["gpu_temp_c"]["peak"] == 46.0
+    assert result["soc_temp_c"]["mean"] == pytest.approx(44.0)
+
+
+def test_summarize_jetson_ram_phase():
+    result = summarize_jetson_ram_phase(_JETSON_SAMPLE_ROWS, "select_action")
+    assert result["ram_used_mb"]["mean"] == pytest.approx(3100.0)
+    assert result["swap_used_mb"]["peak"] == 120.0
+
+
+def test_summarize_jetson_cpu_phase_combines_tegrastats_and_psutil():
+    result = summarize_jetson_cpu_phase(_JETSON_SAMPLE_ROWS, _SYSTEM_SAMPLE_ROWS, "select_action")
+    assert result["tegrastats_mean_util_percent"]["mean"] == pytest.approx(20.0)
+    assert result["process_cpu_percent"]["mean"] == 90.0
+
+
+def test_jetson_phase_summaries_empty_for_unseen_phase():
+    result = summarize_jetson_gpu_phase(_JETSON_SAMPLE_ROWS, "predict_action_chunk")
+    assert result["sample_count"] == 0
+    assert result["util_percent"]["mean"] is None
+
+
+# --- Jetson terminal report ----------------------------------------------------
+
+
+def _jetson_summary_fixture() -> dict:
+    return {
+        "platform": {"gpu_name": "Orin", "jetpack_l4t_version": "R36", "nvpmodel_mode": "15W", "total_ram_mb": 7620.0},
+        "select_action": build_mode_summary([2.5, 3.0, 60.0], classify_spikes([2.5, 3.0, 60.0], 10.0), [(1, 6)] * 3, [True] * 3),
+        "predict_action_chunk": build_mode_summary([400.0, 420.0], None, [(1, 50, 6)] * 2, [True, True]),
+        "memory": {"baseline_system_ram_mb": 2000.0, "system_ram_after_model_load_mb": 3000.0, "peak_system_ram_mb": 3500.0,
+                   "process_rss_after_model_load_mb": 1800.0, "peak_process_rss_mb": 2600.0,
+                   "cuda_predict_action_chunk_peak": {"cuda_peak_allocated_mb": 1200.0, "cuda_peak_reserved_mb": 1250.0}},
+        "cpu": {"total_cpu_percent": {"mean": 20.0, "peak": 60.0}, "process_cpu_percent": {"mean": 90.0, "peak": 110.0}},
+        "gpu": {"util_percent": {"mean": 30.0, "peak": 64.0}},
+        "power": {"vdd_in_mw": {"mean": 4500.0, "peak": 5500.0}},
+        "temperatures": {"cpu_temp_c": {"mean": 46.0, "peak": 50.0}, "gpu_temp_c": {"mean": 44.0, "peak": 48.0}},
+    }
+
+
+def test_format_jetson_terminal_report_includes_all_sections():
+    report = format_jetson_terminal_report(_jetson_summary_fixture())
+    assert "SmolVLA JETSON BENCHMARK" in report
+    assert "PLATFORM" in report
+    assert "SELECT_ACTION" in report
+    assert "FULL ACTION-CHUNK INFERENCE" in report
+    assert "MEMORY" in report
+    assert "COMPUTE" in report
+    assert "POWER" in report
+    assert "TEMPERATURE" in report
+
+
+def test_format_jetson_terminal_report_converts_power_mw_to_w_for_display():
+    report = format_jetson_terminal_report(_jetson_summary_fixture())
+    # 4500mW mean -> 4.50W, 5500mW peak -> 5.50W
+    assert "4.50 / 5.50 W" in report
+
+
+def test_format_jetson_terminal_report_handles_missing_sections_gracefully():
+    report = format_jetson_terminal_report({})
+    assert "SmolVLA JETSON BENCHMARK" in report
+    assert "SELECT_ACTION" not in report
+
+
+# --- cross-platform comparison (Task 20) -------------------------------------
+
+
+def _windows_summary_fixture() -> dict:
+    return {
+        "select_action": build_mode_summary([2.5, 400.0], classify_spikes([2.5, 400.0], 10.0), [(1, 6)] * 2, [True, True]),
+        "predict_action_chunk": build_mode_summary([398.0], None, [(1, 50, 6)], [True]),
+        "memory": {"peak_process_ram_mb": 3248.0, "torch_peak_allocated_mb": 1220.0},
+        "compute": {
+            "process_cpu": {"mean": 98.6, "peak": 105.7}, "total_cpu": {"mean": 19.5, "peak": 57.7},
+            "predict_action_chunk_gpu": {"mean": 33.2, "peak": 64.0},
+            "gpu_power_w": {"mean": 157.8, "peak": 173.5}, "gpu_temperature_c": {"mean": 54.1, "peak": 58.0},
+        },
+    }
+
+
+def test_extract_comparable_metrics_windows_shape():
+    metrics = extract_comparable_metrics(_windows_summary_fixture())
+    assert metrics["predict_action_chunk_median_ms"] == 398.0
+    assert metrics["power_w_mean"] == pytest.approx(157.8)
+    assert metrics["process_ram_peak_mb"] == 3248.0
+
+
+def test_extract_comparable_metrics_jetson_shape_converts_mw_to_w():
+    metrics = extract_comparable_metrics(_jetson_summary_fixture())
+    assert metrics["power_w_mean"] == pytest.approx(4.5)  # 4500mW -> 4.5W
+    assert metrics["process_ram_peak_mb"] == 2600.0
+    assert metrics["torch_peak_allocated_mb"] == 1200.0
+
+
+def test_extract_comparable_metrics_never_invents_vram_field():
+    windows_metrics = extract_comparable_metrics(_windows_summary_fixture())
+    jetson_metrics = extract_comparable_metrics(_jetson_summary_fixture())
+    assert "vram" not in "".join(windows_metrics.keys()).lower()
+    assert "vram" not in "".join(jetson_metrics.keys()).lower()
+
+
+def test_compare_benchmark_summaries_produces_one_row_per_metric_with_both_labels():
+    comparison = compare_benchmark_summaries({
+        "rtx_3090ti": _windows_summary_fixture(),
+        "orin_nano": _jetson_summary_fixture(),
+    })
+    assert "predict_action_chunk_median_ms" in comparison
+    row = comparison["predict_action_chunk_median_ms"]
+    assert set(row.keys()) == {"rtx_3090ti", "orin_nano"}
+    assert row["rtx_3090ti"] == 398.0
+    assert row["orin_nano"] == 410.0
+
+
+# --- CSV field declarations match what the Jetson script actually writes ----
+
+
+def test_jetson_sample_fields_cover_the_required_task6_columns():
+    required = {
+        "timestamp", "elapsed_s", "benchmark_phase", "ram_used_mb", "ram_total_mb", "ram_percent",
+        "swap_used_mb", "swap_total_mb", "gpu_util_percent", "cpu_mean_util_percent",
+        "cpu_peak_core_util_percent", "cpu_temp_c", "gpu_temp_c", "soc_temp_c",
+        "power_vdd_in_mw", "power_vdd_in_average_mw", "emc_util_percent",
+    }
+    assert required.issubset(set(JETSON_SAMPLE_FIELDS))
