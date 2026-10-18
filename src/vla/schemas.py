@@ -260,3 +260,26 @@ class RoverEpisodeMetadata:
 
 
 @dataclass
+class RoverEpisode:
+    """One demonstration: a task, its steps in temporal order, and metadata."""
+
+    episode_id: str
+    task: RoverTask
+    steps: list[RoverStep]
+    metadata: RoverEpisodeMetadata
+
+    def __post_init__(self) -> None:
+        if not self.episode_id:
+            raise ValueError("RoverEpisode.episode_id must be non-empty")
+        if self.metadata.episode_id != self.episode_id:
+            raise ValueError(
+                f"episode_id mismatch: RoverEpisode={self.episode_id!r} "
+                f"metadata={self.metadata.episode_id!r}"
+            )
+        expected = ACTION_CLASS_BY_SCHEMA[self.metadata.schema_version]
+        wrong = [i for i, step in enumerate(self.steps) if not isinstance(step.action, expected)]
+        if wrong:
+            raise ValueError(
+                f"schema {self.metadata.schema_version} episode requires {expected.__name__} actions; "
+                f"steps {wrong[:5]} do not match"
+            )
