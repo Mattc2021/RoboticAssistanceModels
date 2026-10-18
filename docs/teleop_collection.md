@@ -1,9 +1,10 @@
 # Rover teleoperation collection: pilot plan
 
-Status: **collection tooling is built and mock-tested. No physical rover data has been collected.**
-Nothing in this repository talks to the rover's motors, cameras, or telemetry yet. Those
-interfaces are placeholders until the hardware team answers the questions in
-"Open hardware questions" below.
+Status: **collection tooling and read-only ROS2 hardware hooks are implemented.**
+An initial raw teleop telemetry log has been captured from the physical rover, but no promoted
+physical schema 2.0 RoverEpisode exists yet. This repository still does not publish motor
+commands; physical collection observes the rover through ROS2 and remains blocked from training
+promotion until the verified state/action conversion is complete.
 
 ## What exists
 
@@ -50,14 +51,16 @@ blockers" below.
 - `/joy` (`sensor_msgs/Joy`) and `/joint_states` (`sensor_msgs/JointState`) -- diagnostic-only,
   read via the same bridge, not part of the 4-slot collection pipeline.
 
-**NOT YET CONFIRMED** (left blank in `configs/teleop_collection.ros2_rover.yaml`, never guessed):
+**OBSERVED TOPICS / STILL-PENDING TYPES**:
 
-- The front-left/front-right camera topics and exact `sensor_msgs/Image` encoding (hardware
-  questions 9-11). `Ros2CameraSource` decodes `rgb8`/`bgr8`/`rgba8`/`bgra8`/`mono8` directly and
-  falls back to `cv_bridge` for anything else, but the real topic names and encoding are unknown.
-- The 6 raw ODrive telemetry topics (`left/right_encoder_count`, `left/right_position_turns`,
-  `left/right_velocity_turns_s`) and their message type (hardware question 6). `std_msgs/Float32`
-  is a placeholder in the template config, not a confirmed fact.
+- The rover graph exposes `/camera/left/image_raw` and `/camera/right/image_raw`; those names are
+  now populated in `configs/teleop_collection.ros2_rover.yaml`. Exact image encoding and the
+  physical left/right sensor mapping are still verified at runtime/bench.
+- The rover graph exposes the six raw ODrive telemetry topics:
+  `/odrive/left|right/encoder_count`, `/odrive/left|right/position`, and
+  `/odrive/left|right/velocity`. Topic names are now populated. Exact scalar ROS message types
+  remain TODO(HARDWARE), and the config supports a separate message type per field so counts,
+  positions, and velocities do not have to share one type.
 - Whether `odrive_driver` publishes an accepted/applied command back at all (hardware question
   5) -- `/cmd_vel` is only known to be `twist_mux`'s *selected* output, not proof the motor
   controller applied it or applied it unmodified. Until a real accepted-command topic is
@@ -95,14 +98,32 @@ instead of `UnconfiguredTeleopCommandSource`.
 3. The `turns_per_second -> m/s` conversion (gear ratio, wheel diameter, motor-vs-wheel turns --
    hardware question 6) -- documented, not implemented; promotion from raw ODrive telemetry to
    `left/right_wheel_velocity_mps` stays blocked until this is confirmed.
-4. A real `teleop_input` raw command stream that reports `left_wheel_velocity_mps`/
-   `right_wheel_velocity_mps` (today's confirmed `/cmd_vel_joy` is body-space
-   `linear_velocity_mps`/`angular_velocity_radps`, a different, non-wheel-velocity command
-   space) -- `wheel_velocity_action_mapping` will keep rejecting episodes recorded from
-   `configs/teleop_collection.ros2_rover.yaml` as-is, by design, until this exists.
+4. A verified mapping from the observed body-space `/cmd_vel_joy`
+   `[linear_velocity_mps, angular_velocity_radps]` command into canonical schema 2.0
+   `[left_wheel_velocity_mps, right_wheel_velocity_mps]`. The software intentionally does not
+   guess wheel track or motor-driver kinematics, so promotion remains blocked until that
+   hardware/control contract is confirmed.
 
 This is expected: the task behind this section was explicitly to get read-only hooks working
 and preflight closer to READY, not to claim schema 2.0 readiness.
+
+### ROS2 data-integrity guarantees
+
+The ROS2 collection layer now enforces several rules before physical data is trusted:
+
+- Cross-topic alignment uses one host-monotonic **receipt clock** for cameras, Twist, and ODrive
+  telemetry. ROS header timestamps are retained diagnostically but are never compared directly
+  against receipt-time-only topics.
+- A cached ROS message is returned to the recorder at most once; a faster collection pump cannot
+  duplicate a 20 Hz ROS sample into a higher-rate dataset.
+- ODrive snapshots are emitted only after **all six** scalar fields have advanced since the prior
+  snapshot and only when their receipt-time skew is within configured `max_skew_s` (default
+  0.075 s in the rover template).
+- Topic rate estimation uses callback arrival history rather than polling frequency.
+- `sensor_msgs/Image.step` padding is respected by the raw image decoder.
+- `motor_controller.type: no_feedback` is a read-only sentinel: preflight can honestly pass when
+  the rover publishes no accepted-command feedback, `read_accepted()` returns None, and
+  `send()` always refuses to move hardware.
 
 ## Control boundary
 
@@ -258,192 +279,3 @@ written into `configs/teleop_collection.yaml` or `configs/hardware.yaml`, not gu
 6. Confirm ODrive telemetry fields and ROS2 topic (measured wheel velocity, encoder position,
    motor current, torque estimate if available, DC bus voltage, controller/motor faults,
    accepted command, timestamps -- the motor-driver node must publish these before the teleop
-   collector can consume them; none are invented here).
-7. Confirm whether the BNO085 or the camera-module IMU will be used (or both).
-8. Confirm the IMU ROS2 topic and rate. Raw telemetry recording already accepts optional IMU
-   fields (timestamps, quaternion orientation) once exposed -- it is not converted to Euler/yaw
-   and not fabricated here; that stays a later, explicit decision.
-9. Confirm the camera access method on the Jetson (ROS2 node, GStreamer, V4L2, or other).
-10. Confirm the camera transport to the dev laptop.
-11. Confirm the camera frame timestamp source.
-12. Confirm the front-left/front-right physical sensor mapping (`sensor_id` in
-    `configs/hardware.yaml`, currently null).
-13. Confirm the physical source of the five canonical `RoverState` fields (`x_m`, `y_m`,
-    `yaw_rad`, `linear_velocity_mps`, `angular_velocity_radps`) -- localization for pose,
-    odometry or a wheel-velocity-derived estimate for the velocity fields. Promotion still
-    hard-requires all five and rejects an episode missing any of them (Day 6.5's strict
-    `RoverState` contract); this is a known blocker, not fabricated around. Confirming this may
-    require a later state-contract revision.
-
-Not in scope and not planned here: LiDAR or IMU as a mandatory VLA input (navigation-owned,
-enforced in `src/vla/hardware.py`), ODrive control logic, motor firmware, and any change to
-navigation or SLAM.
-
-## Physical dataset stages
-
-Three stages, each gated on reviewing the one before it. Exact episode counts are targets, not
-hard requirements -- data quality and variation matter more than hitting a number, and none of
-these stages should be forced into artificial balance if that makes field collection unsafe.
-
-### Stage A -- integration dataset (5-10 episodes)
-
-Goal: prove the chain end to end on the real rover, not collect training data.
-
-- One object, one environment if possible.
-- Purpose is purely to verify: camera capture, command signs, wheel-velocity units, timestamps,
-  telemetry, raw recording, promotion, validation, and alignment.
-- Do not train on this dataset. Review every session's preflight output, session summary, and
-  alignment report (match rates, unmatched camera frames, dropped-frame counts, timing gaps)
-  before trusting anything downstream of it.
-
-### Stage B -- pilot physical dataset (approximately 20-30 episodes)
-
-Only after Stage A is clean. Limited object variety, but vary:
-
-- target left / center / right, target distance, starting orientation, approach path, stopping
-  behavior, and a small number of instruction paraphrases.
-
-Run `scripts/run_physical_teleop_eda.py` (see "Physical dataset EDA" below) after this
-collection and **before** Stage C. Use it to catch action imbalance, stop imbalance, timing
-problems, category imbalance, instruction imbalance, dropped-frame problems, telemetry quality
-issues, and alignment quality -- do not proceed to large-scale collection without reviewing it.
-
-### Stage C -- first training dataset (approximately 75-150 episodes)
-
-Only after Stage B's EDA is clean. Target variation in: physical object instance, object
-category, target left/center/right, near/medium/far distance, rover starting orientation,
-environment/background, language paraphrase, approach speed, correction behavior, and stopping
-distance. Report the actual distribution (via the manifest and EDA) and rebalance later if
-needed, rather than forcing balance that would make field collection unsafe.
-
-### Deliberately collect stop examples
-
-Previous simulated data showed STOP behavior is underrepresented (0% stop accuracy on the toy
-dataset, Day 6.5). During successful demonstrations, continue recording briefly after the rover
-reaches the target -- roughly 0.5-1.0 seconds of legitimate stationary behavior, recording real
-zero-velocity commands only. At ~10 Hz this naturally yields about 5-10 real stop frames per
-successful episode. This is preferred over synthetic oversampling or duplicated frames -- never
-artificially duplicate frames to manufacture stop examples.
-
-### Keep corrective demonstrations
-
-Do not automatically discard a trajectory just because the operator made a small correction
-(a slight over-turn followed by correction, an initial heading error followed by recovery, a
-target temporarily off-center followed by steering correction). These teach recovery behavior
-and are valuable training signal, not noise.
-
-Only mark an episode excluded (via the manifest's `include_in_training`, never by deletion) when
-the data is actually invalid: camera stream failure, telemetry loss, command loss, timestamp
-corruption, accidental operator input, or a safety intervention that makes the action ambiguous.
-Even excluded episodes stay in raw storage -- see "Training data manifest" below.
-
-### Preserve causal alignment
-
-A valid imitation-learning sample is visual observation at time *t*, plus measured rover state
-at time *t*, plus the expert command associated with time *t* -- exactly what the alignment
-engine (`src/vla/teleop/synchronization.py`) already ties together by timestamp. Never build a
-large manually-labelled dataset by pairing arbitrary images with guessed actions. The
-`synthetic_fixture` episodes above are the only hand-constructed action labels in this
-repository, and they are software validation only -- never physical training evidence (see
-"Dataset provenance" below).
-
-## Dataset splitting
-
-Never split individual frames. `scripts/create_vla_splits.py` splits by whole episode (the
-default `--group-by episode`), and no episode may appear in more than one split -- the script's
-own leakage check and `src/analysis/vla_eda.py`'s `split_summary` both verify this. The first
-training run should use this ordinary episode-level split; the report should state that
-explicitly. Once enough physical data exists, `--group-by object` or `--group-by environment`
-support harder holdouts (unseen object instance, unseen environment); unseen instruction
-paraphrase and unseen starting configuration are not yet implemented grouping keys.
-
-## Training data manifest
-
-`scripts/build_teleop_manifest.py` builds an explicit per-episode manifest (never a per-frame
-one) recording: `episode_id`, `source_run` (session), `schema_version`, `source` (filtered to
-`"teleop"` by default), `object_category`, `object_instance_id`, `environment_id`, `success`,
-`action_source`, `usable_frame_count`, `split`, `include_in_training`, and `exclusion_reason`.
-
-An episode is excluded from training (`include_in_training: false`) without ever being deleted:
-automatically when `validate_episode_directory` finds a real ERROR, or manually via a
-`--exclusions` YAML file (`episode_id: reason`) for judgment calls the validator cannot make --
-camera stream failure, telemetry/command loss, timestamp corruption, accidental operator input,
-or an ambiguous safety intervention. Raw and promoted files for an excluded episode are
-untouched; only the manifest records the exclusion.
-
-## Field-day checklist
-
-Before leaving the lab:
-
-- [ ] Open hardware questions 1-13 answered and written into `configs/teleop_collection.yaml` or `configs/hardware.yaml`
-- [ ] `session.operator` set
-- [ ] `--preflight-only` shows READY with every required row PASS
-- [ ] Physical E-stop tested by the team, with its process written down
-- [ ] Enough disk space (`min_free_disk_gb`)
-- [ ] A dry run with the rover stationary, all three camera/telemetry/command streams visible
-
-During each episode:
-
-- [ ] Instruction, category, environment entered
-- [ ] Session started with `S`, ended with `E`, outcome labelled (`K`/`F`/`A`)
-- [ ] Failure reasons written
-
-After each session:
-
-- [ ] `session_summary.md` checked: episode counts, dropped frames, camera Hz
-- [ ] `recover_session` output checked for any `INCOMPLETE` episode
-- [ ] Raw data copied to backup storage (raw is the source of truth)
-
-## Physical dataset EDA
-
-`scripts/run_physical_teleop_eda.py` runs after Stage B and must be reviewed before Stage C
-collection or any physical training (Stage B's own section above). It refuses to run (exit 2)
-if any episode under `--episodes-dir` is not `source == "teleop"`, so a physical result can
-never silently absorb `synthetic_fixture` or legacy-simulation frames -- comparing across
-sources is a separate, explicitly labelled analysis, never this script.
-
-It reports, all labelled **PHYSICAL TELEOP DATA**: episode duration and frame counts,
-instruction frequency, object category and (when known) object instance distribution, left and
-right wheel-velocity distributions, differential wheel velocity, action balance (including STOP
-proportion and the straight/left/right/reverse/spin breakdown), outliers, state-to-action
-correlation, sampling-interval distribution, success/failure counts, and train/validation/test
-counts. Dropped-frame and unmatched-telemetry/command counts come from `--alignment-report`
-(`alignment_report.json`) and `--session-summary` (`session_summary.json`), since those aren't
-derivable from promoted episodes alone.
-
-## Dataset provenance
-
-Four kinds of data exist or will exist in this project, and no result should describe one as
-another:
-
-| Kind | `source` value | Purpose |
-|---|---|---|
-| Synthetic fixture | `synthetic_fixture` | Software pipeline validation only (schema 1.0: `tests/vla/fixtures/simple_rover_episode/`; schema 2.0: `tests/vla/fixtures/wheel_velocity_fixtures/`) |
-| Legacy simulation | `simulation`, schema 1.0 | Historical pipeline validation (the removed toy simulator's `approach_v1` episodes) -- a previous experiment, not current rover evidence |
-| Physical teleop | `teleop`, schema 2.0 | Real rover training and evaluation -- the only kind that is ever physical rover evidence |
-| External reference | n/a (`lerobot/svla_so100_pickplace`) | Framework/model validation only (Day 6.0) -- a 6-DoF arm, not the rover |
-
-See `docs/vla.md`'s "Four kinds of provenance" table for the same distinction in the VLA
-pipeline's own history.
-
-## Prerequisites before the first physical SmolVLA training run
-
-All of these must be true. Until then, do not train on rover data.
-
-1. Action mapping: already implemented in code (`wheel_velocity_action_mapping`), producing
-   schema 2.0 wheel-velocity actions directly from the raw command fields. No longer a blocker.
-2. Telemetry provides all five `RoverState` fields (hardware question 13).
-3. Promotion produces episodes that pass `validate_vla_dataset.py --teleop` with no ERROR.
-4. Safety per-wheel velocity bounds configured from real hardware limits (hardware question 4),
-   not guessed -- see `configs/teleop_collection.yaml`'s `wheel_velocity_bounds`.
-5. Stage A (integration) and Stage B (pilot) are both complete and reviewed: alignment reports
-   are acceptable, and `scripts/run_physical_teleop_eda.py`'s output on Stage B has been read,
-   not just generated.
-6. A training-data manifest (`scripts/build_teleop_manifest.py`) and an episode-level split
-   (`scripts/create_vla_splits.py`) exist for the dataset about to be trained on.
-7. `scripts/train_rover_vla.py`/`scripts/evaluate_rover_vla.py` accept schema 2.0 wheel-velocity
-   actions (currently `TODO(VLA)` -- they still only accept legacy schema 1.0).
-8. A closed-loop rollout path exists for evaluation. Offline action agreement alone is not enough.
-9. Training is started by hand after review. Collection never triggers training automatically --
-   the sequence is collect -> promote -> validate -> split -> manifest -> EDA -> review -> build
-   LeRobot dataset -> train, each a separate, hand-run command.
