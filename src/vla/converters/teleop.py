@@ -7,9 +7,10 @@ it is deliberately strict:
 * The default action mapping (`wheel_velocity_action_mapping`) is a direct,
   no-conversion pass-through: the raw command's `left_wheel_velocity_mps`/
   `right_wheel_velocity_mps` fields become the RoverAction verbatim. This is
-  safe because the hardware team confirmed the software-level command is
-  already wheel velocity in m/s -- the motor-driver ROS2 node, not this
-  converter, owns converting that to ODrive turns/second. If the raw
+  valid only when the raw recording has already produced canonical wheel
+  velocity in m/s. The currently observed rover command topic is body-space
+  Twist, so present ROS2 sessions are NOT eligible for this direct mapping
+  until a verified differential-drive adapter supplies these canonical fields. If the raw
   episode's declared command_fields do not include both required fields,
   promotion rejects the episode with a clear reason instead of guessing or
   crashing on a KeyError. A caller may still pass a different
@@ -65,10 +66,13 @@ WHEEL_VELOCITY_COMMAND_FIELDS = ("left_wheel_velocity_mps", "right_wheel_velocit
 
 
 def wheel_velocity_action_mapping(command: Mapping[str, float]) -> RoverAction:
-    """The confirmed schema 2.0 mapping: the raw command already carries
-    wheel velocity in m/s, so this is a direct pass-through -- no
-    conversion to torque, PWM, current, or ODrive turns/second, which are
-    all below this boundary and owned by the motor-driver ROS2 node."""
+    """Schema 2.0 direct pass-through for raw sessions that already contain
+    canonical per-wheel velocity in m/s.
+
+    The current physical ROS2 hook records body-space Twist instead, so it
+    cannot use this mapping until a verified adapter produces these fields.
+    No torque/PWM/current/ODrive-turns conversion belongs here.
+    """
     return RoverAction(
         left_wheel_velocity_mps=command["left_wheel_velocity_mps"],
         right_wheel_velocity_mps=command["right_wheel_velocity_mps"],
@@ -258,79 +262,3 @@ class TeleopConverter(RoverEpisodeConverter):
             action = self.action_mapping(command_values)
             if not isinstance(action, RoverAction):
                 raise TypeError("action_mapping must return a RoverAction")
-
-            left_rel = frame_row["image_path"]
-            self._copy_image(raw_episode_dir, output_dir, left_rel)
-
-            right_obs = right[right_by_frame[p_idx]] if p_idx in right_by_frame else None
-            if right_obs is not None:
-                self._copy_image(raw_episode_dir, output_dir, right_obs["image_path"])
-                right_camera = CameraObservation(image_path=right_obs["image_path"], timestamp_s=float(right_obs["timestamp_s"]))
-            else:
-                right_camera = None
-
-            obs = RoverObservation(
-                timestamp_s=left_ts[p_idx],
-                front_left=CameraObservation(image_path=left_rel, timestamp_s=left_ts[p_idx]),
-                state=state,
-                front_right=right_camera,
-            )
-            steps.append(RoverStep(observation=obs, action=action))
-
-        metadata = RoverEpisodeMetadata(
-            episode_id=episode_id,
-            source="teleop",
-            source_run=raw_meta["session_id"],
-            source_version=RAW_FORMAT_VERSION,
-            source_commit=_current_commit(),
-            environment_id=raw_meta.get("environment_id"),
-            object_category=raw_meta.get("object_category"),
-            object_instance_id=raw_meta.get("object_instance_id"),
-            success=(True if outcome is EventType.EPISODE_SUCCESS else False if outcome in (EventType.EPISODE_FAILURE, EventType.EPISODE_ABORT) else None),
-            failure_reason=(report.outcome if outcome in (EventType.EPISODE_FAILURE, EventType.EPISODE_ABORT) else None),
-            operator=raw_meta.get("operator"),
-            action_source=report.action_stream,
-        )
-        episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=raw_meta["instruction"]),
-                               steps=steps, metadata=metadata)
-        from vla.episode import save_episode
-
-        save_episode(episode, output_dir)
-        report.status = "PROMOTED"
-        return episode, report
-
-    # --- helpers -----------------------------------------------------------
-
-    def _outcome(self, raw_episode_dir: Path) -> Optional[EventType]:
-        outcome = None
-        for row in _read_csv(raw_episode_dir / EVENTS_FILENAME):
-            if row["event_type"] in {EventType.EPISODE_SUCCESS.value, EventType.EPISODE_FAILURE.value, EventType.EPISODE_ABORT.value}:
-                outcome = EventType(row["event_type"])
-        return outcome
-
-    def _valid_rows(self, rows: list[dict], fields: tuple[str, ...]) -> tuple[list[float], list[dict], int]:
-        """Keeps rows whose every required field is present. Invalid rows are
-        counted, never repaired. Also enforces raw timestamp monotonicity."""
-        ts_list: list[float] = []
-        values: list[dict] = []
-        invalid = 0
-        for row in rows:
-            ts = float(row["timestamp_s"])
-            vals = {f: _to_float_or_none(row.get(f)) for f in fields}
-            if any(v is None for v in vals.values()):
-                invalid += 1
-                continue
-            ts_list.append(ts)
-            values.append(vals)
-        order = sorted(range(len(ts_list)), key=lambda i: ts_list[i])
-        if order != list(range(len(ts_list))):
-            raise ValueError("raw telemetry/command timestamps are not monotonic; refusing to re-sort raw data")
-        return ts_list, values, invalid
-
-    def _copy_image(self, raw_episode_dir: Path, output_dir: Path, rel_path: str) -> None:
-        src = raw_episode_dir / rel_path
-        dst = output_dir / rel_path
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.exists():
-            return
-        shutil.copy2(src, dst)
