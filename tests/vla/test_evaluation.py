@@ -6,6 +6,9 @@ from vla.evaluation import (
     _is_stop,
     _motion_category,
     _turn_direction_agrees,
+    _wheel_is_stop,
+    _wheel_motion_category,
+    _wheel_steering_agrees,
     write_failure_analysis_csv,
     write_summary,
 )
@@ -109,3 +112,41 @@ def test_write_summary(tmp_path):
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["num_frames"] == 10
     assert data["mae_linear_velocity"] == 0.05
+
+# --- schema 2.0 wheel-velocity helpers ---------------------------------------
+
+
+def test_wheel_motion_category_forward():
+    assert _wheel_motion_category(0.4, 0.5) == "forward"
+
+
+def test_wheel_motion_category_reverse():
+    assert _wheel_motion_category(-0.4, -0.5) == "reverse"
+
+
+def test_wheel_is_stop_requires_both_wheels_near_zero():
+    assert _wheel_is_stop(0.01, -0.01) is True
+    assert _wheel_is_stop(0.2, 0.0) is False
+
+
+def test_wheel_steering_agreement_uses_right_minus_left_direction():
+    # Both pairs imply positive yaw signal (right - left > 0).
+    assert _wheel_steering_agrees((0.1, 0.4), (0.2, 0.5)) is True
+    assert _wheel_steering_agrees((0.4, 0.1), (0.2, 0.5)) is False
+
+
+def test_failure_csv_supports_schema2_columns(tmp_path):
+    rows = [{
+        "frame": 0,
+        "episode_index": 0,
+        "pred_left_wheel_velocity_mps": 0.1,
+        "pred_right_wheel_velocity_mps": 0.2,
+        "expert_left_wheel_velocity_mps": 0.1,
+        "expert_right_wheel_velocity_mps": 0.25,
+        "failure_category": "",
+    }]
+    path = tmp_path / "wheel_failures.csv"
+    write_failure_analysis_csv(rows, path)
+    content = path.read_text(encoding="utf-8")
+    assert "pred_left_wheel_velocity_mps" in content
+    assert "expert_right_wheel_velocity_mps" in content
