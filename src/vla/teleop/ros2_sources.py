@@ -435,6 +435,14 @@ class Ros2TeleopBridge:
         except Exception:
             return 0
 
+    def topic_type_names(self, topic: str) -> list[str]:
+        """Return ROS graph-advertised message types for a topic, if known."""
+        try:
+            mapping = dict(self._node.get_topic_names_and_types())
+            return list(mapping.get(topic, ()))
+        except Exception:
+            return []
+
     def shutdown(self) -> None:
         """Safe to call multiple times, and safe to call even if start-up
         only partially completed."""
@@ -898,20 +906,3 @@ def image_message_to_rgb_array(msg: Any, *, cv_bridge_factory: Optional[Callable
                 f"Image step {step} is smaller than packed row size {packed_row_bytes} "
                 f"for encoding {encoding!r} at {width}x{height}"
             )
-        expected = height * step
-        if raw.size < expected:
-            raise ValueError(
-                f"Image data too short for encoding {encoding!r} at {width}x{height} with step={step}: "
-                f"got {raw.size} bytes, need {expected}"
-            )
-        rows = raw[:expected].reshape(height, step)
-        array = rows[:, :packed_row_bytes].reshape(height, width, channels)
-        if layout == "bgr":
-            array = array[:, :, ::-1]
-        elif layout == "bgra":
-            array = array[:, :, [2, 1, 0]]
-        elif layout == "rgba":
-            array = array[:, :, :3]
-        elif layout == "mono":
-            array = np.repeat(array, 3, axis=2)
-        return np.ascontiguousarray(array)
