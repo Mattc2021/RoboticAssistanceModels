@@ -29,28 +29,40 @@ session:
 sources:
   front_left:
     type: ros2_image
-    topic: ""                   # NOT YET CONFIRMED: exact front-left camera topic (hardware questions 9-11)
+    topic: /camera/left/image_raw   # OBSERVED on the rover ROS2 graph; encoding/timestamp behavior still verified at runtime
   front_right:
     type: ros2_image
     optional: true
-    topic: ""                   # NOT YET CONFIRMED: exact front-right camera topic (hardware questions 9-11)
+    topic: /camera/right/image_raw  # OBSERVED on the rover ROS2 graph; physical left/right mapping still requires bench confirmation
   robot_telemetry:
     type: ros2_odrive
-    message_type: std_msgs/Float32   # NOT YET CONFIRMED: adjust if the real topics use a different std_msgs type
-    topics:                     # NOT YET CONFIRMED: ODrive raw telemetry topic per field (hardware question 6)
-      left_encoder_count: ""
-      right_encoder_count: ""
-      left_position_turns: ""
-      right_position_turns: ""
-      left_velocity_turns_s: ""
-      right_velocity_turns_s: ""
+    message_type: std_msgs/Float32   # fallback only; override each field below after `ros2 topic type` verification
+    max_skew_s: 0.075                # reject mixed-age telemetry snapshots rather than fabricating coherence
+    topics:
+      left_encoder_count:
+        topic: /odrive/left/encoder_count
+        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+      right_encoder_count:
+        topic: /odrive/right/encoder_count
+        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+      left_position_turns:
+        topic: /odrive/left/position
+        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+      right_position_turns:
+        topic: /odrive/right/position
+        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+      left_velocity_turns_s:
+        topic: /odrive/left/velocity
+        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+      right_velocity_turns_s:
+        topic: /odrive/right/velocity
+        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
   teleop_input:
     type: ros2_twist
     topic: /cmd_vel_joy          # CONFIRMED: observed operator_requested_twist topic (joystick -> teleop_twist_joy)
   motor_controller:
-    type: unconfigured           # REQUIRED FOR FIRST CONTACT: accepted-velocity feedback is not confirmed (hardware question 5);
-                                  # this stays unconfigured until a motor_controller adapter exists -- /cmd_vel is NOT
-                                  # proven to be "controller_accepted" (it is only the selected twist_mux output).
+    type: no_feedback            # read-only collection: no accepted/applied command feedback topic is confirmed yet.
+                                  # Preflight may pass, read_accepted() returns None, and send() always refuses.
 
 # Raw ODrive telemetry field names (never renamed to wheel_velocity_mps here -- see
 # src/vla/teleop/ros2_sources.py:ODRIVE_FIELD_NAMES and the m/s-conversion TODO in that file).
