@@ -3,7 +3,7 @@ import json
 import pytest
 import yaml
 
-from vla.training import episode_ids_for_split, episode_indices_for_split
+from vla.training import episode_ids_for_split, episode_indices_for_split, validate_training_dataset_metadata
 
 
 def _write_splits(path, manifest):
@@ -49,3 +49,27 @@ def test_episode_indices_for_split_missing_episode_raises(tmp_path):
 
     with pytest.raises(ValueError, match="not present in the dataset"):
         episode_indices_for_split(dataset_root, splits_path, "train")
+
+def test_validate_training_dataset_metadata_accepts_schema2():
+    schema, fields = validate_training_dataset_metadata({
+        "schema_version": "2.0",
+        "action_fields": ["left_wheel_velocity_mps", "right_wheel_velocity_mps"],
+    })
+    assert schema == "2.0"
+    assert fields == ("left_wheel_velocity_mps", "right_wheel_velocity_mps")
+
+
+def test_validate_training_dataset_metadata_rejects_schema_action_mismatch():
+    with pytest.raises(ValueError, match="do not match schema"):
+        validate_training_dataset_metadata({
+            "schema_version": "2.0",
+            "action_fields": ["linear_velocity_mps", "angular_velocity_radps"],
+        })
+
+
+def test_validate_training_dataset_metadata_rejects_unknown_schema():
+    with pytest.raises(ValueError, match="unsupported dataset schema_version"):
+        validate_training_dataset_metadata({
+            "schema_version": "999",
+            "action_fields": ["x", "y"],
+        })
