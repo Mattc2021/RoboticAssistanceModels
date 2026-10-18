@@ -63,16 +63,24 @@ def main() -> int:
     vla_config = load_vla_config()
     state_fields = tuple(args.state_fields) if args.state_fields else tuple(vla_config.state_fields)
     fps = args.fps if args.fps is not None else 10
+    # Action fields are intentionally inferred from the canonical source
+    # episodes' schema by lerobot_writer. configs/vla.yaml still carries the
+    # legacy software-smoke-test action declaration, and must not override a
+    # physical schema 2.0 episode's [left_wheel_velocity_mps,
+    # right_wheel_velocity_mps] action.
     writer_config = WriterConfig(
-        cameras=tuple(args.cameras), state_fields=state_fields,
-        action_fields=tuple(vla_config.action_fields), fps=fps, use_videos=args.use_videos,
+        cameras=tuple(args.cameras),
+        state_fields=state_fields,
+        action_fields=None,
+        fps=fps,
+        use_videos=args.use_videos,
     )
     action_bounds = None if args.no_action_bounds else action_bounds_from_config(load_vla_config())
 
     print(f"Source episodes: {len(episode_dirs)}")
     print(f"Cameras: {writer_config.cameras}")
     print(f"State fields: {writer_config.state_fields}")
-    print(f"Action fields: {writer_config.action_fields}")
+    print("Action fields: inferred from source RoverEpisode schema")
     print(f"FPS: {writer_config.fps}\n")
 
     report = build_lerobot_dataset(
