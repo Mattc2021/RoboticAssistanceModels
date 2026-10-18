@@ -4,9 +4,11 @@
         -> LeRobot writer (src/vla/lerobot_writer.py)
         -> LeRobotDataset reload
         -> SmolVLA forward pass
+        -> backward pass + one optimizer step
 
-This is pipeline validation only -- no training step, no backward pass, no
-claim of a useful policy. Requires GPU/internet/SmolVLA; run explicitly with
+This proves schema 2.0 reaches the actual training mechanics. It is still
+pipeline validation only and makes no claim that the synthetic fixtures teach
+a useful rover policy. Requires GPU/internet/SmolVLA; run explicitly with
 `pytest -m vla_integration`.
 """
 from __future__ import annotations
@@ -75,3 +77,14 @@ def test_wheel_velocity_fixtures_through_lerobot_and_smolvla_forward_pass(tmp_pa
     loss, _ = loaded.policy.forward(batch)
     loss_value = loss.item()
     assert math.isfinite(loss_value)
+
+    optimizer = torch.optim.AdamW(loaded.policy.parameters(), lr=1e-6)
+    optimizer.zero_grad()
+    loss.backward()
+    finite_gradients = [
+        torch.isfinite(p.grad).all().item()
+        for p in loaded.policy.parameters()
+        if p.grad is not None
+    ]
+    assert finite_gradients and all(finite_gradients)
+    optimizer.step()
