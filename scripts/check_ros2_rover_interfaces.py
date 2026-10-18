@@ -35,6 +35,14 @@ DEFAULT_TOPICS = {
     "cmd_vel_joy": "/cmd_vel_joy",
     "cmd_vel": "/cmd_vel",
     "joint_states": "/joint_states",
+    "camera_left": "/camera/left/image_raw",
+    "camera_right": "/camera/right/image_raw",
+    "odrive_left_encoder_count": "/odrive/left/encoder_count",
+    "odrive_right_encoder_count": "/odrive/right/encoder_count",
+    "odrive_left_position": "/odrive/left/position",
+    "odrive_right_position": "/odrive/right/position",
+    "odrive_left_velocity": "/odrive/left/velocity",
+    "odrive_right_velocity": "/odrive/right/velocity",
 }
 
 # ODrive raw telemetry topic names are NOT confirmed (hardware question 6) -- left empty on
@@ -96,6 +104,21 @@ def _run(bridge, args) -> None:
         ("cmd_vel (selected_twist, NOT confirmed as controller-accepted)", args.cmd_vel_topic, geometry_msgs.msg.Twist, False),
         ("joint_states", args.joint_states_topic, sensor_msgs.msg.JointState, True),
     ]
+
+    print("Observed rover topic types from ROS graph:")
+    for label, topic in (
+        ("camera_left", DEFAULT_TOPICS["camera_left"]),
+        ("camera_right", DEFAULT_TOPICS["camera_right"]),
+        ("odrive_left_encoder_count", DEFAULT_TOPICS["odrive_left_encoder_count"]),
+        ("odrive_right_encoder_count", DEFAULT_TOPICS["odrive_right_encoder_count"]),
+        ("odrive_left_position", DEFAULT_TOPICS["odrive_left_position"]),
+        ("odrive_right_position", DEFAULT_TOPICS["odrive_right_position"]),
+        ("odrive_left_velocity", DEFAULT_TOPICS["odrive_left_velocity"]),
+        ("odrive_right_velocity", DEFAULT_TOPICS["odrive_right_velocity"]),
+    ):
+        types = bridge.topic_type_names(topic)
+        print(f"  {label:<28} {topic:<38} {types or ['<not discovered>']}")
+    print()
 
     print(f"{'topic':<55}{'publisher seen':<16}{'sample received':<18}{'detail'}")
     print("-" * 110)
