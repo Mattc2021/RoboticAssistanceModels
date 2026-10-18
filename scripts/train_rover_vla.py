@@ -4,11 +4,12 @@ pipeline-validation-only, see docs/vla.md).
 
 Model inputs: front_left RGB, state [linear_velocity_mps,
 angular_velocity_radps], natural-language task.
-Model output: [commanded_linear_velocity_mps, commanded_angular_velocity_radps].
+Model output is taken from the written dataset's schema metadata:
+- schema 1.0: [linear_velocity_mps, angular_velocity_radps]
+- schema 2.0: [left_wheel_velocity_mps, right_wheel_velocity_mps]
 
-LEGACY: this trains only on schema 1.0 velocity datasets.
-TODO(VLA): Accept schema 2.0 wheel-velocity actions (left/right wheel velocity, m/s).
-# Blocked until promoted, validated physical teleop episodes exist to train on.
+SmolVLA treats the 2-D action vector generically; the LeRobot writer
+records the exact action field names and refuses to mix schema versions.
 
 Does not claim convergence or useful control from training loss alone --
 see scripts/evaluate_rover_vla.py for offline evaluation against held-out
