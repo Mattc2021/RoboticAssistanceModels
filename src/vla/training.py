@@ -27,6 +27,7 @@ import yaml
 
 from vla.environment import capture_environment, write_environment_json
 from vla.lerobot_writer import read_dataset_metadata, read_provenance
+from vla.schemas import ACTION_FIELDS_BY_SCHEMA, SUPPORTED_SCHEMA_VERSIONS
 
 
 @dataclass
@@ -121,6 +122,21 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         summary.dataset_metadata = dataset_metadata
     except FileNotFoundError as exc:
         summary.errors.append(f"dataset metadata not found: {exc}")
+        return summary
+
+    schema_version = str(dataset_metadata.get("schema_version"))
+    if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+        summary.errors.append(
+            f"unsupported dataset schema_version={schema_version!r}; supported={SUPPORTED_SCHEMA_VERSIONS}"
+        )
+        return summary
+    expected_action_fields = list(ACTION_FIELDS_BY_SCHEMA[schema_version])
+    actual_action_fields = list(dataset_metadata.get("action_fields") or [])
+    if actual_action_fields != expected_action_fields:
+        summary.errors.append(
+            f"dataset action_fields={actual_action_fields} do not match schema {schema_version} "
+            f"expected action_fields={expected_action_fields}"
+        )
         return summary
 
     try:
