@@ -72,9 +72,10 @@ camera/ODrive/Twist hooks and an initial physical telemetry log has been capture
 but no promoted physical schema 2.0 RoverEpisode exists yet. Entry point:
 `python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml`.
 Physical episodes use schema 2.0, where the action is
-`[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s (positive = forward on
-both wheels; the motor-driver ROS2 node, not this layer, converts to ODrive
-turns/second). Simulation and fixture episodes stay on legacy schema 1.0
+`[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s (positive = forward on both wheels). This is the canonical training
+action; the current physical rover exposes body-space /cmd_vel Twist, so the
+control adapter between the two remains a verified-hardware step rather than
+an assumed direct pass-through. Simulation and fixture episodes stay on legacy schema 1.0
 (`[linear_velocity_mps, angular_velocity_radps]`) and are never reinterpreted.
 The LeRobot writer, SmolVLA training loop, and offline evaluator now support
 both schema 1.0 and schema 2.0 explicitly from persisted dataset metadata;
