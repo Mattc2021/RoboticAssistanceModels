@@ -47,10 +47,10 @@ sources:
 # requires a code change, since telemetry rows are plain name -> float mappings.
 telemetry_fields: []
 
-# REQUIRED FOR FIRST CONTACT: schema 2.0 command fields, wheel velocity in m/s, positive =
-# forward for both wheels (confirmed interface -- the motor-driver ROS2 node, not this
-# dataset layer, converts this to ODrive turns/second). Whether accepted/applied velocity is
-# published back is still open (hardware question 5).
+# Canonical schema 2.0 action fields, wheel velocity in m/s, positive = forward
+# for both wheels. These are NOT the currently observed /cmd_vel Twist fields;
+# a verified control adapter must produce them before a physical session can be
+# promoted. Whether accepted/applied wheel velocity is published back is open.
 command_fields:
   - left_wheel_velocity_mps
   - right_wheel_velocity_mps
