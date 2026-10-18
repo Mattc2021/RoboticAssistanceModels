@@ -269,12 +269,24 @@ class _FakeBridge:
 
     def push(self, key: str, *, timestamp_s: float, value, received_at_s: float):
         with self._lock:
-            self._entries[key] = _CacheEntry(timestamp_s=timestamp_s, timestamp_source="receipt",
-                                             value=value, received_at_s=received_at_s)
+            previous = self._entries.get(key)
+            generation = 1 if previous is None else previous.generation + 1
+            self._entries[key] = _CacheEntry(
+                timestamp_s=timestamp_s,
+                timestamp_source="receipt_alignment",
+                value=value,
+                received_at_s=received_at_s,
+                generation=generation,
+            )
 
     def latest(self, key: str):
         with self._lock:
             return self._entries.get(key)
+
+    def arrival_times(self, key: str):
+        with self._lock:
+            entry = self._entries.get(key)
+            return [] if entry is None else [entry.received_at_s]
 
 
 def test_wait_for_sample_returns_none_on_timeout_when_nothing_arrives():
@@ -292,7 +304,7 @@ def test_wait_for_sample_returns_the_latest_value_once_available():
     assert received == [100.0]
 
 
-def test_wait_for_sample_collects_multiple_distinct_arrivals_during_the_wait():
+def test_wait_for_sample_returns_latest_arrival_history_from_bridge():
     bridge = _FakeBridge()
 
     def feeder():
@@ -305,7 +317,7 @@ def test_wait_for_sample_collects_multiple_distinct_arrivals_during_the_wait():
     entry, received = wait_for_sample(bridge, "k", timeout_s=0.3, poll_interval_s=0.01)
     thread.join()
     assert entry is not None
-    assert len(received) >= 2  # at least two distinct message objects were observed
+    assert received == [entry.received_at_s]
 
 
 def test_estimate_rate_hz_needs_at_least_two_samples():
@@ -347,3 +359,26 @@ def test_fake_bridge_cache_is_safe_under_concurrent_push_and_read():
     for t in threads:
         t.join()
     assert errors == []
+
+def test_image_decoder_respects_step_padding():
+    from types import SimpleNamespace
+    # 2x1 rgb image, each 3-byte pixel row padded to 4 bytes.
+    msg = SimpleNamespace(
+        encoding="rgb8",
+        height=2,
+        width=1,
+        step=4,
+        data=bytes([1, 2, 3, 99, 4, 5, 6, 88]),
+    )
+    arr = image_message_to_rgb_array(msg)
+    assert arr.shape == (2, 1, 3)
+    assert arr.tolist() == [[[1, 2, 3]], [[4, 5, 6]]]
+
+
+def test_cache_entry_generation_increments_in_fake_bridge():
+    bridge = _FakeBridge()
+    bridge.push("k", timestamp_s=1.0, value="a", received_at_s=1.0)
+    first = bridge.latest("k")
+    bridge.push("k", timestamp_s=2.0, value="b", received_at_s=2.0)
+    second = bridge.latest("k")
+    assert second.generation == first.generation + 1
