@@ -36,6 +36,7 @@ from vla.teleop.ros2_sources import (
 from vla.teleop.session import CollectionConfig, SourceSet
 from vla.teleop.sources import (
     MockMotorSink,
+    NoFeedbackMotorSink,
     UnconfiguredCameraSource,
     UnconfiguredMotorSink,
     UnconfiguredRobotStateSource,
@@ -48,7 +49,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_TELEOP_CONFIG = REPO_ROOT / "configs" / "teleop_collection.yaml"
 
 CAMERA_TYPES = ("unconfigured", "webcam_dev", "ros2_image")
-MOTOR_TYPES = ("unconfigured", "mock")
+MOTOR_TYPES = ("unconfigured", "mock", "no_feedback")
 _TELEMETRY_TYPES = ("unconfigured", "ros2_odrive")
 _COMMAND_TYPES = ("unconfigured", "ros2_twist")
 
@@ -140,8 +141,35 @@ def _build_telemetry(name: str, block: dict, bridge_holder: _LazyBridge):
     topics = block.get("topics")
     if not isinstance(topics, dict) or any(f not in topics for f in ODRIVE_FIELD_NAMES):
         raise TeleopConfigError(f"sources.{name}.topics must list a topic for every one of {ODRIVE_FIELD_NAMES}")
-    return Ros2OdriveTelemetrySource(name, bridge_holder.get(), topics,
-                                     msg_type_name=block.get("message_type", "std_msgs/Float32"))
+
+    # Each ODrive field may be configured as either:
+    #   field: /topic
+    # or:
+    #   field:
+    #     topic: /topic
+    #     message_type: std_msgs/Float64
+    # This avoids assuming encoder counts, positions, and velocities all use
+    # the same scalar message type.
+    for field_name in ODRIVE_FIELD_NAMES:
+        spec = topics[field_name]
+        if isinstance(spec, str):
+            if not spec.strip():
+                raise TeleopConfigError(f"sources.{name}.topics.{field_name} must not be empty")
+        elif isinstance(spec, dict):
+            if not str(spec.get("topic") or "").strip():
+                raise TeleopConfigError(f"sources.{name}.topics.{field_name}.topic is required")
+        else:
+            raise TeleopConfigError(
+                f"sources.{name}.topics.{field_name} must be a topic string or mapping"
+            )
+
+    return Ros2OdriveTelemetrySource(
+        name,
+        bridge_holder.get(),
+        topics,
+        msg_type_name=block.get("message_type", "std_msgs/Float32"),
+        max_skew_s=float(block.get("max_skew_s", 0.075)),
+    )
 
 
 def _build_command(name: str, block: dict, bridge_holder: _LazyBridge):
@@ -184,7 +212,12 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
 
     state_src = _build_telemetry("robot_telemetry", state_block, bridge_holder)
     command_src = _build_command("teleop_input", command_block, bridge_holder)
-    motor_src = UnconfiguredMotorSink("motor_controller") if motor_block["type"] == "unconfigured" else MockMotorSink()
+    if motor_block["type"] == "unconfigured":
+        motor_src = UnconfiguredMotorSink("motor_controller")
+    elif motor_block["type"] == "no_feedback":
+        motor_src = NoFeedbackMotorSink("motor_controller")
+    else:
+        motor_src = MockMotorSink()
 
     for name, block in (("front_left", front_left_block), ("robot_telemetry", state_block),
                         ("teleop_input", command_block), ("motor_controller", motor_block)):
@@ -237,5 +270,4 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
         config_errors=config_errors,
         ros2_bridge=bridge_holder.built,
     )
-
 
