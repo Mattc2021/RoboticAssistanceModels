@@ -88,6 +88,28 @@ def episode_indices_for_split(dataset_root: Path, splits_path: Path, split_name:
     return sorted(indices)
 
 
+def validate_training_dataset_metadata(dataset_metadata: dict) -> tuple[str, tuple[str, ...]]:
+    """Validate the persisted action contract before loading a policy.
+
+    Returns (schema_version, action_fields). Both schema 1.0 and 2.0 are
+    first-class; anything else fails rather than being inferred from vector
+    width.
+    """
+    schema_version = str(dataset_metadata.get("schema_version"))
+    if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(
+            f"unsupported dataset schema_version={schema_version!r}; supported={SUPPORTED_SCHEMA_VERSIONS}"
+        )
+    expected = tuple(ACTION_FIELDS_BY_SCHEMA[schema_version])
+    actual = tuple(dataset_metadata.get("action_fields") or ())
+    if actual != expected:
+        raise ValueError(
+            f"dataset action_fields={list(actual)} do not match schema {schema_version} "
+            f"expected action_fields={list(expected)}"
+        )
+    return schema_version, actual
+
+
 def _set_seed(seed: int) -> None:
     import numpy as np
     import torch
@@ -124,19 +146,10 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         summary.errors.append(f"dataset metadata not found: {exc}")
         return summary
 
-    schema_version = str(dataset_metadata.get("schema_version"))
-    if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
-        summary.errors.append(
-            f"unsupported dataset schema_version={schema_version!r}; supported={SUPPORTED_SCHEMA_VERSIONS}"
-        )
-        return summary
-    expected_action_fields = list(ACTION_FIELDS_BY_SCHEMA[schema_version])
-    actual_action_fields = list(dataset_metadata.get("action_fields") or [])
-    if actual_action_fields != expected_action_fields:
-        summary.errors.append(
-            f"dataset action_fields={actual_action_fields} do not match schema {schema_version} "
-            f"expected action_fields={expected_action_fields}"
-        )
+    try:
+        validate_training_dataset_metadata(dataset_metadata)
+    except ValueError as exc:
+        summary.errors.append(str(exc))
         return summary
 
     try:
