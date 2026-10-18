@@ -12,6 +12,7 @@ from vla.teleop.schemas import EventType
 from vla.teleop.session import CollectionConfig, CollectionSession, SourceSet, run_preflight, write_session_summary
 from vla.teleop.sources import (
     MockMotorSink,
+    NoFeedbackMotorSink,
     ReplayCameraSource,
     ReplayCommandSource,
     ReplayStateSource,
@@ -310,6 +311,20 @@ def test_mock_motor_declared_in_config_is_mock_sink(tmp_path):
     assert loaded.config_errors == []
 
 
+def test_no_feedback_motor_declared_in_config_is_passive_sink(tmp_path):
+    def mutate(raw):
+        raw["sources"]["motor_controller"]["type"] = "no_feedback"
+        raw["session"]["operator"] = "tester"
+        raw["telemetry_fields"] = ["linear_velocity_mps"]
+        raw["command_fields"] = ["linear_velocity_mps"]
+    loaded = load_teleop_config(_write_config(tmp_path, mutate))
+    assert isinstance(loaded.sources.motor, NoFeedbackMotorSink)
+    assert loaded.sources.motor.preflight().ok is True
+    assert loaded.sources.motor.read_accepted() is None
+    with pytest.raises(RuntimeError, match="read-only"):
+        loaded.sources.motor.send({"linear_velocity_mps": 1.0})
+
+
 # --- preflight -----------------------------------------------------------------
 
 
@@ -368,3 +383,14 @@ def test_session_summary_written_as_json_and_markdown(tmp_path):
     assert on_disk["successful_episodes"] == 1 == summary["successful_episodes"]
     assert (session.session_dir / "session_summary.md").is_file()
     assert on_disk["promoted_usable_frames"] is None  # alignment is not run during collection
+
+def test_ros2_odrive_nested_topic_spec_validation_rejects_empty_topic(tmp_path):
+    def mutate(raw):
+        raw["sources"]["robot_telemetry"].update(
+            type="ros2_odrive",
+            topics={f: {"topic": f"/odrive/{f}", "message_type": "std_msgs/Float32"} for f in ODRIVE_FIELD_NAMES},
+        )
+        raw["sources"]["robot_telemetry"]["topics"]["left_encoder_count"]["topic"] = ""
+    path = _write_config(tmp_path, mutate)
+    with pytest.raises(TeleopConfigError, match="left_encoder_count"):
+        load_teleop_config(path)
