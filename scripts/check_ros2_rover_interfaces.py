@@ -56,6 +56,8 @@ def main() -> int:
     parser.add_argument("--cmd-vel-joy-topic", default=DEFAULT_TOPICS["cmd_vel_joy"])
     parser.add_argument("--cmd-vel-topic", default=DEFAULT_TOPICS["cmd_vel"])
     parser.add_argument("--joint-states-topic", default=DEFAULT_TOPICS["joint_states"])
+    parser.add_argument("--camera-left-topic", default=DEFAULT_TOPICS["camera_left"])
+    parser.add_argument("--camera-right-topic", default=DEFAULT_TOPICS["camera_right"])
     parser.add_argument("--odrive-topic", action="append", default=[], metavar="FIELD=/topic/name",
                        help="repeatable; e.g. --odrive-topic left_velocity_turns_s=/odrive/left/velocity")
     parser.add_argument("--sign-check", action="store_true",
@@ -98,11 +100,13 @@ def _run(bridge, args) -> None:
         wait_for_sample,
     )
 
-    checks: list[tuple[str, str, object, bool]] = [
-        ("joy", args.joy_topic, sensor_msgs.msg.Joy, True),
-        ("cmd_vel_joy (operator_requested_twist)", args.cmd_vel_joy_topic, geometry_msgs.msg.Twist, False),
-        ("cmd_vel (selected_twist, NOT confirmed as controller-accepted)", args.cmd_vel_topic, geometry_msgs.msg.Twist, False),
-        ("joint_states", args.joint_states_topic, sensor_msgs.msg.JointState, True),
+    checks: list[tuple[str, str, object, bool, object | None]] = [
+        ("camera_left", args.camera_left_topic, sensor_msgs.msg.Image, True, "sensor"),
+        ("camera_right", args.camera_right_topic, sensor_msgs.msg.Image, True, "sensor"),
+        ("joy", args.joy_topic, sensor_msgs.msg.Joy, True, "sensor"),
+        ("cmd_vel_joy (operator_requested_twist)", args.cmd_vel_joy_topic, geometry_msgs.msg.Twist, False, None),
+        ("cmd_vel (selected_twist, NOT confirmed as controller-accepted)", args.cmd_vel_topic, geometry_msgs.msg.Twist, False, None),
+        ("joint_states", args.joint_states_topic, sensor_msgs.msg.JointState, True, "sensor"),
     ]
 
     print("Observed rover topic types from ROS graph:")
@@ -124,8 +128,11 @@ def _run(bridge, args) -> None:
     print("-" * 110)
 
     results: dict[str, object] = {}
-    for key, topic, msg_type, has_header in checks:
-        bridge.subscribe(key, topic, msg_type, has_header=has_header)
+    from rclpy.qos import qos_profile_sensor_data
+
+    for key, topic, msg_type, has_header, qos_kind in checks:
+        qos = qos_profile_sensor_data if qos_kind == "sensor" else None
+        bridge.subscribe(key, topic, msg_type, has_header=has_header, qos=qos)
         publisher_seen = bridge.topic_publisher_count(topic) > 0
         entry, _ = wait_for_sample(bridge, key, timeout_s=args.wait_seconds)
         detail = "no sample" if entry is None else _describe(key, entry.value, twist_to_fields, joy_raw_fields, joint_state_to_fields)
@@ -163,6 +170,12 @@ def _run(bridge, args) -> None:
 
 def _describe(key, msg, twist_to_fields, joy_raw_fields, joint_state_to_fields) -> str:
     try:
+        if key in ("camera_left", "camera_right"):
+            return (
+                f"{int(msg.width)}x{int(msg.height)} "
+                f"encoding={getattr(msg, 'encoding', '<unknown>')} "
+                f"step={getattr(msg, 'step', '<unknown>')}"
+            )
         if key == "joy":
             raw = joy_raw_fields(msg)
             return f"axes={len(raw['axes'])} buttons={len(raw['buttons'])}"
