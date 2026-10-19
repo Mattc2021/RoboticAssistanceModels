@@ -17,7 +17,7 @@
 
 session:
   raw_root: datasets/raw/teleop
-  operator: ""                  # REQUIRED FOR FIRST CONTACT
+  operator: "Damon_Matthew"                  # REQUIRED FOR FIRST CONTACT
   min_free_disk_gb: 5.0
   camera_queue_size: 8
   ros2_node_name: teleop_data_logger_bridge   # OPTIONAL: rclpy node name for the shared bridge
@@ -41,10 +41,10 @@ sources:
     topics:
       left_encoder_count:
         topic: /odrive/left/encoder_count
-        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Int32   # TODO(HARDWARE): verify exact scalar type
       right_encoder_count:
         topic: /odrive/right/encoder_count
-        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Int32   # TODO(HARDWARE): verify exact scalar type
       left_position_turns:
         topic: /odrive/left/position
         message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
