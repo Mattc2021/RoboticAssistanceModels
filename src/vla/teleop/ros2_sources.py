@@ -45,6 +45,8 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from rclpy.qos import qos_profile_sensor_data
+
 from vla.teleop.sources import (
     CameraFrame,
     CameraSource,
@@ -529,7 +531,13 @@ class Ros2CameraSource(CameraSource):
         self._bridge = bridge
         self._preflight_timeout_s = preflight_timeout_s
         self._key = f"camera:{name}"
-        bridge.subscribe(self._key, topic, sensor_msgs.msg.Image, has_header=True)
+        bridge.subscribe(
+            self._key,
+            topic,
+            sensor_msgs.msg.Image,
+            has_header=True,
+            qos=qos_profile_sensor_data,
+        )
 
     def preflight(self) -> SourceStatus:
         if self._bridge.topic_publisher_count(self.topic) == 0:
