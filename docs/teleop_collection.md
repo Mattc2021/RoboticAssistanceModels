@@ -1,10 +1,11 @@
 # Rover teleoperation collection: pilot plan
 
-Status: **collection tooling and read-only ROS2 hardware hooks are implemented.**
-An initial raw teleop telemetry log has been captured from the physical rover, but no promoted
-physical schema 2.0 RoverEpisode exists yet. This repository still does not publish motor
-commands; physical collection observes the rover through ROS2 and remains blocked from training
-promotion until the verified state/action conversion is complete.
+Status: **collection tooling and read-only ROS2 hardware hooks are implemented, and promotion
+to schema 3.0 (the current physical rover contract -- see docs/vla.md) is unblocked in code.**
+An initial raw teleop telemetry log has been captured from the physical rover. This repository
+still does not publish motor commands; physical collection observes the rover through ROS2
+only. No physical schema 3.0 training run has happened yet -- promotion being unblocked is not
+the same as training having started; see "Prerequisites" below.
 
 ## What exists
 
@@ -17,7 +18,7 @@ promotion until the verified state/action conversion is complete.
 | Session + preflight | `src/vla/teleop/session.py` | tested |
 | Terminal keys | `src/vla/teleop/terminal.py` | tested |
 | Alignment | `src/vla/teleop/synchronization.py` | tested |
-| Promotion (raw -> RoverEpisode) | `src/vla/converters/teleop.py`, `scripts/promote_teleop_dataset.py` | mapping implemented (wheel velocity); still needs real raw session data with `left/right_wheel_velocity_mps` command fields |
+| Promotion (raw -> RoverEpisode) | `src/vla/converters/teleop.py`, `scripts/promote_teleop_dataset.py` | defaults to schema 3.0 (Twist action, raw ODrive state); `--schema-version 2.0` kept for historical wheel-velocity fixtures/tests only |
 | Validation | `scripts/validate_vla_dataset.py --teleop` | tested |
 | Splitting (by whole episode) | `scripts/create_vla_splits.py` | tested |
 | Training-data manifest | `scripts/build_teleop_manifest.py` | tested; filters to `source == "teleop"` by default |
@@ -30,14 +31,23 @@ promotion until the verified state/action conversion is complete.
 Raw data goes to `datasets/raw/teleop/<session_id>/`. It is gitignored and never modified after
 it is written.
 
-## Physical ROS2 data path (read-only hooks -- not yet promotable to schema 2.0)
+## Physical ROS2 data path (read-only hooks -- promotable to schema 3.0)
 
 `src/vla/teleop/ros2_sources.py` adds real ROS2 adapters (`Ros2CameraSource`, `Ros2OdriveTelemetrySource`,
 `Ros2TwistCommandSource`) behind one shared `Ros2TeleopBridge` (one rclpy node, one executor/spin
 thread). They are read-only: this repository still never publishes a ROS2 message. The goal of
 this layer is moving preflight substantially closer to READY against the real rover, not motor
-control, and it does not by itself make any episode promotable to schema 2.0 -- see "Remaining
-blockers" below.
+control.
+
+**Schema 3.0 superseded schema 2.0 as the promotion target** (see
+`src/vla/schemas.py` and docs/vla.md's "Schema 3.0" section): schema 2.0
+needed canonical wheel velocity in m/s and the five `RoverState` fields
+(x/y/yaw/v/omega), neither of which this ROS2 path -- or any real rover
+session -- has ever produced. Schema 3.0 instead requires exactly what the
+six raw ODrive topics and `/cmd_vel_joy` actually provide, so promotion
+from a real ROS2-collected session is no longer blocked on an
+unconfirmed hardware conversion -- see "Remaining verification" below for
+what is still worth confirming before trusting the data's quality.
 
 **CONFIRMED HOOKS** (observed on the real rover's ROS2 graph):
 
@@ -89,23 +99,26 @@ script.
 controller did. This is unchanged from before ROS2 integration; it just now has a real source
 instead of `UnconfiguredTeleopCommandSource`.
 
-**Remaining blockers before any physical schema 2.0 `RoverEpisode` can be promoted**:
+**Remaining verification** (does not block schema 3.0 promotion mechanically, but matters for
+trusting the data once collected):
 
-1. Confirmed camera topics/encoding (NOT YET CONFIRMED above).
-2. Confirmed ODrive telemetry topics (NOT YET CONFIRMED above) -- `robot_telemetry` currently
-   can only report raw `turns`/`encoder_count` fields, not the five canonical `RoverState`
-   fields (hardware question 13 is unchanged by this work).
-3. The `turns_per_second -> m/s` conversion (gear ratio, wheel diameter, motor-vs-wheel turns --
-   hardware question 6) -- documented, not implemented; promotion from raw ODrive telemetry to
-   `left/right_wheel_velocity_mps` stays blocked until this is confirmed.
-4. A verified mapping from the observed body-space `/cmd_vel_joy`
-   `[linear_velocity_mps, angular_velocity_radps]` command into canonical schema 2.0
-   `[left_wheel_velocity_mps, right_wheel_velocity_mps]`. The software intentionally does not
-   guess wheel track or motor-driver kinematics, so promotion remains blocked until that
-   hardware/control contract is confirmed.
+1. Camera topic/encoding verification at the bench -- `/camera/left|right/image_raw` names are
+   populated in `configs/teleop_collection.ros2_rover.yaml`, but the exact encoding and physical
+   left/right sensor mapping are still confirmed at runtime, not guessed.
+2. Whether `odrive_driver` publishes an accepted/applied command back at all (hardware question
+   5) -- until a real accepted-command topic is confirmed, every schema 3.0 action comes from
+   `kind="operator_requested"` (`action_source` records this per episode).
+3. The `odrive_driver` <-> ODrive wiring/sign convention and the `turns_per_second -> m/s`
+   conversion (gear ratio, wheel diameter, motor-vs-wheel turns -- hardware question 6) remain
+   genuinely undone. Schema 3.0 does not need either of these (it records raw turns/second and a
+   body-space Twist action directly), but they would still matter for any future schema that
+   wants wheel velocity in m/s.
 
-This is expected: the task behind this section was explicitly to get read-only hooks working
-and preflight closer to READY, not to claim schema 2.0 readiness.
+**Schema 2.0 remains historical/experimental**: it needed a verified mapping from body-space
+`/cmd_vel_joy` into `[left_wheel_velocity_mps, right_wheel_velocity_mps]`, which no real ROS2
+session has ever produced (hardware questions 4/6 above). `wheel_velocity_action_mapping` is kept
+only for fixtures/tests built directly with canonical wheel-m/s fields, never for data collected
+through this ROS2 path.
 
 ### ROS2 data-integrity guarantees
 
@@ -131,19 +144,16 @@ The ROS2 collection layer now enforces several rules before physical data is tru
 SmolVLA / teleop expert
         |
         v
-left/right wheel velocity [m/s]      <-- canonical schema 2.0 RoverAction
+linear_velocity_mps, angular_velocity_radps      <-- canonical schema 3.0 action (LegacyVelocityAction,
+        |                                            reused verbatim -- the SAME body-space Twist quantity)
+        v
+/cmd_vel_joy (geometry_msgs/Twist)                <-- the VLA's command IS this topic's content; no
+        |                                            conversion layer in between
+        v
+teleop_twist_joy -> twist_mux -> odrive_driver
         |
         v
-verified rover-control adapter        <-- still requires confirmed differential-drive mapping
-        |
-        v
-/cmd_vel body-space Twist
-        |
-        v
-odrive_driver / motor-control stack
-        |
-        v
-hardware-specific conversion
+hardware-specific conversion (turns/second, ODrive control -- NOT this repository's concern)
         |
         v
 ODrive
@@ -152,38 +162,51 @@ ODrive
 motors
 ```
 
-The VLA never commands torque directly and never commands ODrive turns/second directly.
-The observed physical interface is currently `/cmd_vel` body-space Twist, so the exact
-wheel-m/s <-> Twist/control mapping must be verified before closed-loop use. Nothing under
-`src/vla/` guesses hardware geometry, gearing, or ODrive control semantics.
+The VLA never commands torque, PWM, or ODrive turns/second directly, and -- as of schema
+3.0 -- it never needs to command wheel velocity in m/s either: its action is the exact
+body-space Twist the rover already consumes. Nothing under `src/vla/` guesses hardware
+geometry, gearing, or ODrive control semantics.
 
 ## Action schema
 
-Physical teleop episodes use **schema 2.0**: the action is
-`[left_wheel_velocity_mps, right_wheel_velocity_mps]` in meters/second. Positive velocity
-drives the rover forward on each wheel; negative drives it backward. The same canonical
-sign convention applies to both wheels -- if a physical motor is wired or mounted inverted,
-normalizing that sign is the hardware adapter's job, below this schema, never this
-contract's. Each episode's `action_source` records whether the action came from
-`controller_accepted` (the velocity the controller actually applied, preferred for
-training) or `operator_requested` (fallback, when no accepted stream exists).
+Physical teleop episodes default to **schema 3.0** (the current physical rover contract --
+see `src/vla/schemas.py` and docs/vla.md's "Schema 3.0" section): the action is
+`[linear_velocity_mps, angular_velocity_radps]`, the same body-space Twist command already
+read from `/cmd_vel_joy`. It is `LegacyVelocityAction`, reused verbatim from schema 1.0 (same
+type, same sign convention: positive linear = forward, positive angular = counterclockwise/left)
+-- not a new, duplicate type, because the quantity is genuinely identical. The promotion mapping
+(`vla.converters.teleop.twist_passthrough_action_mapping`) is a direct pass-through of the raw
+command's `linear_velocity_mps`/`angular_velocity_radps` fields. Each episode's `action_source`
+records whether the action came from `controller_accepted` (preferred, when a verified accepted
+stream exists -- see "Remaining verification" above) or `operator_requested` (today's only real
+source).
 
-Legacy schema 1.0 episodes (simulation and fixture data) keep the velocity action
-`[linear_velocity_mps, angular_velocity_radps]`. They are never reinterpreted. The
-LeRobot writer refuses to mix schema 1.0 and 2.0 in one dataset.
+Schema 3.0's canonical state is the six raw ODrive telemetry fields
+(`left/right_encoder_count`, `left/right_position_turns`, `left/right_velocity_turns_s`) --
+`PhysicalRoverState`, not the legacy `RoverState` ([x_m, y_m, yaw_rad, v, omega]). Promotion
+requires exactly these six fields in the raw session's declared `telemetry_fields`; it never
+requires x_m/y_m/yaw_rad or wheel velocity in m/s, since the rover does not expose them.
 
-The promotion mapping is a confirmed, direct pass-through implemented in code
-(`vla.converters.teleop.wheel_velocity_action_mapping`) -- promotion is no longer
-blocked waiting on motor-interface semantics. It is still blocked per episode if that
-episode's raw `command_fields` don't include both `left_wheel_velocity_mps` and
-`right_wheel_velocity_mps`.
+**Schema 2.0 (historical/experimental)**: the action is
+`[left_wheel_velocity_mps, right_wheel_velocity_mps]` in meters/second, with the same per-wheel
+sign convention. `vla.converters.teleop.wheel_velocity_action_mapping` is kept only for
+fixtures/tests built directly with canonical wheel-m/s command fields -- no real ROS2 session has
+ever produced them, so no physical episode should be promoted to schema 2.0. **Schema 1.0
+(historical/simulation)**: the action is `[linear_velocity_mps, angular_velocity_radps]`,
+identical in shape to schema 3.0's but used by simulation/fixture data, never physical sessions.
+None of the three schemas are ever reinterpreted into one another, and the LeRobot writer refuses
+to mix schema versions in one dataset. Pass `--schema-version 2.0` to
+`scripts/promote_teleop_dataset.py` to promote historical fixtures/sessions against the
+(no-longer-default) wheel-velocity schema instead.
 
-> **SUPERSEDED DESIGN DECISION.** An earlier revision of this document described schema
-> 2.0 as motor torque (`left_motor_torque_nm`/`right_motor_torque_nm`, N·m). The rover
-> builder clarified that the motor-control software works in wheel velocity, and that the
-> motor-driver node (not this dataset layer) owns the velocity -> turns/second -> ODrive
-> conversion. No real torque dataset was ever collected under that design; it is recorded
-> here, not erased, since earlier sessions' work referenced it.
+> **SUPERSEDED DESIGN DECISIONS.** An earlier revision of this document described the physical
+> action as motor torque (`left_motor_torque_nm`/`right_motor_torque_nm`, N·m); the rover builder
+> clarified the control software works in wheel velocity, not torque. A later revision then made
+> wheel velocity (schema 2.0) the physical target; first real ROS2 hardware integration showed
+> the rover does not expose that interface either -- only raw ODrive turns and a body-space Twist
+> command, which schema 3.0 now reflects. No real torque or wheel-m/s dataset was ever collected
+> under either superseded design; both are recorded here, not erased, since earlier sessions'
+> work referenced them.
 
 ## Software pipeline validation (synthetic fixtures -- not physical data)
 
@@ -199,6 +222,12 @@ dataset), a fresh `LeRobotDataset` reload, and one real SmolVLA forward pass wit
 loss (`tests/vla/test_wheel_velocity_fixture_pipeline_integration.py`, `pytest -m
 vla_integration`). No training step runs against them -- forward pass only.
 
+Schema 3.0 has no equivalent hand-built, GPU-proven fixture set yet -- its software path is
+instead covered by ordinary unit/integration tests (`tests/vla/teleop/test_physical_schema_conversion.py`,
+`tests/vla/test_lerobot_writer.py`'s physical-episode tests, `tests/vla/test_episode.py`'s
+round-trip test), which don't need GPU/SmolVLA. A `pytest -m vla_integration`-level forward-pass
+proof for schema 3.0, mirroring the schema 2.0 fixtures above, has not been built.
+
 ## Running a session
 
 ```bash
@@ -208,10 +237,13 @@ python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml 
 # 2. Collect
 python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml
 
-# 3. Promote (always writes alignment_report.json; promotes any episode whose raw
-#    command_fields include left/right_wheel_velocity_mps, rejects the rest with a reason)
+# 3. Promote (always writes alignment_report.json; defaults to schema 3.0 -- requires the raw
+#    session's telemetry_fields to cover the six ODrive fields and command_fields to cover
+#    linear_velocity_mps/angular_velocity_radps; rejects the rest with a reason. Pass
+#    --schema-version 2.0 to promote historical wheel-velocity fixtures/sessions instead.)
 python scripts/promote_teleop_dataset.py --session datasets/raw/teleop/<session_id> \
-    --output datasets/custom/vla/rover_episodes/<collection_name>
+    --output datasets/custom/vla/rover_episodes/<collection_name> \
+    --config configs/teleop_collection.ros2_rover.yaml
 
 # 4. Validate promoted episodes
 python scripts/validate_vla_dataset.py --path datasets/custom/vla/rover_episodes/<collection_name> \
@@ -242,9 +274,10 @@ python scripts/train_rover_vla.py --dataset-root datasets/custom/vla/lerobot/<co
 Collection never triggers any of steps 3-8 automatically. Each is a separate, hand-run command,
 and step 8 (training) is never run until a person has reviewed step 7's EDA output.
 
-`scripts/train_rover_vla.py`/`scripts/evaluate_rover_vla.py` currently accept only legacy schema
-1.0 velocity datasets (`TODO(VLA)` in both files) -- step 8's training command is the target
-sequence, not yet runnable on real schema 2.0 wheel-velocity data until that TODO is resolved.
+`scripts/train_rover_vla.py`/`scripts/evaluate_rover_vla.py` read schema_version/action_fields
+from the written dataset's own metadata and accept schema 1.0, 2.0, or 3.0 generically -- step
+8's training command is runnable on real schema 3.0 physical data once Stage A/B are complete
+and reviewed (see "Prerequisites" below); no physical SmolVLA training run has happened yet.
 
 Keys during collection: `N` new episode (asks instruction, category, instance, environment, notes),
 `S` start recording, `E` end, `K` success, `F` failure (requires a reason), `A` abort (keeps partial
@@ -271,11 +304,17 @@ Preflight refuses to start while any of these is true: an unconfigured required 
 ## Open hardware questions
 
 These block collection, promotion, or training on bounds-checked data. Each answer should be
-written into `configs/teleop_collection.yaml` or `configs/hardware.yaml`, not guessed.
+written into `configs/teleop_collection.yaml` or `configs/hardware.yaml`, not guessed. Items
+marked **CONFIRMED** below were answered by first ROS2 hardware integration and schema 3.0 (see
+"Physical ROS2 data path" and docs/vla.md's "Schema 3.0" section) -- kept here rather than
+deleted, since schema 2.0's own promotion path still depends on the un-confirmed version of them.
 
 **TODO(HARDWARE):**
 
-1. Confirm the exact left/right wheel-velocity command ROS2 interface (topic, message type).
+1. **CONFIRMED** for schema 3.0 (not for schema 2.0): the rover's command ROS2 interface is
+   `/cmd_vel_joy` (`geometry_msgs/Twist`, body-space linear/angular velocity) -- not
+   left/right wheel-velocity. Schema 2.0 would still need an exact left/right wheel-velocity
+   ROS2 interface, which does not exist on this rover; that is why schema 2.0 stays historical.
 2. Confirm the command update rate.
 3. Confirm command timeout/watchdog behavior (what happens if commands stop arriving).
 4. Confirm min/max per-wheel velocity limits (feeds `configs/teleop_collection.yaml`'s
@@ -297,10 +336,11 @@ written into `configs/teleop_collection.yaml` or `configs/hardware.yaml`, not gu
     `configs/hardware.yaml`, currently null).
 13. Confirm the physical source of the five canonical `RoverState` fields (`x_m`, `y_m`,
     `yaw_rad`, `linear_velocity_mps`, `angular_velocity_radps`) -- localization for pose,
-    odometry or a wheel-velocity-derived estimate for the velocity fields. Promotion still
-    hard-requires all five and rejects an episode missing any of them (Day 6.5's strict
-    `RoverState` contract); this is a known blocker, not fabricated around. Confirming this may
-    require a later state-contract revision.
+    odometry or a wheel-velocity-derived estimate for the velocity fields. This remains a real
+    blocker for schema 1.0/2.0-style promotion and for any future schema that wants localization,
+    but it is **no longer a blocker for schema 3.0**, whose canonical state
+    (`PhysicalRoverState`) is the six raw ODrive fields the rover actually publishes, not
+    `RoverState` -- that was the state-contract revision this question anticipated.
 
 Not in scope and not planned here: LiDAR or IMU as a mandatory VLA input (navigation-owned,
 enforced in `src/vla/hardware.py`), ODrive control logic, motor firmware, and any change to
@@ -438,6 +478,13 @@ counts. Dropped-frame and unmatched-telemetry/command counts come from `--alignm
 (`alignment_report.json`) and `--session-summary` (`session_summary.json`), since those aren't
 derivable from promoted episodes alone.
 
+**Not yet updated for schema 3.0**: this script and its underlying `src/analysis/vla_eda.py`
+helpers were built around schema 2.0's per-wheel action shape (left/right wheel velocity
+distributions, differential wheel velocity) -- they have not been made schema-aware the way
+`validation.py`/`lerobot_writer.py`/`evaluation.py` were. Running it against a schema 3.0
+dataset is expected to need that same treatment first; this is flagged here rather than
+assumed to already work.
+
 ## Dataset provenance
 
 Four kinds of data exist or will exist in this project, and no result should describe one as
@@ -445,9 +492,9 @@ another:
 
 | Kind | `source` value | Purpose |
 |---|---|---|
-| Synthetic fixture | `synthetic_fixture` | Software pipeline validation only (schema 1.0: `tests/vla/fixtures/simple_rover_episode/`; schema 2.0: `tests/vla/fixtures/wheel_velocity_fixtures/`) |
+| Synthetic fixture | `synthetic_fixture` | Software pipeline validation only (schema 1.0: `tests/vla/fixtures/simple_rover_episode/`; schema 2.0: `tests/vla/fixtures/wheel_velocity_fixtures/`; schema 3.0: no hand-built fixture set yet, see "Software pipeline validation" above) |
 | Legacy simulation | `simulation`, schema 1.0 | Historical pipeline validation (the removed toy simulator's `approach_v1` episodes) -- a previous experiment, not current rover evidence |
-| Physical teleop | `teleop`, schema 2.0 | Real rover training and evaluation -- the only kind that is ever physical rover evidence |
+| Physical teleop | `teleop`, schema 3.0 (default) or 2.0 (historical) | Real rover training and evaluation -- the only kind that is ever physical rover evidence. Schema 3.0 is the current promotion target; no schema 2.0 physical episode was ever promoted (no real session ever produced canonical wheel-m/s) |
 | External reference | n/a (`lerobot/svla_so100_pickplace`) | Framework/model validation only (Day 6.0) -- a 6-DoF arm, not the rover |
 
 See `docs/vla.md`'s "Four kinds of provenance" table for the same distinction in the VLA
@@ -457,19 +504,26 @@ pipeline's own history.
 
 All of these must be true. Until then, do not train on rover data.
 
-1. Action mapping: already implemented in code (`wheel_velocity_action_mapping`), producing
-   schema 2.0 wheel-velocity actions directly from the raw command fields. No longer a blocker.
-2. Telemetry provides all five `RoverState` fields (hardware question 13).
-3. Promotion produces episodes that pass `validate_vla_dataset.py --teleop` with no ERROR.
-4. Safety per-wheel velocity bounds configured from real hardware limits (hardware question 4),
-   not guessed -- see `configs/teleop_collection.yaml`'s `wheel_velocity_bounds`.
+1. Action mapping: already implemented in code (`twist_passthrough_action_mapping`), producing
+   schema 3.0's `[linear_velocity_mps, angular_velocity_radps]` action directly from the raw
+   `/cmd_vel_joy` command fields. No longer a blocker.
+2. Telemetry provides all six `PhysicalRoverState` fields (confirmed ODrive topics -- see
+   "Physical ROS2 data path" above). No longer a blocker, unlike schema 2.0's five-`RoverState`-field
+   requirement, which no real session has ever satisfied.
+3. Promotion produces episodes that pass `validate_vla_dataset.py --teleop` with no ERROR
+   (default `--schema-version` is now 3.0).
+4. Safety action bounds (linear/angular velocity) configured from real hardware limits, not
+   guessed -- see `configs/vla.physical_rover.yaml`'s `safety.action_bounds` (currently a
+   placeholder, same caveat as `configs/vla.yaml`'s).
 5. Stage A (integration) and Stage B (pilot) are both complete and reviewed: alignment reports
-   are acceptable, and `scripts/run_physical_teleop_eda.py`'s output on Stage B has been read,
-   not just generated.
+   are acceptable. `scripts/run_physical_teleop_eda.py` is NOT yet schema-3.0-aware (see
+   "Physical dataset EDA" above) -- its output cannot be trusted for a schema 3.0 dataset
+   without that update first.
 6. A training-data manifest (`scripts/build_teleop_manifest.py`) and an episode-level split
    (`scripts/create_vla_splits.py`) exist for the dataset about to be trained on.
-7. `scripts/train_rover_vla.py`/`scripts/evaluate_rover_vla.py` accept schema 2.0 wheel-velocity
-   actions (currently `TODO(VLA)` -- they still only accept legacy schema 1.0).
+7. `scripts/train_rover_vla.py`/`scripts/evaluate_rover_vla.py` already accept schema 3.0
+   (and 1.0/2.0) generically, reading schema_version/action_fields from the dataset's own
+   metadata. No longer a blocker.
 8. A closed-loop rollout path exists for evaluation. Offline action agreement alone is not enough.
 9. Training is started by hand after review. Collection never triggers training automatically --
    the sequence is collect -> promote -> validate -> split -> manifest -> EDA -> review -> build

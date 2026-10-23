@@ -2,11 +2,13 @@
 demonstration dataset (never lerobot/svla_so100_pickplace -- that stays
 pipeline-validation-only, see docs/vla.md).
 
-Model inputs: front_left RGB, state [linear_velocity_mps,
-angular_velocity_radps], natural-language task.
+Model inputs: front_left RGB, state (model-facing subset per the dataset's own
+schema -- see configs/vla.yaml / configs/vla.physical_rover.yaml), natural-language task.
 Model output is taken from the written dataset's schema metadata:
-- schema 1.0: [linear_velocity_mps, angular_velocity_radps]
-- schema 2.0: [left_wheel_velocity_mps, right_wheel_velocity_mps]
+- schema 1.0 (historical/simulation): [linear_velocity_mps, angular_velocity_radps]
+- schema 2.0 (historical/experimental): [left_wheel_velocity_mps, right_wheel_velocity_mps]
+- schema 3.0 (current physical rover contract): [linear_velocity_mps, angular_velocity_radps]
+  (the same body-space Twist quantity as schema 1.0, reused verbatim -- see src/vla/schemas.py)
 
 SmolVLA treats the 2-D action vector generically; the LeRobot writer
 records the exact action field names and refuses to mix schema versions.

@@ -2,15 +2,17 @@
 
     python scripts/promote_teleop_dataset.py \\
         --session datasets/raw/teleop/<session_id> \\
-        --output datasets/custom/vla/rover_episodes/<collection_name>
+        --output datasets/custom/vla/rover_episodes/<collection_name> \\
+        --config configs/teleop_collection.ros2_rover.yaml
 
 Always writes alignment_report.json (unmatched state, command, and camera
-records, with reasons) first. Promotion then uses the confirmed schema 2.0
-action mapping (left/right wheel velocity in m/s, a direct pass-through --
-see vla.converters.teleop.wheel_velocity_action_mapping) on every COMPLETE
-episode whose raw command_fields include left_wheel_velocity_mps and
-right_wheel_velocity_mps. An episode missing those fields is rejected with a
-clear reason, not guessed.
+records, with reasons) first. Promotion defaults to schema 3.0 (the current
+physical rover contract: raw ODrive telemetry state, body-space Twist
+action -- see vla.converters.teleop.twist_passthrough_action_mapping) on
+every COMPLETE episode whose raw telemetry/command fields satisfy that
+schema. Pass --schema-version 2.0 to promote historical fixtures/sessions
+against the (no longer default) wheel-velocity schema instead. An episode
+missing required fields is rejected with a clear reason, not guessed.
 
 Raw episodes are read and their images copied. The raw directory is never
 modified. INCOMPLETE episodes (abrupt shutdown) are skipped unless
@@ -28,7 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from vla.converters.teleop import TeleopConverter
+from vla.converters.teleop import SUPPORTED_TELEOP_SCHEMA_VERSIONS, TeleopConverter
+from vla.schemas import PHYSICAL_TELEOP_SCHEMA_VERSION
 from vla.teleop.config import TeleopConfigError, load_teleop_config
 from vla.teleop.recorder import scan_episode_recovery
 from vla.teleop.ros2_sources import Ros2NotAvailableError
@@ -47,6 +50,9 @@ def main() -> int:
     parser.add_argument("--session", type=Path, required=True, help="raw session directory (datasets/raw/teleop/<session_id>)")
     parser.add_argument("--output", type=Path, required=True, help="promoted RoverEpisode output directory")
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "teleop_collection.yaml")
+    parser.add_argument("--schema-version", default=PHYSICAL_TELEOP_SCHEMA_VERSION, choices=SUPPORTED_TELEOP_SCHEMA_VERSIONS,
+                       help="target RoverEpisode schema (default: 3.0, the current physical rover contract; "
+                            "2.0 is kept for historical fixtures/sessions only)")
     parser.add_argument("--include-incomplete", action="store_true")
     args = parser.parse_args()
 
@@ -68,7 +74,7 @@ def main() -> int:
     if loaded.ros2_bridge is not None:
         loaded.ros2_bridge.shutdown()  # promotion is offline; it never needs a live ROS2 connection
 
-    converter = TeleopConverter(alignment=loaded.alignment)  # defaults to wheel_velocity_action_mapping
+    converter = TeleopConverter(schema_version=args.schema_version, alignment=loaded.alignment)
     args.output.mkdir(parents=True, exist_ok=True)
 
     alignment_rows = []
@@ -105,7 +111,12 @@ def main() -> int:
     promoted_ids: list[str] = []
     rejected: list[dict] = []
     for ep_dir in considered:
-        episode, rep = converter.convert_with_report(ep_dir, args.output)
+        # Each episode gets its own subdirectory under --output (matching
+        # convert_with_report's one-episode-per-output_dir contract, and the
+        # */metadata.yaml convention validate_dataset/build_vla_dataset.py's
+        # --episodes-dir expect) -- writing every episode directly to
+        # --output would silently overwrite one promoted episode with the next.
+        episode, rep = converter.convert_with_report(ep_dir, args.output / ep_dir.name)
         if episode is None:
             rejected.append({"episode_dir": ep_dir.name, "reasons": rep.reasons})
         else:

@@ -46,16 +46,40 @@ ROVER_EPISODE_SCHEMA_VERSION):
                              an original absolute timestamp may be kept
                              separately as provenance metadata if needed later
 
-Schema 2.0 (current): the learned action is RoverAction =
+Schema 2.0 (historical/experimental): the learned action is RoverAction =
 [left_wheel_velocity_mps, right_wheel_velocity_mps], in meters/second.
 The currently observed physical ROS2 command interface is body-space Twist
 (/cmd_vel); therefore a verified hardware/control adapter must translate
 between canonical wheel m/s and the rover's actual command interface. Nothing
 below the canonical boundary (ODrive turns/second, PWM, current, torque) is
-exposed here. Schema 1.0 (legacy): the action is
-LegacyVelocityAction = [linear_velocity_mps, angular_velocity_radps]. Legacy
-episodes are never reinterpreted, and 1.0 and 2.0 episodes must not be mixed
-in one training dataset.
+exposed here. No such adapter was ever built, so schema 2.0 was never used to
+promote real physical data; it is kept, not deleted, for historical fixtures
+and tests. Schema 1.0 (historical/simulation): the action is
+LegacyVelocityAction = [linear_velocity_mps, angular_velocity_radps].
+
+Schema 3.0 (current physical rover contract): first hardware integration
+showed what the rover actually exposes over ROS2 -- raw per-wheel ODrive
+telemetry (encoder counts, position/velocity in turns), and a body-space
+Twist command (the same /cmd_vel_joy interface already consumed downstream
+by the motor-driver node). It does NOT expose x_m/y_m/yaw_rad (no
+localization), wheel velocity in m/s (no gear ratio/wheel diameter/wheel
+track is confirmed -- see src/vla/teleop/ros2_sources.py's TODO(HARDWARE)),
+or a verified controller-accepted command stream. Schema 3.0 reflects that
+reality rather than fabricating fields schema 1.0/2.0 assumed:
+    - canonical state is PhysicalRoverState (the six raw ODrive fields);
+    - the action is LegacyVelocityAction, REUSED verbatim (same field names,
+      types, and sign convention as schema 1.0) rather than duplicated,
+      because schema 3.0's command is the identical body-space Twist
+      quantity -- the design intent is that SmolVLA learns to output the
+      same command the rover already consumes directly, with no
+      wheel-m/s or geometry conversion anywhere in this pipeline;
+    - the model-facing state subset defaults to just
+      [left_velocity_turns_s, right_velocity_turns_s] (see
+      DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA) -- raw turns/second, never
+      converted to m/s.
+Schema 1.0/2.0 are kept exactly as they were (historical/legacy contracts,
+never redefined or reinterpreted); episodes of different schema versions
+are never mixed in one training dataset.
 
 SUPERSEDED DESIGN DECISION: an earlier revision of this schema defined
 RoverAction as [left_motor_torque_nm, right_motor_torque_nm] (newton-meters).
@@ -64,7 +88,9 @@ velocity, not torque, and that the motor-driver node (not the VLA/dataset
 layer) owns the velocity -> turns/second -> ODrive conversion. That torque
 design was never used for a real training run; it is recorded here, not
 erased, because the Day 6.5/teleop-collection history in docs/vla.md and
-docs/teleop_collection.md references it.
+docs/teleop_collection.md references it. Schema 2.0's own wheel-m/s design
+was itself superseded by schema 3.0 for the same reason: first real
+hardware integration showed the rover does not expose that interface either.
 """
 from __future__ import annotations
 
@@ -74,14 +100,38 @@ from typing import Optional, Union
 
 ROVER_EPISODE_SCHEMA_VERSION = "2.0"
 LEGACY_VELOCITY_SCHEMA_VERSION = "1.0"
-SUPPORTED_SCHEMA_VERSIONS = (LEGACY_VELOCITY_SCHEMA_VERSION, ROVER_EPISODE_SCHEMA_VERSION)
+PHYSICAL_TELEOP_SCHEMA_VERSION = "3.0"
+SUPPORTED_SCHEMA_VERSIONS = (
+    LEGACY_VELOCITY_SCHEMA_VERSION, ROVER_EPISODE_SCHEMA_VERSION, PHYSICAL_TELEOP_SCHEMA_VERSION,
+)
 
 STATE_FIELDS = ("x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps")
+PHYSICAL_STATE_FIELDS = (
+    "left_encoder_count", "right_encoder_count",
+    "left_position_turns", "right_position_turns",
+    "left_velocity_turns_s", "right_velocity_turns_s",
+)
 ACTION_FIELDS = ("left_wheel_velocity_mps", "right_wheel_velocity_mps")
 LEGACY_VELOCITY_ACTION_FIELDS = ("linear_velocity_mps", "angular_velocity_radps")
+
+STATE_FIELDS_BY_SCHEMA = {
+    LEGACY_VELOCITY_SCHEMA_VERSION: STATE_FIELDS,
+    ROVER_EPISODE_SCHEMA_VERSION: STATE_FIELDS,
+    PHYSICAL_TELEOP_SCHEMA_VERSION: PHYSICAL_STATE_FIELDS,
+}
+# Schema 3.0's model-facing default (Phase 6/7): a small subset of the canonical
+# physical state, raw turns/second, never converted to m/s. Schema 1.0/2.0's default
+# here matches the existing configs/vla.yaml convention exactly (unchanged behavior).
+DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA = {
+    LEGACY_VELOCITY_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
+    ROVER_EPISODE_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
+    PHYSICAL_TELEOP_SCHEMA_VERSION: ("left_velocity_turns_s", "right_velocity_turns_s"),
+}
 ACTION_FIELDS_BY_SCHEMA = {
     LEGACY_VELOCITY_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
     ROVER_EPISODE_SCHEMA_VERSION: ACTION_FIELDS,
+    # Reused verbatim, not duplicated -- see the module docstring's Schema 3.0 section.
+    PHYSICAL_TELEOP_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
 }
 
 ACTION_SOURCES = ("controller_accepted", "operator_requested")
@@ -113,18 +163,19 @@ class RoverTask:
             raise ValueError("RoverTask.instruction must be a non-empty string")
 
 
-# TODO(HARDWARE): The physical source of every RoverState field below is
-# unconfirmed on the real rover. x_m/y_m/yaw_rad need a localization source
-# (not yet chosen -- navigation-owned, never fabricated here); linear/angular
-# velocity need either odometry or a kinematic estimate from the two wheel
-# velocities (wheelbase-dependent, not yet implemented). None of these are
-# invented: promotion keeps rejecting an episode that is missing any of the
-# five, per Day 6.5's strict RoverState contract, until the hardware team
-# confirms what the rover actually reports. This may require a later
-# state-contract revision once that is known.
+# TODO(HARDWARE): The physical source of every RoverState field below is unconfirmed on the
+# real rover -- this applies to schema 1.0/2.0 only. x_m/y_m/yaw_rad need a localization source
+# (not yet chosen -- navigation-owned, never fabricated here); linear/angular velocity need
+# either odometry or a kinematic estimate from the two wheel velocities (wheelbase-dependent,
+# not yet implemented). None of these are invented: schema 1.0/2.0 promotion keeps rejecting an
+# episode that is missing any of the five, per Day 6.5's strict RoverState contract, until the
+# hardware team confirms what the rover actually reports. Schema 3.0 (current physical contract)
+# does not have this problem -- see PhysicalRoverState below, which records exactly the raw
+# telemetry the rover actually publishes, nothing derived or assumed.
 @dataclass
 class RoverState:
-    """Minimal platform-independent state: s_t = [x, y, yaw, v, omega]."""
+    """Schema 1.0/2.0 state: s_t = [x, y, yaw, v, omega]. Historical/legacy --
+    see PhysicalRoverState for the current physical (schema 3.0) state."""
 
     x_m: float
     y_m: float
@@ -137,6 +188,34 @@ class RoverState:
 
     def as_vector(self) -> tuple[float, float, float, float, float]:
         return (self.x_m, self.y_m, self.yaw_rad, self.linear_velocity_mps, self.angular_velocity_radps)
+
+
+@dataclass
+class PhysicalRoverState:
+    """Schema 3.0 canonical state: the six raw ODrive telemetry fields the
+    rover actually publishes over ROS2 (src/vla/teleop/ros2_sources.py),
+    recorded verbatim. No localization (x_m/y_m/yaw_rad), no wheel velocity
+    in m/s -- those require hardware inputs (a localization source; gear
+    ratio/wheel diameter) that are not yet confirmed. Encoder counts and
+    position/velocity in turns are exactly what the rover reports; nothing
+    here is derived or fabricated."""
+
+    left_encoder_count: float
+    right_encoder_count: float
+    left_position_turns: float
+    right_position_turns: float
+    left_velocity_turns_s: float
+    right_velocity_turns_s: float
+
+    def __post_init__(self) -> None:
+        _require_finite("PhysicalRoverState", *self.as_vector())
+
+    def as_vector(self) -> tuple[float, float, float, float, float, float]:
+        return (
+            self.left_encoder_count, self.right_encoder_count,
+            self.left_position_turns, self.right_position_turns,
+            self.left_velocity_turns_s, self.right_velocity_turns_s,
+        )
 
 
 @dataclass
@@ -178,6 +257,16 @@ ActionType = Union[RoverAction, LegacyVelocityAction]
 ACTION_CLASS_BY_SCHEMA = {
     LEGACY_VELOCITY_SCHEMA_VERSION: LegacyVelocityAction,
     ROVER_EPISODE_SCHEMA_VERSION: RoverAction,
+    # Reused verbatim (see module docstring) -- schema 3.0's action is the same
+    # body-space Twist quantity as schema 1.0, not a new/duplicate type.
+    PHYSICAL_TELEOP_SCHEMA_VERSION: LegacyVelocityAction,
+}
+
+StateType = Union[RoverState, PhysicalRoverState]
+STATE_CLASS_BY_SCHEMA = {
+    LEGACY_VELOCITY_SCHEMA_VERSION: RoverState,
+    ROVER_EPISODE_SCHEMA_VERSION: RoverState,
+    PHYSICAL_TELEOP_SCHEMA_VERSION: PhysicalRoverState,
 }
 
 
@@ -207,7 +296,7 @@ class RoverObservation:
 
     timestamp_s: float
     front_left: CameraObservation
-    state: RoverState
+    state: StateType
     front_right: Optional[CameraObservation] = None
 
     def __post_init__(self) -> None:
@@ -276,10 +365,17 @@ class RoverEpisode:
                 f"episode_id mismatch: RoverEpisode={self.episode_id!r} "
                 f"metadata={self.metadata.episode_id!r}"
             )
-        expected = ACTION_CLASS_BY_SCHEMA[self.metadata.schema_version]
-        wrong = [i for i, step in enumerate(self.steps) if not isinstance(step.action, expected)]
-        if wrong:
+        expected_action = ACTION_CLASS_BY_SCHEMA[self.metadata.schema_version]
+        wrong_action = [i for i, step in enumerate(self.steps) if not isinstance(step.action, expected_action)]
+        if wrong_action:
             raise ValueError(
-                f"schema {self.metadata.schema_version} episode requires {expected.__name__} actions; "
-                f"steps {wrong[:5]} do not match"
+                f"schema {self.metadata.schema_version} episode requires {expected_action.__name__} actions; "
+                f"steps {wrong_action[:5]} do not match"
+            )
+        expected_state = STATE_CLASS_BY_SCHEMA[self.metadata.schema_version]
+        wrong_state = [i for i, step in enumerate(self.steps) if not isinstance(step.observation.state, expected_state)]
+        if wrong_state:
+            raise ValueError(
+                f"schema {self.metadata.schema_version} episode requires {expected_state.__name__} state; "
+                f"steps {wrong_state[:5]} do not match"
             )

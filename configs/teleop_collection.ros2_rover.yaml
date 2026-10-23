@@ -74,12 +74,12 @@ telemetry_fields:
   - left_velocity_turns_s
   - right_velocity_turns_s
 
-# These are body-space Twist fields (linear.x, angular.z) from /cmd_vel_joy, NOT the schema
-# 2.0 wheel-velocity action. Recording this config as-is does NOT make an episode promotable
-# to schema 2.0 -- src/vla/converters/teleop.py's wheel_velocity_action_mapping requires raw
-# command_fields left_wheel_velocity_mps/right_wheel_velocity_mps, which no confirmed ROS2
-# topic provides yet (see docs/teleop_collection.md's "Physical ROS2 data path"). This config
-# is for read-only hook verification, not for collecting training data.
+# These are body-space Twist fields (linear.x, angular.z) from /cmd_vel_joy -- exactly what
+# schema 3.0's default mapping (twist_passthrough_action_mapping) needs; this is NOT the
+# historical schema 2.0 wheel-velocity action (left/right_wheel_velocity_mps), which no real
+# ROS2 session has ever produced (see docs/teleop_collection.md's "Physical ROS2 data path").
+# A session recorded with this config promotes to schema 3.0 (promote_teleop_dataset.py's
+# default) once the camera/ODrive topics above are confirmed at the bench.
 command_fields:
   - linear_velocity_mps
   - angular_velocity_radps

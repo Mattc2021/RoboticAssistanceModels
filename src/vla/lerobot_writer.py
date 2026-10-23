@@ -31,9 +31,10 @@ from vla.episode import load_episode
 from vla.environment import _current_git_commit
 from vla.schemas import (
     ACTION_FIELDS_BY_SCHEMA,
+    DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA,
     PRIMARY_CAMERA,
     SECONDARY_CAMERA,
-    STATE_FIELDS,
+    STATE_FIELDS_BY_SCHEMA,
     RoverEpisode,
 )
 from vla.validation import ActionBounds, validate_episode_directory
@@ -52,6 +53,13 @@ _STATE_VALUE_GETTERS = {
     "yaw_rad": lambda s: s.yaw_rad,
     "linear_velocity_mps": lambda s: s.linear_velocity_mps,
     "angular_velocity_radps": lambda s: s.angular_velocity_radps,
+    # Schema 3.0 (PhysicalRoverState) fields -- raw turns/second, never converted to m/s.
+    "left_encoder_count": lambda s: s.left_encoder_count,
+    "right_encoder_count": lambda s: s.right_encoder_count,
+    "left_position_turns": lambda s: s.left_position_turns,
+    "right_position_turns": lambda s: s.right_position_turns,
+    "left_velocity_turns_s": lambda s: s.left_velocity_turns_s,
+    "right_velocity_turns_s": lambda s: s.right_velocity_turns_s,
 }
 _ALL_ACTION_FIELDS = tuple(dict.fromkeys(f for fields in ACTION_FIELDS_BY_SCHEMA.values() for f in fields))
 _ACTION_VALUE_GETTERS = {f: (lambda a, f=f: getattr(a, f)) for f in _ALL_ACTION_FIELDS}
@@ -63,11 +71,13 @@ class WriterConfig:
     independent of what the canonical RoverEpisode records (which always
     keeps the full state, per schema). `cameras` may include
     "front_right" to opt a second camera in; default is front_left only,
-    per the V1 baseline. `action_fields` defaults to the action fields of the
-    source episodes' schema; an explicit value must match that schema."""
+    per the V1 baseline. `state_fields`/`action_fields` default to the
+    source episodes' schema (DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA /
+    ACTION_FIELDS_BY_SCHEMA) -- resolved once build_lerobot_dataset knows
+    that schema; an explicit value must still be valid for that schema."""
 
     cameras: tuple[str, ...] = (PRIMARY_CAMERA,)
-    state_fields: tuple[str, ...] = STATE_FIELDS
+    state_fields: Optional[tuple[str, ...]] = None
     action_fields: Optional[tuple[str, ...]] = None
     fps: int = 10
     use_videos: bool = False
@@ -78,7 +88,7 @@ class WriterConfig:
         for extra in self.cameras:
             if extra not in (PRIMARY_CAMERA, SECONDARY_CAMERA):
                 raise ValueError(f"unsupported camera {extra!r}; only {PRIMARY_CAMERA!r}/{SECONDARY_CAMERA!r} exist")
-        for f in self.state_fields:
+        for f in self.state_fields or ():
             if f not in _STATE_VALUE_GETTERS:
                 raise ValueError(f"unknown state field {f!r}; must be one of {list(_STATE_VALUE_GETTERS)}")
         for f in self.action_fields or ():
@@ -103,6 +113,9 @@ class WriteReport:
 
 LEGACY_VELOCITY_ACTION_SCHEMA = "LEGACY_VELOCITY_ACTION_SCHEMA_1_0"
 WHEEL_VELOCITY_ACTION_SCHEMA = "WHEEL_VELOCITY_ACTION_SCHEMA_2_0"
+# Reuses LegacyVelocityAction's fields verbatim (see src/vla/schemas.py), but is its own
+# label -- this is the current physical rover contract, not schema 1.0's simulation data.
+PHYSICAL_TWIST_ACTION_SCHEMA = "PHYSICAL_TWIST_ACTION_SCHEMA_3_0"
 
 
 def action_schema_label(schema_version: str) -> str:
@@ -112,6 +125,8 @@ def action_schema_label(schema_version: str) -> str:
         return LEGACY_VELOCITY_ACTION_SCHEMA
     if schema_version == "2.0":
         return WHEEL_VELOCITY_ACTION_SCHEMA
+    if schema_version == "3.0":
+        return PHYSICAL_TWIST_ACTION_SCHEMA
     return f"UNRECOGNIZED_SCHEMA_{schema_version}"
 
 
@@ -120,10 +135,13 @@ def _load_image_array(episode_dir: Path, relative_path: str) -> np.ndarray:
         return np.array(img.convert("RGB"))
 
 
-def _dataset_features(config: WriterConfig, action_fields: tuple[str, ...], image_shape: tuple[int, int, int]) -> dict:
+def _dataset_features(
+    config: WriterConfig, state_fields: tuple[str, ...], action_fields: tuple[str, ...],
+    image_shape: tuple[int, int, int],
+) -> dict:
     image_dtype = "video" if config.use_videos else "image"
     features = {
-        STATE_KEY: {"dtype": "float32", "shape": (len(config.state_fields),), "names": list(config.state_fields)},
+        STATE_KEY: {"dtype": "float32", "shape": (len(state_fields),), "names": list(state_fields)},
         ACTION_KEY: {"dtype": "float32", "shape": (len(action_fields),), "names": list(action_fields)},
         IMAGE_KEY: {"dtype": image_dtype, "shape": image_shape, "names": ["height", "width", "channels"]},
     }
@@ -202,12 +220,28 @@ def build_lerobot_dataset(
         return report
     action_fields = schema_action_fields
 
+    # state_fields is a model-facing SUBSET (unlike action_fields, which must match exactly):
+    # any field valid for this schema's canonical state, defaulting to
+    # DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA when not explicitly configured.
+    schema_state_fields = STATE_FIELDS_BY_SCHEMA[source_schema_version]
+    if config.state_fields is not None:
+        invalid_state_fields = [f for f in config.state_fields if f not in schema_state_fields]
+        if invalid_state_fields:
+            report.errors.append(
+                f"WriterConfig.state_fields includes {invalid_state_fields}, not valid for schema "
+                f"{source_schema_version} (canonical state fields: {schema_state_fields})"
+            )
+            return report
+        state_fields = tuple(config.state_fields)
+    else:
+        state_fields = DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA[source_schema_version]
+
     first_dir, first_episode = loaded[0]
     if not first_episode.steps:
         report.errors.append(f"{first_dir}: first valid episode has zero steps; cannot infer image shape")
         return report
     image_shape = _load_image_array(first_dir, first_episode.steps[0].observation.front_left.image_path).shape
-    features = _dataset_features(config, action_fields, image_shape)
+    features = _dataset_features(config, state_fields, action_fields, image_shape)
 
     output_root = Path(output_root)
     if output_root.exists():
@@ -250,7 +284,7 @@ def build_lerobot_dataset(
         for step in episode.steps:
             frame: dict = {
                 "task": episode.task.instruction,
-                STATE_KEY: np.array(_state_vector(step.observation.state, config.state_fields), dtype=np.float32),
+                STATE_KEY: np.array(_state_vector(step.observation.state, state_fields), dtype=np.float32),
                 ACTION_KEY: np.array(_action_vector(step.action, action_fields), dtype=np.float32),
                 IMAGE_KEY: _load_image_array(episode_dir, step.observation.front_left.image_path),
             }
@@ -281,7 +315,7 @@ def build_lerobot_dataset(
         "source_episode_count": len(loaded),
         "rejected_episode_count": len(report.rejected_episodes),
         "camera_configuration": list(config.cameras),
-        "state_fields": list(config.state_fields),
+        "state_fields": list(state_fields),
         "action_fields": list(action_fields),
         "fps": config.fps,
         "use_videos": config.use_videos,

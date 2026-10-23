@@ -35,27 +35,39 @@ from vla.schemas import (
     ACTION_CLASS_BY_SCHEMA,
     ACTION_FIELDS_BY_SCHEMA,
     LEGACY_VELOCITY_SCHEMA_VERSION,
+    STATE_CLASS_BY_SCHEMA,
+    STATE_FIELDS_BY_SCHEMA,
     CameraObservation,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
-    RoverState,
     RoverStep,
     RoverTask,
 )
 
-_STEP_HEAD = ("timestamp_s", "task", "x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps")
+_STEP_PREFIX = ("timestamp_s", "task")
 _STEP_CAMERA_TAIL = ("front_left_path", "front_left_timestamp_s", "front_right_path", "front_right_timestamp_s")
 
+# Column names are exactly the schema's own field names, unprefixed -- the existing
+# schema 1.0/2.0 convention (e.g. "x_m", not "state_x_m"), kept byte-identical so
+# old promoted CSVs still load; schema 3.0 follows the same convention with its
+# own (disjoint) field names.
+STATE_COLUMNS_BY_SCHEMA = {schema: fields for schema, fields in STATE_FIELDS_BY_SCHEMA.items()}
 ACTION_COLUMNS_BY_SCHEMA = {
     schema: tuple(f"action_{f}" for f in fields) for schema, fields in ACTION_FIELDS_BY_SCHEMA.items()
 }
 
-STEP_FIELDS = _STEP_HEAD + ACTION_COLUMNS_BY_SCHEMA[LEGACY_VELOCITY_SCHEMA_VERSION] + _STEP_CAMERA_TAIL
+STEP_FIELDS = (
+    _STEP_PREFIX + STATE_COLUMNS_BY_SCHEMA[LEGACY_VELOCITY_SCHEMA_VERSION]
+    + ACTION_COLUMNS_BY_SCHEMA[LEGACY_VELOCITY_SCHEMA_VERSION] + _STEP_CAMERA_TAIL
+)
 
 
 def step_fields_for_schema(schema_version: str) -> tuple[str, ...]:
-    return _STEP_HEAD + ACTION_COLUMNS_BY_SCHEMA[schema_version] + _STEP_CAMERA_TAIL
+    return (
+        _STEP_PREFIX + STATE_COLUMNS_BY_SCHEMA[schema_version]
+        + ACTION_COLUMNS_BY_SCHEMA[schema_version] + _STEP_CAMERA_TAIL
+    )
 
 
 class RoverEpisodeConverter(ABC):
@@ -109,6 +121,7 @@ def save_episode(episode: RoverEpisode, directory: Path) -> None:
     )
 
     schema = episode.metadata.schema_version
+    state_columns = STATE_COLUMNS_BY_SCHEMA[schema]
     action_columns = ACTION_COLUMNS_BY_SCHEMA[schema]
     with (directory / "steps.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=step_fields_for_schema(schema))
@@ -118,16 +131,12 @@ def save_episode(episode: RoverEpisode, directory: Path) -> None:
             row = {
                 "timestamp_s": step.observation.timestamp_s,
                 "task": episode.task.instruction,
-                "x_m": step.observation.state.x_m,
-                "y_m": step.observation.state.y_m,
-                "yaw_rad": step.observation.state.yaw_rad,
-                "linear_velocity_mps": step.observation.state.linear_velocity_mps,
-                "angular_velocity_radps": step.observation.state.angular_velocity_radps,
                 "front_left_path": step.observation.front_left.image_path,
                 "front_left_timestamp_s": step.observation.front_left.timestamp_s,
                 "front_right_path": front_right.image_path if front_right else "",
                 "front_right_timestamp_s": front_right.timestamp_s if front_right else "",
             }
+            row.update(zip(state_columns, step.observation.state.as_vector()))
             row.update(zip(action_columns, step.action.as_vector()))
             writer.writerow(row)
 
@@ -156,19 +165,15 @@ def load_episode(directory: Path) -> RoverEpisode:
         action_source=meta.get("action_source"),
     )
 
+    state_cls = STATE_CLASS_BY_SCHEMA[metadata.schema_version]
+    state_columns = STATE_COLUMNS_BY_SCHEMA[metadata.schema_version]
     action_cls = ACTION_CLASS_BY_SCHEMA[metadata.schema_version]
     action_columns = ACTION_COLUMNS_BY_SCHEMA[metadata.schema_version]
     steps: list[RoverStep] = []
     with (directory / "steps.csv").open(encoding="utf-8") as f:
         for row in csv.DictReader(f):
             timestamp_s = float(row["timestamp_s"])
-            state = RoverState(
-                x_m=float(row["x_m"]),
-                y_m=float(row["y_m"]),
-                yaw_rad=float(row["yaw_rad"]),
-                linear_velocity_mps=float(row["linear_velocity_mps"]),
-                angular_velocity_radps=float(row["angular_velocity_radps"]),
-            )
+            state = state_cls(*(float(row[c]) for c in state_columns))
             action = action_cls(*(float(row[c]) for c in action_columns))
             front_left = CameraObservation(
                 image_path=row["front_left_path"], timestamp_s=float(row["front_left_timestamp_s"]),

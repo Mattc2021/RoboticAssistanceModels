@@ -1,0 +1,73 @@
+# Schema 3.0 (current physical rover contract) VLA configuration.
+#
+# configs/vla.yaml is left untouched -- it is schema 1.0's config, used by
+# the existing simulation/fixture smoke tests, and normal pytest must keep
+# working against it unchanged. This file is the physical rover's own
+# input/output contract: SmolVLA learns to output the SAME body-space
+# Twist command the rover already consumes directly (/cmd_vel_joy), with
+# no wheel-m/s or geometry conversion anywhere in this pipeline -- see
+# src/vla/schemas.py's "Schema 3.0" section and docs/vla.md.
+
+model:
+  type: smolvla
+  pretrained: lerobot/smolvla_base
+
+device:
+  preferred: cuda
+
+# Same Day 6.0 software-validation-only reference dataset as configs/vla.yaml --
+# not rover training data either way.
+reference_dataset:
+  repo_id: lerobot/svla_so100_pickplace
+
+# Our own rover-facing input/output contract (src/vla/schemas.py,
+# src/vla/lerobot_adapter.py). `state` here is the MODEL-FACING subset --
+# the canonical RoverEpisode always keeps all six raw ODrive telemetry
+# fields (PhysicalRoverState) regardless of this setting. V1 exposes only
+# the two measured wheel velocities, in raw turns/second -- never
+# converted to m/s (no gear ratio/wheel diameter/wheel track is confirmed;
+# see src/vla/teleop/ros2_sources.py's TODO(HARDWARE)).
+inputs:
+  cameras:
+    - front_left
+  state:
+    - left_velocity_turns_s
+    - right_velocity_turns_s
+  language: true
+
+# Schema 3.0's action reuses schema 1.0's LegacyVelocityAction verbatim (same
+# body-space Twist quantity, same sign convention) -- see src/vla/schemas.py.
+# This is NOT the schema 2.0 wheel-velocity action; nothing here claims the
+# physical rover exposes wheel velocity in m/s.
+outputs:
+  action:
+    - linear_velocity_mps
+    - angular_velocity_radps
+
+# Placeholder bounds -- NOT sourced from any real safety analysis, same caveat
+# as configs/vla.yaml's. Tighten/loosen once the robot/safety team specifies
+# real limits; validate_vla_dataset.py rejects any action outside these.
+safety:
+  action_bounds:
+    linear_velocity:
+      min: -1.0
+      max: 1.0
+    angular_velocity:
+      min: -3.14159
+      max: 3.14159
+
+training:
+  seed: 42
+  smoke_steps: 100
+  batch_size: 2       # smoke-test convenience, not a tuned training value -- adjust freely per machine
+  backward_smoke_steps: 10
+
+schema:
+  version: "3.0"
+
+# What the physical rover carries (see configs/hardware.yaml for the full
+# descriptive record).
+hardware_features:
+  front_right_available: true
+  lidar_available: true
+  lidar_used_by_vla: false

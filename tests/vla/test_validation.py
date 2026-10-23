@@ -5,7 +5,7 @@ import yaml
 from PIL import Image
 
 from vla.episode import save_episode
-from vla.schemas import (CameraObservation, LegacyVelocityAction, RoverAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask)
+from vla.schemas import (CameraObservation, LegacyVelocityAction, PhysicalRoverState, RoverAction, RoverEpisode, RoverEpisodeMetadata, RoverObservation, RoverState, RoverStep, RoverTask)
 from vla.validation import ActionBounds, WheelVelocityActionBounds, compute_temporal_stats, validate_dataset, validate_episode_directory
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -43,6 +43,28 @@ def _wheel_velocity_episode(episode_id="ep_wv", timestamps=(0.0, 0.1, 0.2), left
         action = RoverAction(left_wheel_velocity_mps=left, right_wheel_velocity_mps=right)
         steps.append(RoverStep(observation=obs, action=action))
     metadata = RoverEpisodeMetadata(episode_id=episode_id, source="teleop", schema_version="2.0", **overrides)
+    return RoverEpisode(episode_id=episode_id, task=RoverTask(instruction="find it"), steps=steps, metadata=metadata)
+
+
+def _physical_episode(episode_id="ep_phys", timestamps=(0.0, 0.1, 0.2), linear=0.3, angular=-0.1,
+                      rgb_dir: Path | None = None, **overrides):
+    if rgb_dir is not None:
+        (rgb_dir / "front_left").mkdir(parents=True, exist_ok=True)
+    steps = []
+    for i, t in enumerate(timestamps):
+        if rgb_dir is not None:
+            front_left_path = f"front_left/frame_{i}.png"
+            Image.new("RGB", (4, 4)).save(rgb_dir / front_left_path)
+            front_left = CameraObservation(image_path=front_left_path, timestamp_s=t)
+        else:
+            front_left = CameraObservation(image_path="placeholder.png", timestamp_s=t)
+        state = PhysicalRoverState(left_encoder_count=1000.0 + i, right_encoder_count=1002.0 + i,
+                                   left_position_turns=10.5, right_position_turns=10.6,
+                                   left_velocity_turns_s=1.2, right_velocity_turns_s=1.25)
+        obs = RoverObservation(timestamp_s=t, front_left=front_left, state=state)
+        action = LegacyVelocityAction(linear_velocity_mps=linear, angular_velocity_radps=angular)
+        steps.append(RoverStep(observation=obs, action=action))
+    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="teleop", schema_version="3.0", **overrides)
     return RoverEpisode(episode_id=episode_id, task=RoverTask(instruction="find it"), steps=steps, metadata=metadata)
 
 
@@ -249,6 +271,58 @@ def test_legacy_bounds_are_not_applied_to_wheel_velocity_actions(tmp_path):
 def test_wheel_velocity_action_still_requires_finite_values(tmp_path):
     with pytest.raises(ValueError):
         RoverAction(left_wheel_velocity_mps=float("nan"), right_wheel_velocity_mps=0.0)
+
+
+# --- schema 3.0 (physical) -------------------------------------------------------
+
+
+def test_physical_episode_validates_cleanly(tmp_path):
+    episode_dir = tmp_path / "ep"
+    episode = _physical_episode(rgb_dir=episode_dir)
+    save_episode(episode, episode_dir)
+    report = validate_episode_directory(episode_dir)
+    assert report["issues"] == []
+
+
+def test_physical_episode_applies_body_space_action_bounds_like_schema_1_0(tmp_path):
+    """Schema 3.0's action is the same body-space quantity as schema 1.0 --
+    ActionBounds applies to it too, unlike WheelVelocityActionBounds."""
+    episode_dir = tmp_path / "ep"
+    episode = _physical_episode(linear=0.9)
+    save_episode(episode, episode_dir)
+    tight_bounds = ActionBounds(linear_velocity_min=-0.01, linear_velocity_max=0.01, angular_velocity_min=-1.0, angular_velocity_max=1.0)
+    report = validate_episode_directory(episode_dir, action_bounds=tight_bounds)
+    assert any(i.code == "ACTION_OUT_OF_BOUNDS" for i in report["issues"])
+
+
+def test_wheel_velocity_bounds_are_never_applied_to_physical_episodes(tmp_path):
+    episode_dir = tmp_path / "ep"
+    episode = _physical_episode(linear=99.0)
+    save_episode(episode, episode_dir)
+    wheel_bounds = WheelVelocityActionBounds(
+        left_wheel_velocity_min_mps=-0.5, left_wheel_velocity_max_mps=0.5,
+        right_wheel_velocity_min_mps=-0.5, right_wheel_velocity_max_mps=0.5,
+    )
+    report = validate_episode_directory(episode_dir, wheel_velocity_bounds=wheel_bounds)
+    assert not any(i.code == "ACTION_OUT_OF_BOUNDS" for i in report["issues"])
+
+
+def test_physical_episode_requires_all_six_odrive_state_columns(tmp_path):
+    episode_dir = tmp_path / "ep"
+    episode = _physical_episode()
+    save_episode(episode, episode_dir)
+    import csv
+    from vla.episode import step_fields_for_schema
+    rows = list(csv.DictReader((episode_dir / "steps.csv").open(encoding="utf-8")))
+    for row in rows:
+        row["right_velocity_turns_s"] = ""
+    with (episode_dir / "steps.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=step_fields_for_schema("3.0"))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    report = validate_episode_directory(episode_dir)
+    assert any(i.code == "INVALID_STATE" for i in report["issues"])
 
 
 # --- validate_dataset ---------------------------------------------------------

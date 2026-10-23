@@ -114,6 +114,48 @@ def test_episode_define_start_end_success(tmp_path):
     assert events[-1] == "EPISODE_SUCCESS"
 
 
+def test_start_recording_resets_every_source_against_stale_pre_episode_samples(tmp_path):
+    """Phase 3 (stale preflight sample protection): starting a new episode
+    must call reset_for_new_episode() on every source slot before any
+    read() of that episode happens, so a sample a long-lived subscription
+    received before this moment (e.g. a cached ROS2 topic value) can never
+    become the new episode's first recorded frame."""
+    reset_calls: list[str] = []
+
+    class _SpyCamera(ReplayCameraSource):
+        def reset_for_new_episode(self) -> None:
+            reset_calls.append(self.name)
+            super().reset_for_new_episode()
+
+    class _SpyState(ReplayStateSource):
+        def reset_for_new_episode(self) -> None:
+            reset_calls.append(self.name)
+            super().reset_for_new_episode()
+
+    class _SpyCommand(ReplayCommandSource):
+        def reset_for_new_episode(self) -> None:
+            reset_calls.append(self.name)
+            super().reset_for_new_episode()
+
+    class _SpyMotor(MockMotorSink):
+        def reset_for_new_episode(self) -> None:
+            reset_calls.append(self.name)
+            super().reset_for_new_episode()
+
+    sources = SourceSet(
+        front_left=_SpyCamera("front_left", []),
+        state=_SpyState("robot_telemetry", []),
+        command=_SpyCommand("teleop_input", []),
+        motor=_SpyMotor(),
+        front_right=_SpyCamera("front_right", [], optional=True),
+    )
+    session = CollectionSession(_config(tmp_path), sources, session_id="s_reset")
+    session.define_episode(instruction="go", object_category="cup", environment_id="lab")
+    session.start_recording()
+
+    assert set(reset_calls) == {"front_left", "front_right", "robot_telemetry", "teleop_input", sources.motor.name}
+
+
 @pytest.mark.parametrize("outcome,expected", [
     (EventType.EPISODE_SUCCESS, "EPISODE_SUCCESS"),
     (EventType.EPISODE_FAILURE, "EPISODE_FAILURE"),

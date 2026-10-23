@@ -14,7 +14,17 @@ from vla.lerobot_adapter import (
     vector_to_rover_action,
     vector_to_rover_state,
 )
-from vla.schemas import LegacyVelocityAction, RoverEpisodeMetadata, RoverState
+from vla.schemas import (
+    CameraObservation,
+    LegacyVelocityAction,
+    PhysicalRoverState,
+    RoverEpisode,
+    RoverEpisodeMetadata,
+    RoverObservation,
+    RoverState,
+    RoverStep,
+    RoverTask,
+)
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 SIMPLE_FIXTURE = FIXTURES_DIR / "simple_rover_episode"
@@ -125,3 +135,47 @@ def test_lerobot_frames_to_episode_rejects_empty_frames():
     metadata = RoverEpisodeMetadata(episode_id="ep_x", source="synthetic_fixture", schema_version="1.0")
     with pytest.raises(ValueError):
         lerobot_frames_to_episode([], episode_id="ep_x", metadata=metadata)
+
+
+# --- schema 3.0 (physical) ------------------------------------------------------
+
+
+def test_physical_state_vector_roundtrip():
+    state = PhysicalRoverState(left_encoder_count=1000.0, right_encoder_count=1002.0, left_position_turns=10.5,
+                               right_position_turns=10.6, left_velocity_turns_s=1.2, right_velocity_turns_s=1.25)
+    vector = rover_state_to_vector(state)
+    assert vector == [1000.0, 1002.0, 10.5, 10.6, 1.2, 1.25]
+    assert vector_to_rover_state(vector, "3.0") == state
+
+
+def test_vector_to_rover_state_schema_3_0_rejects_five_dimensional_vector():
+    with pytest.raises(ValueError):
+        vector_to_rover_state([1.0, 2.0, 3.0, 4.0, 5.0], "3.0")
+
+
+def _physical_episode() -> RoverEpisode:
+    steps = []
+    for i in range(3):
+        state = PhysicalRoverState(left_encoder_count=1000.0 + i, right_encoder_count=1002.0 + i,
+                                   left_position_turns=10.5, right_position_turns=10.6,
+                                   left_velocity_turns_s=1.2, right_velocity_turns_s=1.25)
+        front_left = CameraObservation(image_path=f"front_left/frame_{i}.jpg", timestamp_s=i * 0.1)
+        obs = RoverObservation(timestamp_s=i * 0.1, front_left=front_left, state=state)
+        action = LegacyVelocityAction(linear_velocity_mps=0.3, angular_velocity_radps=-0.1)
+        steps.append(RoverStep(observation=obs, action=action))
+    metadata = RoverEpisodeMetadata(episode_id="ep_phys", source="teleop", schema_version="3.0")
+    return RoverEpisode(episode_id="ep_phys", task=RoverTask(instruction="find the red bottle"), steps=steps, metadata=metadata)
+
+
+def test_schema_3_0_episode_to_lerobot_frames_and_back():
+    original = _physical_episode()
+    frames = episode_to_lerobot_frames(original)
+    for frame, step in zip(frames, original.steps):
+        assert frame[STATE_KEY] == list(step.observation.state.as_vector())
+        assert len(frame[STATE_KEY]) == 6
+
+    reconstructed = lerobot_frames_to_episode(frames, episode_id=original.episode_id, metadata=original.metadata)
+    for original_step, restored_step in zip(original.steps, reconstructed.steps):
+        assert isinstance(restored_step.observation.state, PhysicalRoverState)
+        assert restored_step.observation.state == original_step.observation.state
+        assert restored_step.action == original_step.action

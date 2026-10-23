@@ -150,3 +150,64 @@ def test_failure_csv_supports_schema2_columns(tmp_path):
     content = path.read_text(encoding="utf-8")
     assert "pred_left_wheel_velocity_mps" in content
     assert "expert_right_wheel_velocity_mps" in content
+
+
+# --- evaluate_offline, schema 3.0 (fully fake policy/dataset -- no GPU/SmolVLA) --
+
+
+class _FakeOfflineDataset:
+    """torch.utils.data.Dataset of perfect predictions, so evaluate_offline's
+    metrics are fully deterministic without any real model."""
+
+    def __init__(self, actions, episode_indices):
+        self._actions = actions
+        self._episode_indices = episode_indices
+
+    def __len__(self):
+        return len(self._actions)
+
+    def __getitem__(self, i):
+        import torch
+
+        return {"action": torch.tensor(self._actions[i], dtype=torch.float32),
+                "episode_index": torch.tensor(self._episode_indices[i], dtype=torch.int64)}
+
+
+class _FakePolicy:
+    """predict_action_chunk echoes the batch's own expert action as a
+    single-step chunk -- i.e. a perfect predictor, so MAE/agreement metrics
+    come out exactly as expected without training anything real."""
+
+    def eval(self):
+        return self
+
+    def predict_action_chunk(self, batch):
+        return batch["action"].unsqueeze(1)
+
+
+def test_evaluate_offline_schema_3_0_uses_body_space_metrics_not_wheel_metrics():
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.3, -0.1], [0.0, 0.0], [-0.4, 0.2], [0.5, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0, 0, 1, 1])
+    device = "cpu"
+
+    summary, rows = evaluate_offline(
+        _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device=device,
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=4,
+    )
+
+    assert summary.ok
+    assert summary.schema_version == "3.0"
+    assert summary.action_fields == ["linear_velocity_mps", "angular_velocity_radps"]
+    assert summary.num_frames == 4
+    assert summary.finite_action_rate == 1.0
+    # Perfect predictor -> zero error, full agreement -- the body-space (not wheel) fields populate.
+    assert summary.mae_linear_velocity == 0.0
+    assert summary.mae_angular_velocity == 0.0
+    assert summary.turn_direction_agreement == 1.0
+    assert summary.stop_accuracy == 1.0
+    assert summary.mae_left_wheel_velocity is None
+    assert summary.mae_right_wheel_velocity is None
+    assert len(rows) == 4
+    assert "pred_v" in rows[0] and "pred_left_wheel_velocity_mps" not in rows[0]

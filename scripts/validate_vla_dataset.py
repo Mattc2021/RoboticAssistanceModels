@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vla.config import load_vla_config
+from vla.schemas import PHYSICAL_TELEOP_SCHEMA_VERSION
 from vla.teleop.config import DEFAULT_TELEOP_CONFIG, TeleopConfigError, load_teleop_config
 from vla.validation import action_bounds_from_config, validate_dataset, validate_episode_directory, validate_teleop_promoted_episode
 
@@ -33,23 +34,33 @@ def main() -> int:
     parser.add_argument("--no-action-bounds", action="store_true", help="skip configs/vla.yaml action-bounds check")
     parser.add_argument("--teleop", action="store_true", help="also apply physical-teleop checks (source, provenance, schema match, minimum frames)")
     parser.add_argument("--teleop-config", type=Path, default=DEFAULT_TELEOP_CONFIG, help="source of wheel_velocity_bounds for --teleop")
+    parser.add_argument("--schema-version", default=PHYSICAL_TELEOP_SCHEMA_VERSION,
+                       help="expected schema for --teleop (default: 3.0, the current physical rover contract)")
+    parser.add_argument("--vla-config", type=Path, default=None,
+                       help="configs/vla.yaml-shaped file, for --teleop's body-space action bounds "
+                            "(schema 1.0/3.0 only; default: configs/vla.yaml)")
     parser.add_argument("--min-usable-frames", type=int, default=10)
     parser.add_argument("--report", type=Path, default=None, help="write a JSON report here")
     args = parser.parse_args()
 
     if args.teleop:
         wheel_velocity_bounds = None
+        teleop_action_bounds = None
         if not args.no_action_bounds:
             try:
                 wheel_velocity_bounds = load_teleop_config(args.teleop_config).wheel_velocity_bounds
             except TeleopConfigError as exc:
                 print(f"CONFIGURATION ERROR reading {args.teleop_config}: {exc}")
                 return 2
+            teleop_action_bounds = action_bounds_from_config(load_vla_config(args.vla_config))
         episode_dirs = sorted(p.parent for p in args.path.glob("*/metadata.yaml")) if args.dataset else [args.path]
         errors = 0
         warnings = 0
         for d in episode_dirs:
-            issues = validate_teleop_promoted_episode(d, min_usable_frames=args.min_usable_frames, wheel_velocity_bounds=wheel_velocity_bounds)
+            issues = validate_teleop_promoted_episode(d, expected_schema_version=args.schema_version,
+                                                      min_usable_frames=args.min_usable_frames,
+                                                      action_bounds=teleop_action_bounds,
+                                                      wheel_velocity_bounds=wheel_velocity_bounds)
             _print_issues(d.name, issues)
             errors += sum(1 for i in issues if i.severity == "ERROR")
             warnings += sum(1 for i in issues if i.severity == "WARNING")

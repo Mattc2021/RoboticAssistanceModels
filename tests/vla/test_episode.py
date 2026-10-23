@@ -6,6 +6,7 @@ from vla.episode import RoverEpisodeConverter, load_episode, save_episode
 from vla.schemas import (
     CameraObservation,
     LegacyVelocityAction,
+    PhysicalRoverState,
     RoverAction,
     RoverEpisode,
     RoverEpisodeMetadata,
@@ -76,6 +77,43 @@ def test_schema_2_wheel_velocity_save_and_load_roundtrip(tmp_path):
         assert restored.action.as_vector() == pytest.approx(original.action.as_vector())
         assert restored.action.left_wheel_velocity_mps == pytest.approx(original.action.left_wheel_velocity_mps)
         assert restored.action.right_wheel_velocity_mps == pytest.approx(original.action.right_wheel_velocity_mps)
+
+
+def _tiny_physical_episode() -> RoverEpisode:
+    steps = []
+    for i in range(3):
+        state = PhysicalRoverState(
+            left_encoder_count=1000.0 + i, right_encoder_count=1002.0 + i,
+            left_position_turns=10.5 + i * 0.1, right_position_turns=10.6 + i * 0.1,
+            left_velocity_turns_s=1.2, right_velocity_turns_s=1.25,
+        )
+        front_left = CameraObservation(image_path=f"front_left/frame_{i}.jpg", timestamp_s=i * 0.1)
+        obs = RoverObservation(timestamp_s=i * 0.1, front_left=front_left, state=state)
+        action = LegacyVelocityAction(linear_velocity_mps=0.3, angular_velocity_radps=-0.1 + i * 0.01)
+        steps.append(RoverStep(observation=obs, action=action))
+    metadata = RoverEpisodeMetadata(episode_id="ep_tiny_phys", source="teleop", schema_version="3.0",
+                                    action_source="operator_requested")
+    return RoverEpisode(episode_id="ep_tiny_phys", task=RoverTask(instruction="find the red bottle"), steps=steps, metadata=metadata)
+
+
+def test_schema_3_0_physical_save_and_load_roundtrip(tmp_path):
+    episode = _tiny_physical_episode()
+    save_episode(episode, tmp_path / "ep_tiny_phys")
+
+    header = (tmp_path / "ep_tiny_phys" / "steps.csv").read_text(encoding="utf-8").splitlines()[0]
+    for f in ("left_encoder_count", "right_encoder_count", "left_position_turns",
+              "right_position_turns", "left_velocity_turns_s", "right_velocity_turns_s"):
+        assert f in header
+    assert "action_linear_velocity_mps" in header and "action_angular_velocity_radps" in header
+    assert "x_m" not in header and "action_left_wheel_velocity_mps" not in header
+
+    reloaded = load_episode(tmp_path / "ep_tiny_phys")
+    assert reloaded.metadata.schema_version == "3.0"
+    assert isinstance(reloaded.steps[0].observation.state, PhysicalRoverState)
+    assert isinstance(reloaded.steps[0].action, LegacyVelocityAction)
+    for original, restored in zip(episode.steps, reloaded.steps):
+        assert restored.observation.state.as_vector() == pytest.approx(original.observation.state.as_vector())
+        assert restored.action.as_vector() == pytest.approx(original.action.as_vector())
 
 
 def test_save_and_load_preserves_front_right_independent_timestamp(tmp_path):

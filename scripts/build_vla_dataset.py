@@ -45,10 +45,15 @@ def main() -> int:
     parser.add_argument("--cameras", nargs="+", default=["front_left"], choices=["front_left", "front_right"],
                          help="model-facing camera(s); default front_left only")
     parser.add_argument("--state-fields", nargs="+", default=None,
-                         help="model-facing state fields, in order (default: from configs/vla.yaml)")
+                         help="model-facing state fields, in order (default: inferred from the source "
+                              "episodes' own schema -- see vla.schemas.DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA)")
     parser.add_argument("--fps", type=int, default=None, help="nominal sample rate (default: from configs/vla.yaml training config, else 10)")
     parser.add_argument("--use-videos", action="store_true", help="encode images as video instead of per-frame images")
-    parser.add_argument("--no-action-bounds", action="store_true", help="skip configs/vla.yaml action-bounds check during validation")
+    parser.add_argument("--config", type=Path, default=None,
+                         help="configs/vla.yaml-shaped file for action-bounds checking only "
+                              "(default: configs/vla.yaml; pass configs/vla.physical_rover.yaml for schema 3.0 if its "
+                              "bounds should differ from the default placeholder)")
+    parser.add_argument("--no-action-bounds", action="store_true", help="skip action-bounds check during validation")
     parser.add_argument("--overwrite", action="store_true", help="remove --output first if it already exists")
     args = parser.parse_args()
 
@@ -60,14 +65,12 @@ def main() -> int:
     else:
         episode_dirs = args.episodes
 
-    vla_config = load_vla_config()
-    state_fields = tuple(args.state_fields) if args.state_fields else tuple(vla_config.state_fields)
+    # state_fields (like action_fields) is intentionally inferred from the canonical
+    # source episodes' own schema by lerobot_writer when not given explicitly --
+    # configs/vla.yaml's `inputs.state` is schema 1.0's own choice and must never be
+    # applied to a schema 2.0/3.0 episode, whose state fields don't even overlap.
+    state_fields = tuple(args.state_fields) if args.state_fields else None
     fps = args.fps if args.fps is not None else 10
-    # Action fields are intentionally inferred from the canonical source
-    # episodes' schema by lerobot_writer. configs/vla.yaml still carries the
-    # legacy software-smoke-test action declaration, and must not override a
-    # physical schema 2.0 episode's [left_wheel_velocity_mps,
-    # right_wheel_velocity_mps] action.
     writer_config = WriterConfig(
         cameras=tuple(args.cameras),
         state_fields=state_fields,
@@ -75,11 +78,11 @@ def main() -> int:
         fps=fps,
         use_videos=args.use_videos,
     )
-    action_bounds = None if args.no_action_bounds else action_bounds_from_config(load_vla_config())
+    action_bounds = None if args.no_action_bounds else action_bounds_from_config(load_vla_config(args.config))
 
     print(f"Source episodes: {len(episode_dirs)}")
     print(f"Cameras: {writer_config.cameras}")
-    print(f"State fields: {writer_config.state_fields}")
+    print(f"State fields: {writer_config.state_fields or 'inferred from source RoverEpisode schema'}")
     print("Action fields: inferred from source RoverEpisode schema")
     print(f"FPS: {writer_config.fps}\n")
 

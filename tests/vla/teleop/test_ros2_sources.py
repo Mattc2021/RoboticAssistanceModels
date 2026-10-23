@@ -388,4 +388,114 @@ def test_all_generations_must_advance_before_new_odrive_snapshot():
     assert all_generations_advanced((1, 1, 1), None) is True
     assert all_generations_advanced((2, 2, 2), (1, 1, 1)) is True
     assert all_generations_advanced((2, 1, 2), (1, 1, 1)) is False
+
+
+# --- stale preflight/pre-episode sample protection (reset_for_new_episode) --------
+#
+# Constructed via object.__new__ to exercise reset_for_new_episode()/read() in
+# isolation, without needing rclpy to run the real __init__ (which subscribes
+# through a real bridge). _FakeBridge supplies everything these two methods
+# touch: .latest(key).
+
+
+def _bare(cls, **attrs):
+    instance = object.__new__(cls)
+    for key, value in attrs.items():
+        setattr(instance, key, value)
+    return instance
+
+
+def test_camera_source_reset_discards_a_sample_cached_before_episode_start():
+    from vla.teleop.ros2_sources import Ros2CameraSource
+
+    bridge = _FakeBridge()
+    bridge.push("camera:front_left", timestamp_s=1.0, value=SimpleNamespace(stale=True), received_at_s=1.0)
+    source = _bare(Ros2CameraSource, _bridge=bridge, _key="camera:front_left", name="front_left",
+                  device_id="front_left", last_timestamp_source=None, last_source_timestamp_s=None,
+                  _last_generation_read=0)
+
+    # Before reset, the pre-existing (stale) sample would be treated as new.
+    pre_reset_entry = bridge.latest("camera:front_left")
+    assert pre_reset_entry.generation != source._last_generation_read
+
+    source.reset_for_new_episode()
+    assert source._last_generation_read == pre_reset_entry.generation
+
+    # The stale sample alone must not produce a frame after reset.
+    assert source.read() is None
+
+    # Only a genuinely new (post-reset) arrival produces a frame.
+    bridge.push("camera:front_left", timestamp_s=2.0, value=SimpleNamespace(stale=False), received_at_s=2.0)
+    import vla.teleop.ros2_sources as ros2_sources_mod
+    original_decode = ros2_sources_mod.image_message_to_rgb_array
+    ros2_sources_mod.image_message_to_rgb_array = lambda msg: np.zeros((1, 1, 3), dtype=np.uint8)
+    try:
+        frame = source.read()
+    finally:
+        ros2_sources_mod.image_message_to_rgb_array = original_decode
+    assert frame is not None
+    assert frame.timestamp_s == 2.0
+
+
+def test_twist_command_source_reset_discards_a_sample_cached_before_episode_start():
+    from vla.teleop.ros2_sources import Ros2TwistCommandSource
+
+    bridge = _FakeBridge()
+    bridge.push("twist:teleop_input", timestamp_s=1.0, value=SimpleNamespace(linear=SimpleNamespace(x=9.0),
+                                                                              angular=SimpleNamespace(z=9.0)),
+               received_at_s=1.0)
+    source = _bare(Ros2TwistCommandSource, _bridge=bridge, _key="twist:teleop_input", name="teleop_input",
+                  _last_generation_read=0)
+
+    source.reset_for_new_episode()
+    assert source.read() is None  # the pre-episode command must never surface
+
+    bridge.push("twist:teleop_input", timestamp_s=2.0, value=SimpleNamespace(linear=SimpleNamespace(x=0.5),
+                                                                              angular=SimpleNamespace(z=-0.1)),
+               received_at_s=2.0)
+    sample = source.read()
+    assert sample is not None
+    assert sample.fields == {"linear_velocity_mps": 0.5, "angular_velocity_radps": -0.1}
+
+
+def test_odrive_telemetry_reset_requires_every_field_to_refresh_before_next_snapshot():
+    from vla.teleop.ros2_sources import Ros2OdriveTelemetrySource
+
+    bridge = _FakeBridge()
+    keys = {f: f"odrive:{f}" for f in ODRIVE_FIELD_NAMES}
+    for f in ODRIVE_FIELD_NAMES:
+        bridge.push(keys[f], timestamp_s=1.0, value=SimpleNamespace(data=1.0), received_at_s=1.0)
+
+    source = _bare(Ros2OdriveTelemetrySource, _bridge=bridge, _keys=keys, name="robot_telemetry",
+                  _max_skew_s=0.075, _last_generation_signature=None)
+
+    source.reset_for_new_episode()
+    assert source.read() is None  # all six fields are pre-episode; nothing has advanced yet
+
+    # Refresh only five of six fields -- the sixth (still stale) must keep read() returning None.
+    for f in ODRIVE_FIELD_NAMES[:-1]:
+        bridge.push(keys[f], timestamp_s=2.0, value=SimpleNamespace(data=2.0), received_at_s=2.0)
+    assert source.read() is None
+
+    # Now refresh the last field too -- every field has advanced past its reset-time generation.
+    bridge.push(keys[ODRIVE_FIELD_NAMES[-1]], timestamp_s=2.0, value=SimpleNamespace(data=2.0), received_at_s=2.0)
+    sample = source.read()
+    assert sample is not None
+    assert all(v == 2.0 for v in sample.fields.values())
+
+
+def test_odrive_telemetry_reset_with_nothing_cached_yet_allows_the_first_real_sample():
+    from vla.teleop.ros2_sources import Ros2OdriveTelemetrySource
+
+    bridge = _FakeBridge()
+    keys = {f: f"odrive:{f}" for f in ODRIVE_FIELD_NAMES}
+    source = _bare(Ros2OdriveTelemetrySource, _bridge=bridge, _keys=keys, name="robot_telemetry",
+                  _max_skew_s=0.075, _last_generation_signature=None)
+
+    source.reset_for_new_episode()  # nothing cached yet -- must not block the first legitimate sample
+    assert source._last_generation_signature is None
+
+    for f in ODRIVE_FIELD_NAMES:
+        bridge.push(keys[f], timestamp_s=1.0, value=SimpleNamespace(data=1.0), received_at_s=1.0)
+    assert source.read() is not None
     assert all_generations_advanced((1, 1, 1), (1, 1, 1)) is False

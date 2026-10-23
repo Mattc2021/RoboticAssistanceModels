@@ -59,6 +59,19 @@ def test_validate_training_dataset_metadata_accepts_schema2():
     assert fields == ("left_wheel_velocity_mps", "right_wheel_velocity_mps")
 
 
+def test_validate_training_dataset_metadata_accepts_schema3_physical():
+    """Schema 3.0's action is reused verbatim from schema 1.0
+    (linear_velocity_mps/angular_velocity_radps) -- training mechanics
+    accept it with zero schema-3.0-specific code, exactly as schema 1.0/2.0
+    already worked."""
+    schema, fields = validate_training_dataset_metadata({
+        "schema_version": "3.0",
+        "action_fields": ["linear_velocity_mps", "angular_velocity_radps"],
+    })
+    assert schema == "3.0"
+    assert fields == ("linear_velocity_mps", "angular_velocity_radps")
+
+
 def test_validate_training_dataset_metadata_rejects_schema_action_mismatch():
     with pytest.raises(ValueError, match="do not match schema"):
         validate_training_dataset_metadata({

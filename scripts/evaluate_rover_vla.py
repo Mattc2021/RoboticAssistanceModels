@@ -1,8 +1,10 @@
 """Evaluate a trained rover SmolVLA checkpoint against held-out episodes.
 
-Supports both persisted action schemas:
-- schema 1.0: [linear_velocity_mps, angular_velocity_radps]
-- schema 2.0: [left_wheel_velocity_mps, right_wheel_velocity_mps]
+Supports all persisted action schemas:
+- schema 1.0 (historical/simulation): [linear_velocity_mps, angular_velocity_radps]
+- schema 2.0 (historical/experimental): [left_wheel_velocity_mps, right_wheel_velocity_mps]
+- schema 3.0 (current physical rover contract): [linear_velocity_mps, angular_velocity_radps]
+  (body-space metrics apply, same as schema 1.0 -- never wheel-direction metrics)
 
 The action semantics are read from rover_dataset_metadata.yaml rather than
 inferred from vector length.

@@ -1,20 +1,30 @@
-"""Raw teleop episode -> canonical RoverEpisode (schema 2.0: left/right wheel
-velocity in m/s).
+"""Raw teleop episode -> canonical RoverEpisode. Defaults to schema 3.0 (the
+current physical rover contract); schema 2.0 is kept only for historical
+fixtures/tests -- see src/vla/schemas.py's module docstring for why.
 
 This converter is the only place raw teleop data becomes a RoverEpisode, and
 it is deliberately strict:
 
-* The default action mapping (`wheel_velocity_action_mapping`) is a direct,
-  no-conversion pass-through: the raw command's `left_wheel_velocity_mps`/
-  `right_wheel_velocity_mps` fields become the RoverAction verbatim. This is
-  valid only when the raw recording has already produced canonical wheel
-  velocity in m/s. The currently observed rover command topic is body-space
-  Twist, so present ROS2 sessions are NOT eligible for this direct mapping
-  until a verified differential-drive adapter supplies these canonical fields. If the raw
-  episode's declared command_fields do not include both required fields,
-  promotion rejects the episode with a clear reason instead of guessing or
-  crashing on a KeyError. A caller may still pass a different
-  `action_mapping` explicitly (e.g. for tests).
+* The default action mapping is schema-specific and always a direct,
+  no-conversion pass-through (DEFAULT_ACTION_MAPPING_BY_SCHEMA):
+  - schema 3.0 (`twist_passthrough_action_mapping`): the raw command's
+    `linear_velocity_mps`/`angular_velocity_radps` fields (the same
+    body-space Twist already consumed by the motor-driver node) become the
+    action verbatim.
+  - schema 2.0 (`wheel_velocity_action_mapping`, historical): the raw
+    command's `left_wheel_velocity_mps`/`right_wheel_velocity_mps` fields
+    become the action verbatim. Valid only when the raw recording already
+    produced canonical per-wheel m/s, which no real ROS2 session ever has --
+    kept for historical fixtures/tests only, never for current promotion.
+  If the raw episode's declared command_fields don't include the mapping's
+  required fields, promotion rejects the episode with a clear reason
+  instead of guessing or crashing on a KeyError. A caller may still pass a
+  different `action_mapping` explicitly (e.g. for tests).
+* Required state fields are schema-specific too (STATE_FIELDS_BY_SCHEMA):
+  schema 3.0 requires the six raw ODrive telemetry fields; it does NOT
+  require x_m/y_m/yaw_rad or wheel velocity in m/s, which the rover does
+  not expose (see src/vla/schemas.py). Nothing is fabricated to satisfy an
+  older schema's state shape.
 * It never fabricates state or commands. A state record with any missing
   declared-required field is excluded and counted, not filled in.
 * It never interpolates. A frame is kept only if a state record AND a command
@@ -39,13 +49,18 @@ import yaml
 
 from vla.converters.base import RoverEpisodeConverter
 from vla.schemas import (
-    STATE_FIELDS,
+    ACTION_CLASS_BY_SCHEMA,
+    PHYSICAL_TELEOP_SCHEMA_VERSION,
+    ROVER_EPISODE_SCHEMA_VERSION,
+    STATE_CLASS_BY_SCHEMA,
+    STATE_FIELDS_BY_SCHEMA,
+    ActionType,
     CameraObservation,
+    LegacyVelocityAction,
     RoverAction,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
-    RoverState,
     RoverStep,
     RoverTask,
 )
@@ -60,23 +75,46 @@ from vla.teleop.schemas import (
 )
 from vla.teleop.synchronization import match_nearest
 
-ActionMapping = Callable[[Mapping[str, float]], RoverAction]
+ActionMapping = Callable[[Mapping[str, float]], ActionType]
 
 WHEEL_VELOCITY_COMMAND_FIELDS = ("left_wheel_velocity_mps", "right_wheel_velocity_mps")
+TWIST_COMMAND_FIELDS = ("linear_velocity_mps", "angular_velocity_radps")
+
+# Teleop promotion only ever targets these two schemas (3.0 default, 2.0 historical) --
+# schema 1.0 episodes come from the simulator/fixtures, never from raw teleop sessions.
+SUPPORTED_TELEOP_SCHEMA_VERSIONS = (ROVER_EPISODE_SCHEMA_VERSION, PHYSICAL_TELEOP_SCHEMA_VERSION)
 
 
 def wheel_velocity_action_mapping(command: Mapping[str, float]) -> RoverAction:
-    """Schema 2.0 direct pass-through for raw sessions that already contain
-    canonical per-wheel velocity in m/s.
-
-    The current physical ROS2 hook records body-space Twist instead, so it
-    cannot use this mapping until a verified adapter produces these fields.
-    No torque/PWM/current/ODrive-turns conversion belongs here.
+    """Schema 2.0 (historical) direct pass-through for raw sessions that
+    already contain canonical per-wheel velocity in m/s. No real ROS2
+    session has ever produced these fields -- kept for historical
+    fixtures/tests only; see twist_passthrough_action_mapping for the
+    current (schema 3.0) physical mapping.
     """
     return RoverAction(
         left_wheel_velocity_mps=command["left_wheel_velocity_mps"],
         right_wheel_velocity_mps=command["right_wheel_velocity_mps"],
     )
+
+
+def twist_passthrough_action_mapping(command: Mapping[str, float]) -> LegacyVelocityAction:
+    """Schema 3.0 (current) direct pass-through: the raw command's
+    linear_velocity_mps/angular_velocity_radps fields become the action
+    verbatim. This is the same body-space Twist command already consumed by
+    the rover's motor-driver node (/cmd_vel_joy) -- no wheel-m/s conversion,
+    no geometry, no torque/PWM/turns-per-second conversion belongs here.
+    """
+    return LegacyVelocityAction(
+        linear_velocity_mps=command["linear_velocity_mps"],
+        angular_velocity_radps=command["angular_velocity_radps"],
+    )
+
+
+DEFAULT_ACTION_MAPPING_BY_SCHEMA: dict[str, ActionMapping] = {
+    ROVER_EPISODE_SCHEMA_VERSION: wheel_velocity_action_mapping,
+    PHYSICAL_TELEOP_SCHEMA_VERSION: twist_passthrough_action_mapping,
+}
 
 
 @dataclass(frozen=True)
@@ -129,11 +167,22 @@ def _current_commit() -> Optional[str]:
 
 
 class TeleopConverter(RoverEpisodeConverter):
-    def __init__(self, *, action_mapping: Optional[ActionMapping] = None, alignment: TeleopAlignmentConfig = TeleopAlignmentConfig(),
+    def __init__(self, *, schema_version: str = PHYSICAL_TELEOP_SCHEMA_VERSION,
+                 action_mapping: Optional[ActionMapping] = None,
+                 alignment: TeleopAlignmentConfig = TeleopAlignmentConfig(),
                  output_dir: Optional[Path] = None):
-        # Defaults to the confirmed wheel-velocity mapping; pass an explicit
-        # action_mapping only to override it (e.g. in tests).
-        self.action_mapping = action_mapping or wheel_velocity_action_mapping
+        if schema_version not in SUPPORTED_TELEOP_SCHEMA_VERSIONS:
+            raise ValueError(
+                f"TeleopConverter only promotes to {SUPPORTED_TELEOP_SCHEMA_VERSIONS}, got {schema_version!r} "
+                "(schema 1.0 episodes come from the simulator/fixtures, never from raw teleop sessions)"
+            )
+        self.schema_version = schema_version
+        self.state_fields = STATE_FIELDS_BY_SCHEMA[schema_version]
+        self.state_class = STATE_CLASS_BY_SCHEMA[schema_version]
+        self.action_class = ACTION_CLASS_BY_SCHEMA[schema_version]
+        # Defaults to the schema's own confirmed direct-pass-through mapping;
+        # pass an explicit action_mapping only to override it (e.g. in tests).
+        self.action_mapping = action_mapping or DEFAULT_ACTION_MAPPING_BY_SCHEMA[schema_version]
         self.alignment = alignment
         self.output_dir = Path(output_dir) if output_dir is not None else None
 
@@ -170,11 +219,12 @@ class TeleopConverter(RoverEpisodeConverter):
         report.outcome = outcome.value if outcome else None
 
         telemetry_fields = tuple(raw_meta.get("telemetry_fields", []))
-        missing_state = [f for f in STATE_FIELDS if f not in telemetry_fields]
+        missing_state = [f for f in self.state_fields if f not in telemetry_fields]
         if missing_state:
             report.reasons.append(
-                f"rover telemetry does not provide required RoverState field(s) {missing_state}; "
-                "they are not fabricated. Confirm what the rover actually reports (Question 2)."
+                f"rover telemetry does not provide required schema {self.schema_version} state field(s) "
+                f"{missing_state}; they are not fabricated. Confirm what the rover actually reports "
+                "(docs/teleop_collection.md hardware questions)."
             )
             return None, report
 
@@ -197,7 +247,7 @@ class TeleopConverter(RoverEpisodeConverter):
         try:
             # --- telemetry (state)
             telemetry_rows = _read_csv(raw_episode_dir / TELEMETRY_FILENAME)
-            state_ts, state_vals, state_invalid = self._valid_rows(telemetry_rows, STATE_FIELDS)
+            state_ts, state_vals, state_invalid = self._valid_rows(telemetry_rows, self.state_fields)
             report.invalid_state_records = state_invalid
 
             # --- commands (choose one stream explicitly)
@@ -258,10 +308,10 @@ class TeleopConverter(RoverEpisodeConverter):
             frame_row = left[p_idx]
             state_values = state_vals[state_by_frame[p_idx]]
             command_values = cmd_vals[cmd_by_frame[p_idx]]
-            state = RoverState(**{f: state_values[f] for f in STATE_FIELDS})
+            state = self.state_class(**{f: state_values[f] for f in self.state_fields})
             action = self.action_mapping(command_values)
-            if not isinstance(action, RoverAction):
-                raise TypeError("action_mapping must return a RoverAction")
+            if not isinstance(action, self.action_class):
+                raise TypeError(f"action_mapping must return a {self.action_class.__name__} for schema {self.schema_version}")
 
             left_rel = frame_row["image_path"]
             self._copy_image(raw_episode_dir, output_dir, left_rel)
@@ -294,6 +344,7 @@ class TeleopConverter(RoverEpisodeConverter):
             failure_reason=(report.outcome if outcome in (EventType.EPISODE_FAILURE, EventType.EPISODE_ABORT) else None),
             operator=raw_meta.get("operator"),
             action_source=report.action_stream,
+            schema_version=self.schema_version,
         )
         episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=raw_meta["instruction"]),
                                steps=steps, metadata=metadata)

@@ -19,6 +19,7 @@ from vla.schemas import (
     CameraObservation,
     RoverAction,
     LegacyVelocityAction,
+    PhysicalRoverState,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -61,6 +62,24 @@ def _build_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps
     schema_version = "2.0" if wheel_velocity else "1.0"
     metadata = RoverEpisodeMetadata(episode_id=episode_id, source="synthetic_fixture", object_category="bottle",
                                     schema_version=schema_version)
+    episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=instruction), steps=steps, metadata=metadata)
+    save_episode(episode, episode_dir)
+    return episode_dir
+
+
+def _build_physical_episode(episode_dir: Path, episode_id: str, instruction: str, n_steps: int = 3) -> Path:
+    steps = []
+    for i in range(n_steps):
+        t = i * 0.1
+        front_left_path = f"front_left/frame_{i}.png"
+        _render(episode_dir / front_left_path)
+        state = PhysicalRoverState(left_encoder_count=1000.0 + i, right_encoder_count=1002.0 + i,
+                                   left_position_turns=10.5, right_position_turns=10.6,
+                                   left_velocity_turns_s=1.2 + i * 0.01, right_velocity_turns_s=1.25)
+        obs = RoverObservation(timestamp_s=t, front_left=CameraObservation(image_path=front_left_path, timestamp_s=t), state=state)
+        action = LegacyVelocityAction(linear_velocity_mps=0.3 + i * 0.01, angular_velocity_radps=-0.1)
+        steps.append(RoverStep(observation=obs, action=action))
+    metadata = RoverEpisodeMetadata(episode_id=episode_id, source="teleop", object_category="bottle", schema_version="3.0")
     episode = RoverEpisode(episode_id=episode_id, task=RoverTask(instruction=instruction), steps=steps, metadata=metadata)
     save_episode(episode, episode_dir)
     return episode_dir
@@ -255,6 +274,66 @@ def test_mixing_velocity_and_wheel_velocity_episodes_is_refused(tmp_path):
     report = build_lerobot_dataset([legacy, wheel_velocity_ep], repo_id="local/mixed", output_root=tmp_path / "ds")
     assert not report.ok
     assert any("refusing to mix" in e for e in report.errors)
+
+
+# --- schema 3.0 (physical) ------------------------------------------------------
+
+
+def test_physical_episode_writes_schema_3_0_metadata_with_default_model_state(tmp_path):
+    ep_dir = _build_physical_episode(tmp_path / "ep1", "ep1", "find it")
+    out = tmp_path / "ds"
+    report = build_lerobot_dataset([ep_dir], repo_id="local/physical", output_root=out)
+    assert report.ok, report.errors
+    metadata = read_dataset_metadata(out)
+    assert metadata["schema_version"] == "3.0"
+    assert metadata["action_schema"] == "PHYSICAL_TWIST_ACTION_SCHEMA_3_0"
+    assert metadata["action_fields"] == ["linear_velocity_mps", "angular_velocity_radps"]
+    # Default model-facing state: only the two measured wheel velocities, raw turns/second.
+    assert metadata["state_fields"] == ["left_velocity_turns_s", "right_velocity_turns_s"]
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    ds = LeRobotDataset("local/physical", root=out)
+    np.testing.assert_allclose(ds[0][STATE_KEY].numpy(), np.array([1.2, 1.25], dtype=np.float32), atol=1e-6)
+
+
+def test_physical_episode_can_request_an_explicit_state_subset(tmp_path):
+    ep_dir = _build_physical_episode(tmp_path / "ep1", "ep1", "find it")
+    out = tmp_path / "ds"
+    config = WriterConfig(state_fields=("left_encoder_count", "right_encoder_count"))
+    report = build_lerobot_dataset([ep_dir], repo_id="local/physical_subset", output_root=out, config=config)
+    assert report.ok, report.errors
+    assert read_dataset_metadata(out)["state_fields"] == ["left_encoder_count", "right_encoder_count"]
+
+
+def test_physical_episode_rejects_state_field_not_valid_for_its_schema(tmp_path):
+    ep_dir = _build_physical_episode(tmp_path / "ep1", "ep1", "find it")
+    report = build_lerobot_dataset(
+        [ep_dir], repo_id="local/physical_bad_state", output_root=tmp_path / "ds",
+        config=WriterConfig(state_fields=("x_m", "y_m")),  # valid getter names, but not schema 3.0's fields
+    )
+    assert not report.ok
+    assert any("not valid for schema 3.0" in e for e in report.errors)
+
+
+def test_mixing_physical_and_wheel_velocity_episodes_is_refused(tmp_path):
+    physical = _build_physical_episode(tmp_path / "ep_phys", "ep_phys", "find it")
+    wheel_velocity_ep = _build_episode(tmp_path / "ep_wv", "ep_wv", "find it", wheel_velocity=True)
+    report = build_lerobot_dataset([physical, wheel_velocity_ep], repo_id="local/mixed_phys", output_root=tmp_path / "ds")
+    assert not report.ok
+    assert any("refusing to mix" in e for e in report.errors)
+
+
+def test_physical_dataset_reloads_through_lerobot(tmp_path):
+    ep_dir = _build_physical_episode(tmp_path / "ep1", "ep1", "find it")
+    out = tmp_path / "ds"
+    build_lerobot_dataset([ep_dir], repo_id="local/physical_reload", output_root=out)
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    ds = LeRobotDataset("local/physical_reload", root=out)
+    assert ds.num_frames == 3
+    sample = ds[0]
+    assert STATE_KEY in sample and ACTION_KEY in sample and IMAGE_KEY in sample
+    np.testing.assert_allclose(sample[ACTION_KEY].numpy(), np.array([0.3, -0.1], dtype=np.float32), atol=1e-6)
 
 
 def test_explicit_action_fields_must_match_source_schema(tmp_path):

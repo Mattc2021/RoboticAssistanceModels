@@ -12,9 +12,11 @@ real LeRobot dataset is a separate, later step in src/vla/policy.py.
 Mapping (Adapter V1, single camera):
     RoverTask.instruction                  -> "task"
     RoverObservation.front_left.image_path -> "observation.images.front"
-    RoverObservation.state (as_vector)     -> "observation.state"  [x, y, yaw, v, omega]
-    RoverAction (as_vector)                -> "action"             [left_wheel_velocity_mps, right_wheel_velocity_mps]
-    LegacyVelocityAction (schema 1.0)      -> "action"             [v_cmd, omega_cmd]
+    RoverObservation.state (as_vector)     -> "observation.state"  schema-specific, see
+                                               STATE_FIELDS_BY_SCHEMA (schema 1.0/2.0: [x, y, yaw, v,
+                                               omega]; schema 3.0: the six raw ODrive telemetry fields)
+    RoverAction (as_vector)                -> "action"             [left_wheel_velocity_mps, right_wheel_velocity_mps] (schema 2.0)
+    LegacyVelocityAction (schema 1.0/3.0)  -> "action"             [v_cmd, omega_cmd] -- reused verbatim for 3.0
 
 front_right is preserved on the canonical RoverEpisode but ignored by
 Adapter V1 -- it is NOT mapped to a LeRobot observation key by default
@@ -34,15 +36,16 @@ from vla.schemas import (
     PRIMARY_CAMERA,
     ROVER_EPISODE_SCHEMA_VERSION,
     SECONDARY_CAMERA,
-    STATE_FIELDS,
+    STATE_CLASS_BY_SCHEMA,
+    STATE_FIELDS_BY_SCHEMA,
     ActionType,
     CameraObservation,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
-    RoverState,
     RoverStep,
     RoverTask,
+    StateType,
 )
 
 STATE_KEY = "observation.state"
@@ -55,7 +58,7 @@ _CAMERA_TO_LEROBOT_KEY = {
 IMAGE_KEY = _CAMERA_TO_LEROBOT_KEY[PRIMARY_CAMERA]
 
 
-def rover_state_to_vector(state: RoverState) -> list[float]:
+def rover_state_to_vector(state: StateType) -> list[float]:
     return list(state.as_vector())
 
 
@@ -63,10 +66,11 @@ def rover_action_to_vector(action: ActionType) -> list[float]:
     return list(action.as_vector())
 
 
-def vector_to_rover_state(vector: list[float]) -> RoverState:
-    if len(vector) != len(STATE_FIELDS):
-        raise ValueError(f"expected a {len(STATE_FIELDS)}-d state vector {STATE_FIELDS}, got {vector!r}")
-    return RoverState(**dict(zip(STATE_FIELDS, vector)))
+def vector_to_rover_state(vector: list[float], schema_version: str = ROVER_EPISODE_SCHEMA_VERSION) -> StateType:
+    fields = STATE_FIELDS_BY_SCHEMA[schema_version]
+    if len(vector) != len(fields):
+        raise ValueError(f"expected a {len(fields)}-d state vector {fields}, got {vector!r}")
+    return STATE_CLASS_BY_SCHEMA[schema_version](**dict(zip(fields, vector)))
 
 
 def vector_to_rover_action(vector: list[float], schema_version: str = ROVER_EPISODE_SCHEMA_VERSION) -> ActionType:
@@ -124,7 +128,7 @@ def lerobot_frames_to_episode(frames: list[dict], *, episode_id: str, metadata: 
 
     steps = []
     for f in sorted(frames, key=lambda row: row["frame_index"]):
-        state = vector_to_rover_state(f[STATE_KEY])
+        state = vector_to_rover_state(f[STATE_KEY], metadata.schema_version)
         action = vector_to_rover_action(f[ACTION_KEY], metadata.schema_version)
         front_left = CameraObservation(
             image_path=f[_CAMERA_TO_LEROBOT_KEY[PRIMARY_CAMERA]], timestamp_s=f["timestamp"],

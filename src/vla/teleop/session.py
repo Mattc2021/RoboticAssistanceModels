@@ -241,6 +241,16 @@ class CollectionSession:
             if self.episode_state != "DEFINED" or self._pending_metadata is None:
                 raise RuntimeError("define an episode (N) before starting recording (S)")
             meta = self._pending_metadata
+            # Discard whatever each source already has cached (e.g. a ROS2 topic sample
+            # received before this moment) so it can never become this episode's first
+            # recorded frame merely because it was sitting in a long-lived subscription's
+            # cache -- see CameraSource.reset_for_new_episode and ros2_sources.py.
+            self.sources.front_left.reset_for_new_episode()
+            if self.sources.front_right is not None:
+                self.sources.front_right.reset_for_new_episode()
+            self.sources.state.reset_for_new_episode()
+            self.sources.command.reset_for_new_episode()
+            self.sources.motor.reset_for_new_episode()
             cameras = ("front_left",) + (("front_right",) if self.sources.front_right is not None else ())
             self.recorder = EpisodeRecorder(
                 self.session_dir / "episodes" / meta.episode_id, meta,

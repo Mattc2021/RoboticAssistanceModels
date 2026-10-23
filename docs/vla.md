@@ -606,24 +606,75 @@ guard, unaffected by anything added this week).
 
 ## Teleoperation collection (physical rover)
 
-Collection tooling for real rover demonstrations now includes read-only ROS2
-camera/ODrive/Twist hooks and an initial physical telemetry log has been captured,
-but no promoted physical schema 2.0 RoverEpisode exists yet. Entry point:
-`python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml`.
-Physical episodes use schema 2.0, where the action is
-`[left_wheel_velocity_mps, right_wheel_velocity_mps]` in m/s (positive = forward on both wheels). This is the canonical training
-action; the current physical rover exposes body-space /cmd_vel Twist, so the
-control adapter between the two remains a verified-hardware step rather than
-an assumed direct pass-through. Simulation and fixture episodes stay on legacy schema 1.0
-(`[linear_velocity_mps, angular_velocity_radps]`) and are never reinterpreted.
-The LeRobot writer, SmolVLA training loop, and offline evaluator now support
-both schema 1.0 and schema 2.0 explicitly from persisted dataset metadata;
-schema 2.0 is covered by a real optimizer-step integration test. No physical
-wheel-velocity training run has been started. Promotion is still blocked until
-the observed ROS2 command/state streams can be converted into verified
-`left_wheel_velocity_mps`/`right_wheel_velocity_mps` actions and the
-canonical model state without guessing hardware geometry or localization. Full pilot plan and open hardware questions:
-`docs/teleop_collection.md`.
+Collection tooling for real rover demonstrations includes read-only ROS2
+camera/ODrive/Twist hooks (`src/vla/teleop/ros2_sources.py`). Entry point:
+`python scripts/collect_rover_dataset.py --config configs/teleop_collection.yaml`
+(or `configs/teleop_collection.ros2_rover.yaml` for the real rover's ROS2
+topics). Full pilot plan, the confirmed vs. not-yet-confirmed ROS2 topic
+list, and open hardware questions: `docs/teleop_collection.md`.
+
+## Schema 3.0: the physical rover's actual data contract
+
+First hardware integration showed what the rover genuinely exposes over
+ROS2 -- not what schema 2.0 had assumed. The rover publishes raw per-wheel
+ODrive telemetry (encoder counts, position/velocity in turns) and a
+body-space Twist command (`/cmd_vel_joy`), the same interface the
+motor-driver node already consumes directly. It does not expose
+localization (x_m/y_m/yaw_rad), wheel velocity in m/s (no gear
+ratio/wheel diameter/wheel track is confirmed), or a verified
+controller-accepted command stream. Rather than fabricate those missing
+fields to keep pretending physical data is schema 2.0, schema 3.0
+(`src/vla/schemas.py`) was added to describe what is actually available:
+
+- **Canonical state**: `PhysicalRoverState` -- `left/right_encoder_count`,
+  `left/right_position_turns`, `left/right_velocity_turns_s`, recorded
+  verbatim, nothing derived.
+- **Action**: `LegacyVelocityAction`, reused verbatim (not duplicated) --
+  the exact same `[linear_velocity_mps, angular_velocity_radps]` type and
+  sign convention as schema 1.0, because schema 3.0's command is the
+  identical body-space Twist quantity. The design intent: SmolVLA learns
+  to output the same command the rover already consumes directly, with no
+  wheel-m/s conversion or geometry anywhere in this pipeline.
+- **Model-facing state (V1 default)**: just `left/right_velocity_turns_s`
+  -- raw turns/second, never converted to m/s.
+- **Promotion** (`src/vla/converters/teleop.py`): `TeleopConverter` now
+  defaults to schema 3.0 (`twist_passthrough_action_mapping`, a direct
+  pass-through of the raw `/cmd_vel_joy` fields); schema 2.0's
+  `wheel_velocity_action_mapping` is kept only for historical
+  fixtures/tests (`schema_version="2.0"`), since no real ROS2 session has
+  ever produced canonical per-wheel m/s.
+- **Validation, LeRobot writer/adapter, training, offline evaluation**:
+  all made schema-aware (`STATE_FIELDS_BY_SCHEMA`/`STATE_CLASS_BY_SCHEMA`
+  alongside the existing `ACTION_FIELDS_BY_SCHEMA`/`ACTION_CLASS_BY_SCHEMA`
+  maps) rather than assuming one global state shape. Training and offline
+  evaluation needed zero schema-3.0-specific code: schema 3.0's action
+  field names are identical to schema 1.0's, so the existing body-space
+  metrics (turn-direction agreement, stop accuracy, etc.) and training
+  path already apply unchanged -- wheel-direction metrics are never used
+  for schema 3.0.
+- **Stale preflight/pre-episode sample protection**: `CameraSource`/
+  `RobotStateSource`/`TeleopCommandSource`/`MotorCommandSink` gained a
+  `reset_for_new_episode()` hook (default no-op; the three ROS2 adapters
+  override it), called by `CollectionSession.start_recording()` before
+  the first read of a new episode. Without it, a ROS2 topic sample that
+  arrived before `S` was pressed could sit in the bridge's cache and
+  become the new episode's first recorded frame.
+- **Configuration**: `configs/vla.physical_rover.yaml` carries schema
+  3.0's input/output contract; `configs/vla.yaml` (schema 1.0's
+  simulation/fixture config) is unchanged.
+
+Schema 1.0 and 2.0 are kept exactly as they were -- historical/legacy
+contracts, never redefined, never deleted, and never mixed with schema 3.0
+episodes in one training dataset. See `src/vla/schemas.py`'s module
+docstring for the full account, including why `RoverAction`'s wheel-m/s
+design (schema 2.0) was itself superseded by the same kind of finding that
+superseded the original torque design before it.
+
+**What schema 3.0 does not change**: no localization is fabricated, no
+wheel-diameter/gear-ratio/wheel-track conversion is introduced anywhere,
+and the ROS2 collection interface is unchanged except for the stale-sample
+fix above. No physical SmolVLA training run has happened yet -- schema 3.0
+is the corrected data contract, not a claim that training has started.
 
 ## SmolVLA hardware benchmark
 

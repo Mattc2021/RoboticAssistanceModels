@@ -75,6 +75,16 @@ class CameraSource(ABC):
         """Next frame, or None if none is available right now. Never blocks
         indefinitely; a None return is not an error by itself."""
 
+    def reset_for_new_episode(self) -> None:
+        """Called once when recording starts, before the first read() of the
+        new episode. No-op by default; sources that cache the latest sample
+        from a long-lived background subscription (e.g. ROS2 adapters)
+        override this to discard whatever is already cached, so a sample
+        received before this episode started can never become its first
+        recorded frame merely because it was still sitting in the cache
+        (see src/vla/teleop/ros2_sources.py)."""
+        return None
+
     def close(self) -> None:
         return None
 
@@ -90,6 +100,10 @@ class RobotStateSource(ABC):
     @abstractmethod
     def read(self) -> Optional[StateSample]: ...
 
+    def reset_for_new_episode(self) -> None:
+        """See CameraSource.reset_for_new_episode."""
+        return None
+
     def close(self) -> None:
         return None
 
@@ -104,6 +118,10 @@ class TeleopCommandSource(ABC):
     @abstractmethod
     def read(self) -> Optional[CommandSample]:
         """The operator's requested command, as the input device reports it."""
+
+    def reset_for_new_episode(self) -> None:
+        """See CameraSource.reset_for_new_episode."""
+        return None
 
     def close(self) -> None:
         return None
@@ -124,6 +142,10 @@ class MotorCommandSink(ABC):
         its own safety limiting, if the controller reports it. Returning None
         means the controller reports nothing -- the recorder then logs only
         the requested command and documents that limitation."""
+
+    def reset_for_new_episode(self) -> None:
+        """See CameraSource.reset_for_new_episode."""
+        return None
 
     def close(self) -> None:
         return None

@@ -45,8 +45,6 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
-from rclpy.qos import qos_profile_sensor_data
-
 from vla.teleop.sources import (
     CameraFrame,
     CameraSource,
@@ -518,6 +516,7 @@ class Ros2CameraSource(CameraSource):
                 device_id: Optional[str] = None, preflight_timeout_s: float = 3.0):
         _require_message_modules()
         import sensor_msgs.msg
+        from rclpy.qos import qos_profile_sensor_data
 
         self.name = name
         self.optional = optional
@@ -531,6 +530,9 @@ class Ros2CameraSource(CameraSource):
         self._bridge = bridge
         self._preflight_timeout_s = preflight_timeout_s
         self._key = f"camera:{name}"
+        # Camera drivers commonly publish with BEST_EFFORT reliability; matching ROS2's
+        # standard sensor-data QoS avoids an incompatible default RELIABLE subscription
+        # that can discover the topic but never receive frames.
         bridge.subscribe(
             self._key,
             topic,
@@ -573,6 +575,12 @@ class Ros2CameraSource(CameraSource):
             image=image,
         )
 
+    def reset_for_new_episode(self) -> None:
+        """Consumes whatever frame is already cached so it can never be
+        read() as the new episode's first frame -- see
+        CameraSource.reset_for_new_episode."""
+        entry = self._bridge.latest(self._key)
+        self._last_generation_read = entry.generation if entry is not None else 0
 
 
 class Ros2OdriveTelemetrySource(RobotStateSource):
@@ -691,6 +699,17 @@ class Ros2OdriveTelemetrySource(RobotStateSource):
         self._last_generation_signature = signature
         return StateSample(timestamp_s=max(timestamps), fields=fields)
 
+    def reset_for_new_episode(self) -> None:
+        """Requires every one of the six fields to produce a NEW sample
+        after this point before read() succeeds again (all_generations_advanced
+        requires every generation to increase) -- see
+        RobotStateSource.reset_for_new_episode."""
+        entries = [self._bridge.latest(self._keys[f]) for f in ODRIVE_FIELD_NAMES]
+        if any(entry is None for entry in entries):
+            self._last_generation_signature = None
+        else:
+            self._last_generation_signature = tuple(entry.generation for entry in entries)
+
 
 class Ros2TwistCommandSource(TeleopCommandSource):
     """TeleopCommandSource over ONE configured Twist topic -- by default
@@ -734,3 +753,10 @@ class Ros2TwistCommandSource(TeleopCommandSource):
             fields=twist_to_fields(entry.value),
             kind="operator_requested",
         )
+
+    def reset_for_new_episode(self) -> None:
+        """Consumes whatever command is already cached so it can never be
+        read() as the new episode's first command -- see
+        TeleopCommandSource.reset_for_new_episode."""
+        entry = self._bridge.latest(self._key)
+        self._last_generation_read = entry.generation if entry is not None else 0

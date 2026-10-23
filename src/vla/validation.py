@@ -26,11 +26,17 @@ from typing import Optional
 from vla.schemas import (
     ACTION_FIELDS_BY_SCHEMA,
     LEGACY_VELOCITY_SCHEMA_VERSION,
+    PHYSICAL_TELEOP_SCHEMA_VERSION,
     ROVER_EPISODE_SCHEMA_VERSION,
-    STATE_FIELDS,
+    STATE_FIELDS_BY_SCHEMA,
     SUPPORTED_SCHEMA_VERSIONS,
     VALID_SOURCES,
 )
+
+# Schema versions whose action is body-space [linear_velocity_mps, angular_velocity_radps] and
+# therefore share one bounds check (ActionBounds) -- schema 3.0 reuses schema 1.0's action type
+# verbatim (see src/vla/schemas.py), so the same bounds concept applies to both.
+_BODY_VELOCITY_ACTION_SCHEMAS = (LEGACY_VELOCITY_SCHEMA_VERSION, PHYSICAL_TELEOP_SCHEMA_VERSION)
 
 # TODO(SAFETY): No per-wheel velocity bounds exist for schema 2.0 yet. They must come from the
 # hardware team (min/max m/s per wheel) and are never invented here. Unblocked by real limits
@@ -49,6 +55,12 @@ def action_bounds_from_config(config) -> ActionBounds:
 
 def _action_columns(schema_version: str) -> tuple[str, ...]:
     return tuple(f"action_{f}" for f in ACTION_FIELDS_BY_SCHEMA[schema_version])
+
+
+def _state_columns(schema_version: str) -> tuple[str, ...]:
+    # Column names are exactly the schema's own state field names, unprefixed --
+    # see episode.py's STATE_COLUMNS_BY_SCHEMA for the same convention.
+    return tuple(STATE_FIELDS_BY_SCHEMA[schema_version])
 
 
 @dataclass(frozen=True)
@@ -164,6 +176,7 @@ def validate_episode_directory(
             f"schema_version={schema_version!r}, supported: {SUPPORTED_SCHEMA_VERSIONS}",
         ))
     action_cols = _action_columns(schema_version) if schema_version in SUPPORTED_SCHEMA_VERSIONS else ()
+    state_cols = _state_columns(schema_version) if schema_version in SUPPORTED_SCHEMA_VERSIONS else ()
     if metadata.get("source") not in VALID_SOURCES:
         issues.append(ValidationIssue(
             "ERROR", "UNKNOWN_SOURCE", f"source={metadata.get('source')!r} not in {VALID_SOURCES}",
@@ -188,7 +201,9 @@ def validate_episode_directory(
                 f"step {i}: task={row_task!r} differs from episode instruction {instruction!r}",
             ))
 
-        state_values = {f: _to_float(row.get(f)) for f in STATE_FIELDS}
+        state_values = {f: _to_float(row.get(f)) for f in state_cols}
+        if not state_cols:
+            issues.append(ValidationIssue("ERROR", "INVALID_STATE", f"step {i}: unknown schema_version, cannot check state"))
         for field_name, value in state_values.items():
             if value is None:
                 issues.append(ValidationIssue("ERROR", "INVALID_STATE", f"step {i}: unparseable {field_name}"))
@@ -202,7 +217,7 @@ def validate_episode_directory(
             issues.append(ValidationIssue(
                 "ERROR", "NONFINITE_ACTION", f"step {i}: action={tuple(action_values)}",
             ))
-        elif (schema_version == LEGACY_VELOCITY_SCHEMA_VERSION and action_bounds is not None
+        elif (schema_version in _BODY_VELOCITY_ACTION_SCHEMAS and action_bounds is not None
               and not action_bounds.contains(*action_values)):
             issues.append(ValidationIssue(
                 "ERROR", "ACTION_OUT_OF_BOUNDS",
@@ -296,17 +311,18 @@ def validate_dataset(
 def validate_teleop_promoted_episode(
     episode_dir: Path,
     *,
-    expected_schema_version: str = ROVER_EPISODE_SCHEMA_VERSION,
+    expected_schema_version: str = PHYSICAL_TELEOP_SCHEMA_VERSION,
     min_usable_frames: int = 10,
     action_bounds: Optional[ActionBounds] = None,
     wheel_velocity_bounds: Optional[WheelVelocityActionBounds] = None,
 ) -> list[ValidationIssue]:
     """Physical-teleop checks layered on top of validate_episode_directory.
 
+    Schema 3.0 (the current physical rover contract) is the default target.
     Action bounds are enforced only when real hardware bounds are passed in
-    (ActionBounds for legacy schema 1.0, WheelVelocityActionBounds for the
-    physical schema 2.0 path). None means no bounds are configured, and
-    that is reported as absent, not replaced by an invented default.
+    (ActionBounds for schema 1.0/3.0's body-space action, WheelVelocityActionBounds
+    for the historical schema 2.0 wheel-velocity path). None means no bounds are
+    configured, and that is reported as absent, not replaced by an invented default.
     """
     episode_dir = Path(episode_dir)
     issues: list[ValidationIssue] = []
@@ -352,7 +368,7 @@ def validate_teleop_promoted_episode(
                                           f"{usable} usable frames; minimum is {min_usable_frames}"))
 
     bounds_missing = (
-        (expected_schema_version == LEGACY_VELOCITY_SCHEMA_VERSION and action_bounds is None)
+        (expected_schema_version in _BODY_VELOCITY_ACTION_SCHEMAS and action_bounds is None)
         or (expected_schema_version == ROVER_EPISODE_SCHEMA_VERSION and wheel_velocity_bounds is None)
     )
     if bounds_missing:

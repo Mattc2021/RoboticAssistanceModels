@@ -3,12 +3,14 @@ import math
 import pytest
 
 from vla.schemas import (
+    PHYSICAL_TELEOP_SCHEMA_VERSION,
     PRIMARY_CAMERA,
     ROVER_EPISODE_SCHEMA_VERSION,
     SECONDARY_CAMERA,
     CameraObservation,
     RoverAction,
     LegacyVelocityAction,
+    PhysicalRoverState,
     RoverEpisode,
     RoverEpisodeMetadata,
     RoverObservation,
@@ -231,7 +233,7 @@ def test_rover_episode_rejects_action_type_mismatched_with_schema():
 
 def test_metadata_rejects_unknown_schema_and_action_source():
     with pytest.raises(ValueError):
-        _metadata(schema_version="3.0")
+        _metadata(schema_version="9.9")
     with pytest.raises(ValueError):
         _metadata(action_source="guessed")
 
@@ -255,3 +257,73 @@ def test_rover_episode_rejects_episode_id_mismatch_with_metadata():
 def test_rover_episode_rejects_empty_episode_id():
     with pytest.raises(ValueError):
         RoverEpisode(episode_id="", task=RoverTask(instruction="x"), steps=[], metadata=_metadata(episode_id=""))
+
+
+# --- PhysicalRoverState / schema 3.0 --------------------------------------------
+
+
+def _physical_state(**overrides):
+    values = dict(left_encoder_count=1000.0, right_encoder_count=1002.0, left_position_turns=10.5,
+                  right_position_turns=10.6, left_velocity_turns_s=1.2, right_velocity_turns_s=1.25)
+    values.update(overrides)
+    return PhysicalRoverState(**values)
+
+
+def test_physical_rover_state_valid():
+    state = _physical_state()
+    assert state.as_vector() == (1000.0, 1002.0, 10.5, 10.6, 1.2, 1.25)
+
+
+def test_physical_rover_state_rejects_nan():
+    with pytest.raises(ValueError):
+        _physical_state(left_velocity_turns_s=math.nan)
+
+
+def test_physical_rover_state_rejects_inf():
+    with pytest.raises(ValueError):
+        _physical_state(right_encoder_count=math.inf)
+
+
+def test_physical_rover_state_has_no_localization_fields():
+    state = _physical_state()
+    assert not hasattr(state, "x_m")
+    assert not hasattr(state, "y_m")
+    assert not hasattr(state, "yaw_rad")
+
+
+def _physical_step(t=0.0, action=None):
+    obs = RoverObservation(timestamp_s=t, front_left=_camera(timestamp_s=t), state=_physical_state())
+    action = action or LegacyVelocityAction(linear_velocity_mps=0.3, angular_velocity_radps=-0.1)
+    return RoverStep(observation=obs, action=action)
+
+
+def test_rover_episode_schema_3_0_accepts_physical_state_and_legacy_action():
+    episode = RoverEpisode(
+        episode_id="ep_phys", task=RoverTask(instruction="find the red backpack"),
+        steps=[_physical_step(0.0), _physical_step(0.1)],
+        metadata=_metadata(episode_id="ep_phys", source="teleop", schema_version=PHYSICAL_TELEOP_SCHEMA_VERSION),
+    )
+    assert episode.metadata.schema_version == "3.0"
+    assert isinstance(episode.steps[0].observation.state, PhysicalRoverState)
+    assert isinstance(episode.steps[0].action, LegacyVelocityAction)
+
+
+def test_rover_episode_schema_3_0_rejects_rover_state_instead_of_physical():
+    with pytest.raises(ValueError, match="requires PhysicalRoverState state"):
+        RoverEpisode(
+            episode_id="ep_phys_bad", task=RoverTask(instruction="x"),
+            steps=[_step(0.0, 0.0)],  # uses RoverState + LegacyVelocityAction
+            metadata=_metadata(episode_id="ep_phys_bad", source="teleop", schema_version=PHYSICAL_TELEOP_SCHEMA_VERSION),
+        )
+
+
+def test_rover_episode_schema_3_0_rejects_wheel_action_instead_of_legacy():
+    bad_step = RoverStep(
+        observation=RoverObservation(timestamp_s=0.0, front_left=_camera(), state=_physical_state()),
+        action=RoverAction(left_wheel_velocity_mps=0.1, right_wheel_velocity_mps=0.1),
+    )
+    with pytest.raises(ValueError, match="requires LegacyVelocityAction"):
+        RoverEpisode(
+            episode_id="ep_phys_bad2", task=RoverTask(instruction="x"), steps=[bad_step],
+            metadata=_metadata(episode_id="ep_phys_bad2", source="teleop", schema_version=PHYSICAL_TELEOP_SCHEMA_VERSION),
+        )
