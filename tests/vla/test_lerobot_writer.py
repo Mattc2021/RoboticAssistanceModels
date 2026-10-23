@@ -146,6 +146,24 @@ def test_state_ordering_matches_configured_fields(tmp_path):
     np.testing.assert_allclose(ds[0][STATE_KEY].numpy(), np.array([0.1, 0.2], dtype=np.float32), atol=1e-6)
 
 
+def test_schema_1_0_default_state_fields_is_the_full_canonical_state(tmp_path):
+    """Regression test: WriterConfig()'s own default (no state_fields given) must stay the
+    full 5-field canonical state for schema 1.0/2.0, exactly as it was before state_fields
+    became schema-aware -- only schema 3.0 gets a reduced default. A real GPU integration test
+    (test_wheel_velocity_fixture_pipeline_integration.py) caught this regressing to a 2-field
+    default when first implemented; this is the fast, non-GPU version of that same check."""
+    ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it")
+    report = build_lerobot_dataset([ep_dir], repo_id="local/default_state", output_root=tmp_path / "ds",
+                                   config=WriterConfig(fps=10))
+    assert report.ok, report.errors
+    metadata = read_dataset_metadata(tmp_path / "ds")
+    assert metadata["state_fields"] == ["x_m", "y_m", "yaw_rad", "linear_velocity_mps", "angular_velocity_radps"]
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    ds = LeRobotDataset("local/default_state", root=tmp_path / "ds")
+    assert list(ds[0][STATE_KEY].shape) == [5]
+
+
 def test_image_exists_in_written_dataset(tmp_path):
     ep_dir = _build_episode(tmp_path / "ep1", "ep1", "find it")
     build_lerobot_dataset([ep_dir], repo_id="local/image", output_root=tmp_path / "ds")

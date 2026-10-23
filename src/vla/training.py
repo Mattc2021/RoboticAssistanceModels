@@ -183,7 +183,15 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
 
     generator = torch.Generator().manual_seed(config.seed)
     dataloader = torch.utils.data.DataLoader(
-        dataset, batch_size=config.batch_size, shuffle=True, drop_last=True, generator=generator,
+        dataset,
+        batch_size=config.batch_size,
+        shuffle=True,
+        drop_last=True,
+        generator=generator,
+        num_workers=4,
+        pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=2,
     )
     dl_iter = iter(dataloader)
 
@@ -196,7 +204,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
             batch = next(dl_iter)
         for k, v in batch.items():
             if hasattr(v, "to"):
-                batch[k] = v.to(device)
+                batch[k] = v.to(device, non_blocking=True)
         return preprocessor(batch)
 
     optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)

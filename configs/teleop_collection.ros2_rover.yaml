@@ -89,7 +89,11 @@ estop:
 
 alignment:
   state_tolerance_s: 0.05
-  command_tolerance_s: 0.05
+  command_tolerance_s: 0.05     # LEGACY: no longer used for command matching (see command_max_age_s)
+  # Bounded sample-and-hold window for commands -- see configs/teleop_collection.yaml's
+  # comment for the full command-timing analysis this value is based on
+  # (session_20261021_173121: p99 inter-command dt ~0.079s, dense cluster tops out ~0.103s).
+  command_max_age_s: 0.15
   camera_tolerance_s: 0.02
   min_usable_frames: 10
 

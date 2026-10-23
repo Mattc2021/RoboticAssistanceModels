@@ -70,8 +70,10 @@ def test_promotes_each_episode_to_its_own_subdirectory(tmp_path):
     assert "find the red backpack" in (output / "ep_a" / "metadata.yaml").read_text(encoding="utf-8")
     assert "find the blue cup" in (output / "ep_b" / "metadata.yaml").read_text(encoding="utf-8")
     # Each episode kept its own images -- not overwritten by the other's frames.
-    assert (output / "ep_a" / "front_left" / "frame_000000.jpg").is_file()
-    assert (output / "ep_b" / "front_left" / "frame_000000.jpg").is_file()
+    # frame_000000.jpg (camera frame index 0) is excluded under bounded sample-and-hold
+    # (no command at or before t=0.0 in this fixture); frame_000001.jpg is the first usable one.
+    assert (output / "ep_a" / "front_left" / "frame_000001.jpg").is_file()
+    assert (output / "ep_b" / "front_left" / "frame_000001.jpg").is_file()
 
     # build_vla_dataset.py's discovery convention (*/metadata.yaml) must find both.
     discovered = sorted(p.parent.name for p in output.glob("*/metadata.yaml"))

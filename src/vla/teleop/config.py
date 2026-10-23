@@ -256,6 +256,7 @@ def load_teleop_config(path: Optional[Path] = None) -> LoadedTeleopConfig:
     alignment = TeleopAlignmentConfig(
         state_tolerance_s=float(alignment_raw.get("state_tolerance_s", 0.05)),
         command_tolerance_s=float(alignment_raw.get("command_tolerance_s", 0.05)),
+        command_max_age_s=float(alignment_raw.get("command_max_age_s", 0.15)),
         camera_tolerance_s=float(alignment_raw.get("camera_tolerance_s", 0.02)),
         min_usable_frames=int(alignment_raw.get("min_usable_frames", 10)),
     )

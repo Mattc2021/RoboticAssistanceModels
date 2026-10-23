@@ -121,10 +121,12 @@ STATE_FIELDS_BY_SCHEMA = {
 }
 # Schema 3.0's model-facing default (Phase 6/7): a small subset of the canonical
 # physical state, raw turns/second, never converted to m/s. Schema 1.0/2.0's default
-# here matches the existing configs/vla.yaml convention exactly (unchanged behavior).
+# here is the FULL canonical state -- this is WriterConfig's own pre-existing default
+# (previously hardcoded as `state_fields: tuple[str, ...] = STATE_FIELDS`), kept
+# byte-identical; only schema 3.0 gets a reduced default.
 DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA = {
-    LEGACY_VELOCITY_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
-    ROVER_EPISODE_SCHEMA_VERSION: LEGACY_VELOCITY_ACTION_FIELDS,
+    LEGACY_VELOCITY_SCHEMA_VERSION: STATE_FIELDS,
+    ROVER_EPISODE_SCHEMA_VERSION: STATE_FIELDS,
     PHYSICAL_TELEOP_SCHEMA_VERSION: ("left_velocity_turns_s", "right_velocity_turns_s"),
 }
 ACTION_FIELDS_BY_SCHEMA = {

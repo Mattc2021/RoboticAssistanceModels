@@ -173,6 +173,13 @@ def test_default_config_loads_with_explicit_open_question_errors(tmp_path):
     assert "telemetry_fields" in joined
     assert "command_fields" not in joined  # wheel-velocity command fields are declared in the config
     assert loaded.wheel_velocity_bounds is None  # null in the default config -- not invented
+    assert loaded.alignment.command_max_age_s == 0.15  # the evidence-based default (docs/teleop_collection.md)
+
+
+def test_command_max_age_s_is_configurable(tmp_path):
+    path = _write_config(tmp_path, lambda raw: raw.setdefault("alignment", {}).update(command_max_age_s=0.3))
+    loaded = load_teleop_config(path)
+    assert loaded.alignment.command_max_age_s == 0.3
 
 
 def test_estop_available_true_is_rejected(tmp_path):

@@ -40,7 +40,9 @@ it is deliberately strict:
 from __future__ import annotations
 
 import csv
+import math
 import shutil
+import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
@@ -73,7 +75,7 @@ from vla.teleop.schemas import (
     TELEMETRY_FILENAME,
     EventType,
 )
-from vla.teleop.synchronization import match_nearest
+from vla.teleop.synchronization import match_latest_before, match_nearest
 
 ActionMapping = Callable[[Mapping[str, float]], ActionType]
 
@@ -120,12 +122,24 @@ DEFAULT_ACTION_MAPPING_BY_SCHEMA: dict[str, ActionMapping] = {
 @dataclass(frozen=True)
 class TeleopAlignmentConfig:
     state_tolerance_s: float = 0.05
+    # No longer used for command matching (see command_max_age_s below) -- kept so existing
+    # configs/teleop_collection*.yaml files and callers that still set it don't break.
     command_tolerance_s: float = 0.05
+    # Bounded sample-and-hold window for commands: a camera frame may use the most recent
+    # command at or before its own timestamp, but only while
+    # frame_timestamp - command_timestamp <= command_max_age_s. Chosen from real operator
+    # command timing on session_20261021_173121 (median inter-command dt ~0.009s, p99 ~0.079s,
+    # dense "actively driving" cluster tops out at ~0.103s, then a clear gap to the next
+    # observed value at 0.223s) -- comfortably above normal jitter, comfortably below the
+    # smallest observed genuine pause. See docs/teleop_collection.md's "Command alignment"
+    # section for the full analysis; never raise this past a genuine pause just to improve
+    # retention.
+    command_max_age_s: float = 0.15
     camera_tolerance_s: float = 0.02  # front_right <-> front_left pairing only; cameras are not assumed synchronized
     min_usable_frames: int = 10
 
     def __post_init__(self) -> None:
-        if min(self.state_tolerance_s, self.command_tolerance_s, self.camera_tolerance_s) < 0:
+        if min(self.state_tolerance_s, self.command_tolerance_s, self.command_max_age_s, self.camera_tolerance_s) < 0:
             raise ValueError("alignment tolerances must be >= 0")
         if self.min_usable_frames < 1:
             raise ValueError("min_usable_frames must be >= 1")
@@ -138,10 +152,23 @@ class TeleopConversionReport:
     frames_saved: int = 0
     frames_usable: int = 0
     unmatched_camera_frames: int = 0
+    # Breaks unmatched_camera_frames down by WHY a frame was rejected -- state unavailable,
+    # command unavailable/stale, or both -- rather than one combined count.
+    frames_missing_state: int = 0
+    frames_missing_command: int = 0
+    frames_missing_both: int = 0
     unmatched_state_records: int = 0
     unmatched_command_records: int = 0
     invalid_state_records: int = 0
     invalid_command_records: int = 0
+    # Command-hold diagnostics (match_latest_before): how many usable frames used a command
+    # from strictly before their own timestamp (held, not a byte-exact-same-instant match),
+    # and the age (frame_timestamp - command_timestamp) distribution across all usable frames.
+    commands_matched_by_hold: int = 0
+    mean_command_age_s: Optional[float] = None
+    median_command_age_s: Optional[float] = None
+    p95_command_age_s: Optional[float] = None
+    max_command_age_s: Optional[float] = None
     action_stream: Optional[str] = None
     outcome: Optional[str] = None
     reasons: list[str] = field(default_factory=list)
@@ -263,7 +290,11 @@ class TeleopConverter(RoverEpisodeConverter):
             report.invalid_command_records = cmd_invalid
 
             state_match = match_nearest(left_ts, state_ts, self.alignment.state_tolerance_s)
-            cmd_match = match_nearest(left_ts, cmd_ts, self.alignment.command_tolerance_s)
+            # Bounded sample-and-hold, not nearest-neighbor: a command stays the "active"
+            # expert action for every frame until a newer command supersedes it, up to
+            # command_max_age_s old. See TeleopAlignmentConfig.command_max_age_s and
+            # docs/teleop_collection.md's "Command alignment" section for why.
+            cmd_match = match_latest_before(left_ts, cmd_ts, self.alignment.command_max_age_s)
         except ValueError as exc:
             report.reasons.append(str(exc))
             return None, report
@@ -272,11 +303,33 @@ class TeleopConverter(RoverEpisodeConverter):
         right_by_frame = {m.primary_index: m.secondary_index for m in right_match.matches}
         state_by_frame = {m.primary_index: m.secondary_index for m in state_match.matches}
         cmd_by_frame = {m.primary_index: m.secondary_index for m in cmd_match.matches}
+        # age_s = frame_timestamp - command_timestamp = -delta_s (match_latest_before's delta_s
+        # is source_ts - target_ts, i.e. <= 0 by construction).
+        cmd_age_by_frame = {m.primary_index: -m.delta_s for m in cmd_match.matches}
         usable_frames = sorted(set(state_by_frame) & set(cmd_by_frame))
         report.frames_usable = len(usable_frames)
         report.unmatched_camera_frames = len(left_ts) - len(usable_frames)
         report.unmatched_state_records = len(state_match.unmatched_secondary)
         report.unmatched_command_records = len(cmd_match.unmatched_secondary)
+
+        has_state = set(state_by_frame)
+        has_command = set(cmd_by_frame)
+        all_frame_indices = set(range(len(left_ts)))
+        missing_state = all_frame_indices - has_state
+        missing_command = all_frame_indices - has_command
+        report.frames_missing_state = len(missing_state & has_command)
+        report.frames_missing_command = len(missing_command & has_state)
+        report.frames_missing_both = len(missing_state & missing_command)
+
+        usable_ages = [cmd_age_by_frame[i] for i in usable_frames]
+        report.commands_matched_by_hold = sum(1 for age in usable_ages if age > 0.0)
+        if usable_ages:
+            sorted_ages = sorted(usable_ages)
+            p95_index = min(len(sorted_ages) - 1, int(math.ceil(0.95 * len(sorted_ages))) - 1)
+            report.mean_command_age_s = statistics.mean(usable_ages)
+            report.median_command_age_s = statistics.median(usable_ages)
+            report.p95_command_age_s = sorted_ages[p95_index]
+            report.max_command_age_s = max(usable_ages)
 
         if len(usable_frames) < self.alignment.min_usable_frames:
             report.reasons.append(

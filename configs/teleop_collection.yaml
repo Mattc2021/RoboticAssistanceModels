@@ -63,7 +63,14 @@ estop:
 # are reported as unmatched, never interpolated.
 alignment:                      # OPTIONAL: tune after the first pilot session
   state_tolerance_s: 0.05
-  command_tolerance_s: 0.05
+  command_tolerance_s: 0.05     # LEGACY: no longer used for command matching (see command_max_age_s)
+  # Bounded sample-and-hold window for commands (vla.converters.teleop.TeleopConverter):
+  # a camera frame may use the most recent command at or before its own timestamp, up to
+  # this many seconds old. 0.15s chosen from real operator command timing on
+  # session_20261021_173121 (median inter-command dt ~0.009s, p99 ~0.079s, dense cluster
+  # tops out ~0.103s, then a clear gap before the next observed value at 0.223s) -- see
+  # docs/teleop_collection.md's "Command alignment" section for the full analysis.
+  command_max_age_s: 0.15
   camera_tolerance_s: 0.02
   min_usable_frames: 10
 

@@ -17,7 +17,7 @@ from vla.schemas import ACTION_FIELDS, ROVER_EPISODE_SCHEMA_VERSION, STATE_FIELD
 from vla.teleop.recorder import EpisodeRecorder
 from vla.teleop.schemas import EpisodeMetadata, RAW_FORMAT_VERSION
 from vla.teleop.sources import CameraFrame, CommandSample, StateSample
-from vla.teleop.synchronization import match_nearest
+from vla.teleop.synchronization import match_latest_before, match_nearest
 from vla.validation import validate_teleop_promoted_episode
 
 # --- alignment ----------------------------------------------------------------
@@ -61,6 +61,94 @@ def test_match_nearest_rejects_negative_tolerance():
 def test_alignment_config_rejects_negative_tolerance():
     with pytest.raises(ValueError):
         TeleopAlignmentConfig(state_tolerance_s=-0.1)
+
+
+# --- match_latest_before (bounded sample-and-hold, commands only) --------------
+
+
+def test_hold_matches_command_immediately_before_frame():
+    result = match_latest_before([1.02], [1.00], max_age_s=0.15)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 0)]
+    assert result.matches[0].delta_s == pytest.approx(-0.02)
+
+
+def test_hold_matches_command_exactly_at_frame_timestamp():
+    result = match_latest_before([1.00], [1.00], max_age_s=0.15)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 0)]
+    assert result.matches[0].delta_s == pytest.approx(0.0)
+
+
+def test_hold_never_matches_a_future_command_backward():
+    # Only command is AFTER the frame -- must be unmatched, not matched backward.
+    result = match_latest_before([1.00], [1.15], max_age_s=0.5)
+    assert result.matches == []
+    assert result.unmatched_primary == [0]
+
+
+def test_hold_remains_valid_within_max_age():
+    result = match_latest_before([1.149999], [1.00], max_age_s=0.15)
+    assert len(result.matches) == 1
+
+
+def test_hold_becomes_invalid_beyond_max_age():
+    result = match_latest_before([1.150001], [1.00], max_age_s=0.15)
+    assert result.matches == []
+    assert result.unmatched_primary == [0]
+
+
+def test_newer_command_supersedes_older_command():
+    # Frame at 1.20 is closer in time to the command at 1.15 than to 1.00 -- must pick 1.15.
+    result = match_latest_before([1.20], [1.00, 1.15], max_age_s=0.5)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 1)]
+
+
+def test_zero_command_is_held_like_any_other_observed_command():
+    # The held value itself is irrelevant to the matching logic -- a zero command
+    # at 1.00 is matched exactly the same way a nonzero one would be.
+    result = match_latest_before([1.05], [1.00], max_age_s=0.15)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 0)]
+
+
+def test_hold_with_no_command_stream_produces_no_matches():
+    result = match_latest_before([1.00, 2.00], [], max_age_s=0.15)
+    assert result.matches == []
+    assert result.unmatched_primary == [0, 1]
+    assert result.unmatched_secondary == []
+
+
+def test_hold_handles_duplicate_source_timestamps_deterministically():
+    # Two commands recorded at the identical timestamp -- the later one in the list
+    # (by raw file order) is always the one picked, never ambiguous.
+    result = match_latest_before([1.00], [0.90, 0.90], max_age_s=0.5)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 1)]
+
+
+def test_hold_is_not_one_to_one_multiple_frames_can_share_one_held_command():
+    # Unlike match_nearest, the same command may legitimately back several frames.
+    result = match_latest_before([1.02, 1.08, 1.12], [1.00], max_age_s=0.15)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 0), (1, 0), (2, 0)]
+    assert result.unmatched_secondary == []  # the command WAS used -- just more than once
+
+
+def test_hold_rejects_non_monotonic_input_instead_of_resorting():
+    with pytest.raises(ValueError, match="not monotonic"):
+        match_latest_before([0.0, 0.2, 0.1], [0.0], max_age_s=0.15)
+
+
+def test_hold_rejects_negative_max_age():
+    with pytest.raises(ValueError):
+        match_latest_before([0.0], [0.0], max_age_s=-0.01)
+
+
+def test_hold_integration_fixture_from_spec():
+    """command @ 1.00, frames @ 1.02/1.08/1.12, next command @ 1.15 -- every frame
+    within the hold window gets the expert action from the command at 1.00, and
+    none of them erroneously pick up the command at 1.15 (which is still in the
+    future relative to all three frames)."""
+    result = match_latest_before([1.02, 1.08, 1.12], [1.00, 1.15], max_age_s=0.15)
+    assert [(m.primary_index, m.secondary_index) for m in result.matches] == [(0, 0), (1, 0), (2, 0)]
+    assert result.unmatched_primary == []
+    assert result.unmatched_secondary == [1]  # the 1.15 command is never used by these frames
 
 
 # --- converter -----------------------------------------------------------------
@@ -129,7 +217,10 @@ def test_alignment_only_runs_without_mapping_and_writes_nothing(tmp_path):
     converter = TeleopConverter(schema_version=ROVER_EPISODE_SCHEMA_VERSION, alignment=TeleopAlignmentConfig(min_usable_frames=5))
     _, report = converter.convert_with_report(raw, out, alignment_only=True)
     assert report.status == "ALIGNMENT_ONLY"
-    assert report.frames_usable == 12
+    # 11, not 12: under bounded sample-and-hold, frame 0 (t=0.0) has no command at or before
+    # it (the fixture's first command is at t=0.02, slightly after the first frame, exactly
+    # like a real independent joystick/camera stream) -- correctly unmatched, not a bug.
+    assert report.frames_usable == 11
     assert report.action_stream == "controller_accepted"
     assert not out.exists()
 
@@ -140,11 +231,14 @@ def test_converter_promotes_with_default_mapping(tmp_path):
     converter = TeleopConverter(schema_version=ROVER_EPISODE_SCHEMA_VERSION, alignment=TeleopAlignmentConfig(min_usable_frames=5))
     episode, report = converter.convert_with_report(raw, out)
     assert report.status == "PROMOTED"
-    assert len(episode.steps) == 12
+    # 11, not 12 -- see test_alignment_only_runs_without_mapping_and_writes_nothing.
+    assert len(episode.steps) == 11
     assert episode.metadata.source == "teleop"
     assert episode.metadata.source_version == RAW_FORMAT_VERSION
     assert episode.metadata.source_run == "sess_test"
-    assert (out / "front_left" / "frame_000000.jpg").is_file()
+    # frame_000000.jpg (camera frame index 0) is the one frame excluded above, so the first
+    # promoted image is frame_000001.jpg.
+    assert (out / "front_left" / "frame_000001.jpg").is_file()
 
 
 def test_converter_never_modifies_raw_directory(tmp_path):
@@ -195,7 +289,9 @@ def test_converter_pairs_right_camera_within_its_own_tolerance(tmp_path):
         schema_version=ROVER_EPISODE_SCHEMA_VERSION,
         alignment=TeleopAlignmentConfig(min_usable_frames=5, camera_tolerance_s=0.02)).convert_with_report(raw, out)
     assert all(step.observation.front_right is not None for step in episode.steps)
-    assert (out / "front_right" / "frame_000000.jpg").is_file()
+    # frame_000000.jpg is excluded under hold matching (no command at or before t=0.0) --
+    # see test_alignment_only_runs_without_mapping_and_writes_nothing.
+    assert (out / "front_right" / "frame_000001.jpg").is_file()
 
 
 def test_validation_passes_for_promoted_teleop_episode(tmp_path):
@@ -258,8 +354,12 @@ def test_alignment_report_counts_unmatched_camera_frames(tmp_path):
         w.writerows(kept)
     _, report = TeleopConverter(schema_version=ROVER_EPISODE_SCHEMA_VERSION, alignment=TeleopAlignmentConfig(state_tolerance_s=0.05, min_usable_frames=1)
                                 ).convert_with_report(raw, None, alignment_only=True)
-    assert report.frames_usable == len(kept)
-    assert report.unmatched_camera_frames == 12 - len(kept)
+    # len(kept) - 1, not len(kept): frame 0 is independently excluded under bounded
+    # sample-and-hold (no command at or before t=0.0 in this fixture -- see
+    # test_alignment_only_runs_without_mapping_and_writes_nothing), on top of the
+    # telemetry-dropping this test is actually exercising.
+    assert report.frames_usable == len(kept) - 1
+    assert report.unmatched_camera_frames == 12 - len(kept) + 1
 
 
 def test_promoted_episode_records_schema_2_wheel_velocity_and_action_source(tmp_path):

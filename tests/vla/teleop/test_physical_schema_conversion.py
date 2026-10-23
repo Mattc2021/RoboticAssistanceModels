@@ -122,6 +122,43 @@ def test_physical_promotion_validates_cleanly_as_schema_3_0(tmp_path):
     assert errors == []
 
 
+def test_integration_bounded_hold_fixture_from_spec(tmp_path):
+    """End-to-end TeleopConverter-level version of the spec's exact example:
+    command @ 1.00, frames @ 1.02/1.08/1.12, next command @ 1.15 -- every
+    frame within the configured hold window (0.15s) must be promoted using
+    the held command from 1.00, and none of them pick up the future
+    command at 1.15."""
+    meta = EpisodeMetadata(episode_id="ep_hold", session_id="sess_hold", instruction="find the red backpack",
+                           object_category="backpack", environment_id="lab_a", operator="tester")
+    rec = EpisodeRecorder(tmp_path / "raw" / "ep_hold", meta, cameras=("front_left",),
+                          telemetry_fields=PHYSICAL_STATE_FIELDS, command_fields=TWIST_COMMAND_FIELDS,
+                          camera_queue_size=64)
+    frame_times = [1.02, 1.08, 1.12]
+    for t in frame_times:
+        rec.offer_frame(_frame(0, t=t))
+        rec.write_telemetry(StateSample(t, dict(ALL_ODRIVE_STATE)))  # nearest-neighbor state, trivially in tolerance
+    rec.write_command(CommandSample(1.00, {"linear_velocity_mps": 0.3, "angular_velocity_radps": -0.1}, "operator_requested"))
+    rec.write_command(CommandSample(1.15, {"linear_velocity_mps": 9.0, "angular_velocity_radps": 9.0}, "operator_requested"))
+    rec.close(outcome=None)
+    raw = tmp_path / "raw" / "ep_hold"
+
+    out = tmp_path / "out"
+    episode, report = TeleopConverter(
+        alignment=TeleopAlignmentConfig(min_usable_frames=3, command_max_age_s=0.15, state_tolerance_s=0.01),
+    ).convert_with_report(raw, out)
+
+    assert report.status == "PROMOTED"
+    assert report.frames_usable == 3
+    assert len(episode.steps) == 3
+    for step in episode.steps:
+        # All three frames held the command from 1.00 -- never the future command at 1.15.
+        assert step.action.linear_velocity_mps == pytest.approx(0.3)
+        assert step.action.angular_velocity_radps == pytest.approx(-0.1)
+    assert report.commands_matched_by_hold == 3  # none of the three sat exactly at t=1.00
+    assert report.max_command_age_s == pytest.approx(1.12 - 1.00)
+    assert report.mean_command_age_s == pytest.approx(((1.02 - 1.00) + (1.08 - 1.00) + (1.12 - 1.00)) / 3)
+
+
 def test_historical_schema_2_episode_fails_default_schema_3_validation(tmp_path):
     """A schema 2.0 episode must not silently pass validation under the new
     default (3.0) -- the mismatch must be reported, not ignored."""
