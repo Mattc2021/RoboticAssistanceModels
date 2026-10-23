@@ -86,7 +86,9 @@ def main() -> int:
     print(f"Loss: {summary.initial_loss:.4f} -> {summary.final_loss:.4f} "
           f"(median of last 10%: {summary.median_loss_last_10pct:.4f})")
     print("(loss improvement is informational only, not a claim of a useful policy)")
-    print(f"Median step latency: {summary.median_step_latency_ms:.1f}ms")
+    print(f"Median batch latency: {summary.median_batch_latency_ms:.1f}ms")
+    print(f"Median training latency: {summary.median_step_latency_ms:.1f}ms")
+    print(f"Median total step latency: {summary.median_total_step_latency_ms:.1f}ms")
     if summary.peak_gpu_memory_mb:
         print(f"Peak GPU memory: {summary.peak_gpu_memory_mb:.1f}MB")
     print(f"Duration: {summary.duration_s:.1f}s")

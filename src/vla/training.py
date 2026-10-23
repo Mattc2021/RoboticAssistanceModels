@@ -24,10 +24,15 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
+from tqdm import tqdm
 
 from vla.environment import capture_environment, write_environment_json
 from vla.lerobot_writer import read_dataset_metadata, read_provenance
 from vla.schemas import ACTION_FIELDS_BY_SCHEMA, SUPPORTED_SCHEMA_VERSIONS
+
+# training_log.csv's header, in column order. Exposed as a constant so tests can check it
+# without needing a real GPU/SmolVLA training run.
+TRAINING_LOG_FIELDS = ("step", "loss", "batch_latency_ms", "train_latency_ms", "total_latency_ms")
 
 
 @dataclass
@@ -51,7 +56,12 @@ class TrainingSummary:
     initial_loss: Optional[float] = None
     final_loss: Optional[float] = None
     median_loss_last_10pct: Optional[float] = None
+    # Backward-compatible meaning: median TRAINING compute latency only (forward + zero_grad +
+    # backward + optimizer.step), not the full iteration -- see median_total_step_latency_ms
+    # for that, and median_batch_latency_ms for data-loading/preprocessing time alone.
     median_step_latency_ms: Optional[float] = None
+    median_batch_latency_ms: Optional[float] = None
+    median_total_step_latency_ms: Optional[float] = None
     peak_gpu_memory_mb: Optional[float] = None
     duration_s: Optional[float] = None
     checkpoint_dir: Optional[str] = None
@@ -210,14 +220,23 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)
 
     losses: list[float] = []
-    latencies_ms: list[float] = []
+    batch_latencies_ms: list[float] = []
+    train_latencies_ms: list[float] = []
+    total_latencies_ms: list[float] = []
     t_start = time.time()
     training_log_path = output_dir / "training_log.csv"
     try:
-        with training_log_path.open("w", encoding="utf-8") as f:
-            f.write("step,loss,latency_ms\n")
-            for step in range(config.steps):
+        # The `with` on tqdm guarantees progress.close() runs even if the loop raises --
+        # tqdm never swallows or alters an exception, and checkpoint saving below is
+        # unaffected either way (it only runs after this block succeeds).
+        with training_log_path.open("w", encoding="utf-8") as f, \
+                tqdm(range(config.steps), desc="Training", unit="step") as progress:
+            f.write(",".join(TRAINING_LOG_FIELDS) + "\n")
+            for step in progress:
+                iter_start = time.time()
                 batch = _next_batch()
+                batch_latency_ms = (time.time() - iter_start) * 1000
+
                 t0 = time.time()
                 loss, _ = policy.forward(batch)
                 loss_value = loss.item()
@@ -226,9 +245,17 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
-                latencies_ms.append((time.time() - t0) * 1000)
+                train_latency_ms = (time.time() - t0) * 1000
+
+                total_latency_ms = (time.time() - iter_start) * 1000
+
+                batch_latencies_ms.append(batch_latency_ms)
+                train_latencies_ms.append(train_latency_ms)
+                total_latencies_ms.append(total_latency_ms)
                 losses.append(loss_value)
-                f.write(f"{step},{loss_value},{latencies_ms[-1]:.2f}\n")
+                f.write(f"{step},{loss_value},{batch_latency_ms:.2f},{train_latency_ms:.2f},{total_latency_ms:.2f}\n")
+                progress.set_postfix(loss=f"{loss_value:.4f}", batch_ms=f"{batch_latency_ms:.0f}",
+                                     train_ms=f"{train_latency_ms:.0f}", total_ms=f"{total_latency_ms:.0f}")
     except Exception as exc:  # noqa: BLE001
         summary.errors.append(f"training loop failed: {exc}")
         return summary
@@ -239,7 +266,9 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     summary.final_loss = losses[-1]
     tail = losses[-max(1, len(losses) // 10):]
     summary.median_loss_last_10pct = statistics.median(tail)
-    summary.median_step_latency_ms = statistics.median(latencies_ms)
+    summary.median_step_latency_ms = statistics.median(train_latencies_ms)
+    summary.median_batch_latency_ms = statistics.median(batch_latencies_ms)
+    summary.median_total_step_latency_ms = statistics.median(total_latencies_ms)
     if device.type == "cuda":
         summary.peak_gpu_memory_mb = torch.cuda.max_memory_allocated(device) / (1024 * 1024)
 

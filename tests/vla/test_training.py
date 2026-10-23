@@ -1,9 +1,16 @@
 import json
+from dataclasses import asdict
 
 import pytest
 import yaml
 
-from vla.training import episode_ids_for_split, episode_indices_for_split, validate_training_dataset_metadata
+from vla.training import (
+    TRAINING_LOG_FIELDS,
+    TrainingSummary,
+    episode_ids_for_split,
+    episode_indices_for_split,
+    validate_training_dataset_metadata,
+)
 
 
 def _write_splits(path, manifest):
@@ -86,3 +93,33 @@ def test_validate_training_dataset_metadata_rejects_unknown_schema():
             "schema_version": "999",
             "action_fields": ["x", "y"],
         })
+
+
+# --- timing diagnostics (observability only -- no training behavior change) -----
+
+
+def test_training_log_header_has_the_three_separate_timing_columns():
+    assert TRAINING_LOG_FIELDS == ("step", "loss", "batch_latency_ms", "train_latency_ms", "total_latency_ms")
+
+
+def test_training_summary_serializes_new_timing_fields():
+    summary = TrainingSummary(
+        steps=10, median_step_latency_ms=420.0, median_batch_latency_ms=5200.0,
+        median_total_step_latency_ms=5620.0,
+    )
+    serialized = asdict(summary)
+    assert serialized["median_step_latency_ms"] == 420.0
+    assert serialized["median_batch_latency_ms"] == 5200.0
+    assert serialized["median_total_step_latency_ms"] == 5620.0
+    # Round-trips through JSON the same way write_summary() persists it.
+    reloaded = json.loads(json.dumps(serialized))
+    assert reloaded["median_batch_latency_ms"] == 5200.0
+    assert reloaded["median_total_step_latency_ms"] == 5620.0
+
+
+def test_training_summary_new_timing_fields_default_to_none():
+    summary = TrainingSummary()
+    assert summary.median_batch_latency_ms is None
+    assert summary.median_total_step_latency_ms is None
+    # Backward-compatible field is untouched by the new ones.
+    assert summary.median_step_latency_ms is None

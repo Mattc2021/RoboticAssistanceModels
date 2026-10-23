@@ -50,7 +50,7 @@ def tiny_lerobot_dataset(tmp_path_factory):
 
 
 def test_real_training_run_and_checkpoint_reload(tiny_lerobot_dataset, tmp_path):
-    from vla.training import TrainingConfig, train
+    from vla.training import TRAINING_LOG_FIELDS, TrainingConfig, train
 
     dataset_root, splits_path = tiny_lerobot_dataset
     output_dir = tmp_path / "training_run"
@@ -67,6 +67,21 @@ def test_real_training_run_and_checkpoint_reload(tiny_lerobot_dataset, tmp_path)
     assert (output_dir / "training_log.csv").is_file()
     assert (output_dir / "training_config.yaml").is_file()
     assert (output_dir / "environment.json").is_file()
+
+    # Real CSV header/row shape from a real run -- not just existence.
+    log_lines = (output_dir / "training_log.csv").read_text(encoding="utf-8").splitlines()
+    assert log_lines[0] == ",".join(TRAINING_LOG_FIELDS)
+    assert len(log_lines) == 1 + summary.steps
+    first_row = log_lines[1].split(",")
+    assert len(first_row) == len(TRAINING_LOG_FIELDS)
+    assert first_row[0] == "0"
+
+    # The three separate timing summaries are all populated from a real run.
+    assert summary.median_step_latency_ms is not None and summary.median_step_latency_ms > 0
+    assert summary.median_batch_latency_ms is not None and summary.median_batch_latency_ms > 0
+    assert summary.median_total_step_latency_ms is not None and summary.median_total_step_latency_ms > 0
+    # total >= train compute alone, since total also includes batch loading.
+    assert summary.median_total_step_latency_ms >= summary.median_step_latency_ms
 
     # Fresh-process-style reload, same guarantee Day 6.0 established.
     from vla.config import load_vla_config, select_device
