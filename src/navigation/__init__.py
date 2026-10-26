@@ -1,15 +1,15 @@
 """Target localization and classical-navigation utilities."""
 
-from navigation.geometry import (
+from navigation.target_localization import (
     CameraIntrinsics,
-    LocalizedTarget,
+    LocalizationConfig,
     RigidTransform,
-    localize_bbox_target,
+    enrich_target_observation,
 )
 
 __all__ = [
     "CameraIntrinsics",
-    "LocalizedTarget",
+    "LocalizationConfig",
     "RigidTransform",
-    "localize_bbox_target",
+    "enrich_target_observation",
 ]
