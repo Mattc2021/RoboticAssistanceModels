@@ -92,6 +92,9 @@ def main() -> int:
     except ValueError as exc:
         print(f"Evaluation configuration error: {exc}")
         return 1
+    # Provenance only -- never affects the computed metrics above.
+    summary.checkpoint_dir = str(args.checkpoint)
+    summary.dataset_root = str(args.dataset_root)
     write_summary(summary, output / "summary.json")
     write_failure_analysis_csv(per_frame_rows, output / "failure_analysis.csv")
 
@@ -126,6 +129,7 @@ def main() -> int:
     print(f"\nWrote: {output / 'summary.json'}")
     print(f"Wrote: {output / 'failure_analysis.csv'}")
     print("\nEVALUATION PASSED")
+    print(f"\nTo update historical plots:\n    python scripts/plot_vla_history.py --current-run {output.name}")
     return 0
 
 

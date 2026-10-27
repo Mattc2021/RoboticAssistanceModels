@@ -56,6 +56,12 @@ class OfflineEvalSummary:
     median_inference_latency_ms: Optional[float] = None
     finite_action_rate: Optional[float] = None
     failure_counts: dict = field(default_factory=dict)
+    # Provenance, mirroring TrainingSummary.checkpoint_dir/dataset_repo_id -- set by the
+    # caller (scripts/evaluate_rover_vla.py), not computed here. Observability only: this
+    # never affects any metric above. None for eval runs that predate this field; callers
+    # must not guess at an association when it's absent (see scripts/plot_vla_history.py).
+    checkpoint_dir: Optional[str] = None
+    dataset_root: Optional[str] = None
     errors: list = field(default_factory=list)
 
     @property

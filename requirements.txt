@@ -2,6 +2,7 @@ torch
 torchvision
 pillow
 matplotlib
+plotly
 pyyaml
 pytest
 tensorflow-datasets
