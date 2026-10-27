@@ -154,6 +154,7 @@ def evaluate_offline(
     dataset,
     device,
     *,
+    postprocessor=None,
     action_fields: tuple[str, str] = ("linear_velocity_mps", "angular_velocity_radps"),
     schema_version: Optional[str] = None,
     batch_size: int = 16,
@@ -162,6 +163,14 @@ def evaluate_offline(
 
     `action_fields` must come from the written dataset metadata. This function
     never infers semantics from vector length alone.
+
+    `postprocessor`, when given, is applied to the policy's raw predicted action
+    (e.g. SmolVLA's own unnormalizer_processor) before comparing it against the
+    recorded expert action -- the expert action read from the dataset is always
+    in raw, un-normalized units, so a prediction left in normalized space would
+    be compared against the wrong scale. `postprocessor=None` keeps the
+    historical behavior (predictions compared exactly as the policy outputs
+    them) for callers whose policy/processor pair never normalizes actions.
     """
     import torch
 
@@ -203,7 +212,10 @@ def evaluate_offline(
             t0 = time.time()
             predicted_chunks = policy.predict_action_chunk(gpu_batch)
             latency_ms = (time.time() - t0) * 1000 / len(expert_actions)
-            predicted_first = predicted_chunks[:, 0, :].detach().cpu().numpy()
+            predicted_first = predicted_chunks[:, 0, :]
+            if postprocessor is not None:
+                predicted_first = postprocessor(predicted_first)
+            predicted_first = predicted_first.detach().cpu().numpy()
 
             for i in range(len(expert_actions)):
                 latencies_ms.append(latency_ms)

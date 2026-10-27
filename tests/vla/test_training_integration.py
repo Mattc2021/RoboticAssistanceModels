@@ -89,9 +89,44 @@ def test_real_training_run_and_checkpoint_reload(tiny_lerobot_dataset, tmp_path)
 
     vla_config = load_vla_config()
     device, _ = select_device(vla_config)
-    policy, preprocessor, _, load_time_s = reload_policy_for_inference(summary.checkpoint_dir, device)
+    policy, preprocessor, postprocessor, load_time_s = reload_policy_for_inference(summary.checkpoint_dir, device)
     assert load_time_s > 0
     assert policy is not None
+
+    # Real normalization-mismatch regression check: the saved/reloaded processors must carry
+    # THIS dataset's own stats under the plain "action"/"observation.state" keys _apply_transform
+    # looks up by -- never left as the pretrained checkpoint's inert, dataset-name-prefixed
+    # buffers (e.g. "so100.buffer.action"), which make normalization a silent no-op.
+    normalizer_step = next(s for s in preprocessor.steps if type(s).__name__ == "NormalizerProcessorStep")
+    unnormalizer_step = next(s for s in postprocessor.steps if type(s).__name__ == "UnnormalizerProcessorStep")
+    assert "action" in normalizer_step._tensor_stats
+    assert "observation.state" in normalizer_step._tensor_stats
+    assert "action" in unnormalizer_step._tensor_stats
+    assert not any(k.startswith("so100") for k in normalizer_step._tensor_stats)
+    assert not any(k.startswith("so100") for k in unnormalizer_step._tensor_stats)
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
+
+    ds_meta = LeRobotDatasetMetadata("local/train_integration", root=dataset_root)
+    import torch
+
+    assert torch.allclose(
+        normalizer_step._tensor_stats["action"]["mean"],
+        torch.as_tensor(ds_meta.stats["action"]["mean"], dtype=torch.float32),
+    )
+    assert torch.allclose(
+        normalizer_step._tensor_stats["action"]["std"],
+        torch.as_tensor(ds_meta.stats["action"]["std"], dtype=torch.float32),
+    )
+
+    # Round trip: normalize then unnormalize must reproduce the original raw action (the
+    # concrete check that the preprocessor/postprocessor pair is a true inverse pair now that
+    # it is seeded with real stats, not an accidental identity no-op).
+    for raw in ([0.0, 0.0], [-0.3, 0.0], [-0.3, -1.0], [-0.3, 1.0], [0.0, -2.0], [0.0, 2.0]):
+        raw_t = torch.tensor(raw, dtype=torch.float32)
+        normalized = normalizer_step._normalize_action(raw_t.clone(), inverse=False)
+        recovered = unnormalizer_step._normalize_action(normalized.clone(), inverse=True)
+        assert torch.allclose(recovered, raw_t, atol=1e-4), (raw, normalized, recovered)
 
 
 def test_offline_evaluation_on_held_out_split(tiny_lerobot_dataset, tmp_path):
@@ -111,13 +146,15 @@ def test_offline_evaluation_on_held_out_split(tiny_lerobot_dataset, tmp_path):
 
     vla_config = load_vla_config()
     device, _ = select_device(vla_config)
-    policy, preprocessor, _, _ = reload_policy_for_inference(summary.checkpoint_dir, device)
+    policy, preprocessor, postprocessor, _ = reload_policy_for_inference(summary.checkpoint_dir, device)
 
     test_indices = episode_indices_for_split(dataset_root, splits_path, "test")
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     dataset = LeRobotDataset("local/train_integration", root=dataset_root, episodes=test_indices)
 
-    eval_summary, rows = evaluate_offline(policy, preprocessor, dataset, device, batch_size=4)
+    eval_summary, rows = evaluate_offline(
+        policy, preprocessor, dataset, device, postprocessor=postprocessor, batch_size=4,
+    )
     assert eval_summary.ok
     assert eval_summary.num_frames == dataset.num_frames
     assert eval_summary.finite_action_rate == 1.0

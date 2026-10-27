@@ -211,3 +211,58 @@ def test_evaluate_offline_schema_3_0_uses_body_space_metrics_not_wheel_metrics()
     assert summary.mae_right_wheel_velocity is None
     assert len(rows) == 4
     assert "pred_v" in rows[0] and "pred_left_wheel_velocity_mps" not in rows[0]
+
+
+class _FakeNormalizedPolicy:
+    """predict_action_chunk returns the expert action scaled by a constant
+    factor, simulating a policy whose output is left in normalized space --
+    only a correct postprocessor (dividing back by that factor) recovers
+    the real expert-scale action."""
+
+    SCALE = 10.0
+
+    def eval(self):
+        return self
+
+    def predict_action_chunk(self, batch):
+        return (batch["action"] * self.SCALE).unsqueeze(1)
+
+
+def test_evaluate_offline_applies_postprocessor_before_comparing_to_expert():
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.3, -0.1], [0.0, 0.0], [-0.4, 0.2], [0.5, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0, 0, 1, 1])
+
+    def fake_postprocessor(action):
+        return action / _FakeNormalizedPolicy.SCALE
+
+    summary, rows = evaluate_offline(
+        _FakeNormalizedPolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        postprocessor=fake_postprocessor,
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=4,
+    )
+
+    assert summary.ok
+    # Without the postprocessor these would be off by 10x; with it, the recovered
+    # prediction matches the expert action exactly, same as the perfect-predictor case.
+    assert summary.mae_linear_velocity == 0.0
+    assert summary.mae_angular_velocity == 0.0
+
+
+def test_evaluate_offline_without_postprocessor_keeps_historical_behavior():
+    """postprocessor=None (the default) must behave exactly like before this
+    parameter existed -- predictions compared exactly as the policy outputs them."""
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.3, -0.1], [0.0, 0.0], [-0.4, 0.2], [0.5, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0, 0, 1, 1])
+
+    summary, rows = evaluate_offline(
+        _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=4,
+    )
+
+    assert summary.ok
+    assert summary.mae_linear_velocity == 0.0
+    assert summary.mae_angular_velocity == 0.0

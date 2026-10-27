@@ -57,7 +57,7 @@ def main() -> int:
     device, _ = select_device(config)
 
     print(f"Loading checkpoint: {args.checkpoint}")
-    policy, preprocessor, _, load_time_s = reload_policy_for_inference(args.checkpoint, device)
+    policy, preprocessor, postprocessor, load_time_s = reload_policy_for_inference(args.checkpoint, device)
     print(f"Checkpoint load time: {load_time_s:.2f}s")
 
     try:
@@ -85,6 +85,7 @@ def main() -> int:
             preprocessor,
             dataset,
             device,
+            postprocessor=postprocessor,
             action_fields=action_fields,
             schema_version=schema_version,
             batch_size=args.batch_size,

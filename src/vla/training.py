@@ -183,7 +183,39 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     except Exception as exc:  # noqa: BLE001
         summary.errors.append(f"policy load failed: {exc}")
         return summary
-    preprocessor, postprocessor = make_pre_post_processors(cfg, pretrained_path=config.pretrained, dataset_stats=ds_meta.stats)
+    # make_pre_post_processors(), when given a non-empty pretrained_path (always true here --
+    # we fine-tune from lerobot/smolvla_base), loads the preprocessor/postprocessor straight from
+    # that pretrained checkpoint's own saved config and never looks at the dataset_stats kwarg at
+    # all (see lerobot.policies.factory.make_pre_post_processors's `if pretrained_path:` branch).
+    # lerobot/smolvla_base's own saved stats are keyed by its ORIGINAL pretraining dataset names
+    # ("so100.buffer.action", "so100-blue.buffer.action", "so100-red.buffer.action", ...), not the
+    # plain "action"/"observation.state" keys _NormalizerProcessorStep looks up by -- so without
+    # an explicit override, normalization/unnormalization silently becomes a no-op (raw rover
+    # values pass through unchanged) rather than applying wrong-but-present SO100 stats. This is
+    # exactly the override mechanism lerobot_train.py itself uses whenever pretrained_path is set
+    # (see its own preprocessor_overrides/postprocessor_overrides construction) -- mirrored here,
+    # not reinvented, so training actually normalizes against the rover's own dataset_stats.
+    preprocessor_overrides = {
+        "normalizer_processor": {
+            "stats": ds_meta.stats,
+            "features": {**cfg.input_features, **cfg.output_features},
+            "norm_map": cfg.normalization_mapping,
+        },
+    }
+    postprocessor_overrides = {
+        "unnormalizer_processor": {
+            "stats": ds_meta.stats,
+            "features": cfg.output_features,
+            "norm_map": cfg.normalization_mapping,
+        },
+    }
+    preprocessor, postprocessor = make_pre_post_processors(
+        cfg,
+        pretrained_path=config.pretrained,
+        dataset_stats=ds_meta.stats,
+        preprocessor_overrides=preprocessor_overrides,
+        postprocessor_overrides=postprocessor_overrides,
+    )
     policy.train()
 
     delta_timestamps = resolve_delta_timestamps(policy.config, ds_meta)
