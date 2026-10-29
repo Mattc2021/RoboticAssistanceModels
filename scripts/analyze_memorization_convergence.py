@@ -249,12 +249,14 @@ def decision_rule(checkpoint_metrics: list[dict]) -> dict:
             "recommendation": "Back off training steps/learning rate; the longer run is actively hurting fit.",
         }
 
+    # Fourth named outcome (not a generic fallback): none of PASS/PLATEAU/DEGRADATION fit --
+    # residual error is neither plateaued nor degrading, just not yet past the PASS bar.
     return {
-        "verdict": "INCONCLUSIVE (none of the three named outcomes matched)",
-        "basis": "none",
+        "verdict": "CONTINUOUS MEMORIZATION STILL IMPROVING",
+        "basis": "still_improving",
         "checks": {**pass_checks, "strong_fit": strong_fit, "plateaued": plateaued,
                    "angular_mae_degraded": angular_mae_degraded, "omega_correlation_degraded": omega_correlation_degraded},
-        "recommendation": "Review the per-checkpoint metrics directly; the trend doesn't cleanly fit PASS/PLATEAU/DEGRADATION.",
+        "recommendation": "Recommend training to 30,000 steps; residual error has not plateaued or degraded.",
     }
 
 

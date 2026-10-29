@@ -760,3 +760,95 @@ class Ros2TwistCommandSource(TeleopCommandSource):
         TeleopCommandSource.reset_for_new_episode."""
         entry = self._bridge.latest(self._key)
         self._last_generation_read = entry.generation if entry is not None else 0
+
+
+CMD_VEL_VLA_TOPIC = "/cmd_vel_vla"
+
+
+class VlaSafetyNode:
+    """Part 10 of the continuous-action SmolVLA deployment-path investigation: the thin
+    ROS2 node that publishes the VLA policy's output to /cmd_vel_vla, after
+    src/vla/deployment.py's pure compute_safe_twist() decision (never /cmd_vel or
+    /cmd_vel_joy directly). Kept in THIS module -- not a separate file -- because
+    test_hardware_config.py's test_no_lidar_sdk_import_anywhere_under_src_vla guard
+    deliberately treats ros2_sources.py as the SOLE module under src/vla/ allowed to
+    import rclpy/ROS2 message packages; src/vla/deployment.py stays import-safe
+    everywhere (no rclpy) specifically so its decision logic is unit-testable without a
+    ROS2 installation, and this class is the only place that connects it to a real topic.
+
+    PREPARED BUT NOT WIRED IN: nothing in this repo starts this node automatically, no
+    launch file here references it, and it is never added to any twist_mux config here.
+    A human must deliberately run it AND edit the rover's twist_mux config to add
+    /cmd_vel_vla at a LOWER priority than /cmd_vel_joy (joystick/manual control must
+    always be able to override the VLA output -- see this module's own docstring for the
+    observed real topology: /joy -> teleop_twist_joy -> /cmd_vel_joy -> twist_mux ->
+    /cmd_vel). Starting this node does NOT by itself move the rover.
+
+    Owns the publisher and the latest-value watchdog state. The caller (whatever drives
+    the VLA inference loop) calls `publish_model_output()` once per model step and
+    `set_deadman(...)`/`note_camera_received()`/`note_state_received()` whenever those
+    real events happen -- this class never subscribes to the camera/state topics itself,
+    so it stays decoupled from whichever inference loop owns that wiring."""
+
+    def __init__(self, config, *, node_name: str = "vla_safety_wrapper"):
+        from vla.deployment import SafetyWrapperConfig  # local import: keeps deployment.py rclpy-free
+
+        if not isinstance(config, SafetyWrapperConfig):
+            raise TypeError(f"config must be a vla.deployment.SafetyWrapperConfig, got {type(config)!r}")
+
+        _, Node = _require_rclpy()
+        _require_message_modules()
+        import geometry_msgs.msg
+
+        self._geometry_msgs = geometry_msgs
+        self.config = config
+        self._node = Node(node_name)
+        self._publisher = self._node.create_publisher(geometry_msgs.msg.Twist, CMD_VEL_VLA_TOPIC, 10)
+
+        self._camera_timestamp: Optional[float] = None
+        self._state_timestamp: Optional[float] = None
+        self._deadman_enabled = False
+
+    def note_camera_received(self, *, timestamp: Optional[float] = None) -> None:
+        import time
+
+        self._camera_timestamp = timestamp if timestamp is not None else time.time()
+
+    def note_state_received(self, *, timestamp: Optional[float] = None) -> None:
+        import time
+
+        self._state_timestamp = timestamp if timestamp is not None else time.time()
+
+    def set_deadman(self, enabled: bool) -> None:
+        self._deadman_enabled = enabled
+
+    def _publish_twist(self, linear_velocity: float, angular_velocity: float) -> None:
+        msg = self._geometry_msgs.Twist()
+        msg.linear.x = linear_velocity
+        msg.angular.z = angular_velocity
+        self._publisher.publish(msg)
+
+    def publish_model_output(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+        import time
+
+        from vla.deployment import WatchdogInputs, compute_safe_twist
+
+        now = now if now is not None else time.time()
+        watchdog = WatchdogInputs(
+            camera_timestamp=self._camera_timestamp,
+            state_timestamp=self._state_timestamp,
+            model_output_timestamp=now,  # the model output being published right now is, by definition, fresh
+            deadman_enabled=self._deadman_enabled,
+        )
+        result = compute_safe_twist(linear_velocity, angular_velocity, now=now, watchdog=watchdog, config=self.config)
+        self._publish_twist(result.linear_velocity, result.angular_velocity)
+        return result
+
+    def publish_emergency_stop(self):
+        """Always publishable immediately -- bypasses the watchdog entirely rather than
+        depending on it (Part 10 requirement 6/src/vla/deployment.py's emergency_stop() docstring)."""
+        from vla.deployment import emergency_stop
+
+        result = emergency_stop()
+        self._publish_twist(result.linear_velocity, result.angular_velocity)
+        return result

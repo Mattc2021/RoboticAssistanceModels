@@ -248,6 +248,105 @@ def test_offline_evaluation_on_held_out_split(tiny_lerobot_dataset, tmp_path):
     assert len(rows) == dataset.num_frames
 
 
+def test_true_resume_continues_optimizer_and_global_step(tiny_lerobot_dataset, tmp_path):
+    """Part 4's real-GPU proof: a SECOND, separate train() call with resume_from must
+    restore real optimizer state and continue the global step count, not restart at 0."""
+    from vla.training import TRAINING_STATE_FILENAME, TrainingConfig, load_training_state, train
+
+    dataset_root, splits_path = tiny_lerobot_dataset
+    stage_a_dir = tmp_path / "resume_stage_a"
+    config_a = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=stage_a_dir,
+        seed=42, steps=4, batch_size=2, learning_rate=1e-5,
+        chunk_size=10, n_action_steps=10, optimizer_preset="smolvla",
+    )
+    summary_a = train(config_a, repo_id="local/train_integration")
+    assert summary_a.ok, summary_a.errors
+    assert summary_a.resume_mode == "fresh"
+    assert summary_a.start_step == 0
+    assert summary_a.steps == 4
+
+    checkpoint_a = Path(summary_a.checkpoint_dir)
+    state_path = checkpoint_a / TRAINING_STATE_FILENAME
+    assert state_path.is_file()
+    state_a = load_training_state(state_path)
+    assert state_a["global_step"] == 4
+    # Real optimizer state captured, not an empty dict -- Adam tracks per-param state.
+    assert len(state_a["optimizer_state_dict"]["state"]) > 0
+
+    stage_b_dir = tmp_path / "resume_stage_b"
+    config_b = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=stage_b_dir,
+        seed=42, steps=8, batch_size=2, learning_rate=1e-5,
+        chunk_size=10, n_action_steps=10, optimizer_preset="smolvla",
+        resume_from=checkpoint_a,
+    )
+    summary_b = train(config_b, repo_id="local/train_integration")
+    assert summary_b.ok, summary_b.errors
+    assert summary_b.resume_mode == "resumed"
+    assert summary_b.start_step == 4
+    assert summary_b.steps == 4  # only the REMAINING 8-4=4 steps run in this invocation
+
+    log_lines = (stage_b_dir / "training_log.csv").read_text(encoding="utf-8").splitlines()
+    first_row_step = int(log_lines[1].split(",")[0])
+    assert first_row_step == 4  # absolute global step continues from stage A, not reset to 0
+
+    checkpoint_b = Path(summary_b.checkpoint_dir)
+    state_b = load_training_state(checkpoint_b / TRAINING_STATE_FILENAME)
+    assert state_b["global_step"] == 8
+
+
+def test_resume_from_weights_only_checkpoint_is_refused(tiny_lerobot_dataset, tmp_path):
+    """A checkpoint saved before this feature existed (or with its state file removed) has
+    no training_state.pt -- must be refused, never silently treated as a valid resume."""
+    from vla.training import TRAINING_STATE_FILENAME, TrainingConfig, train
+
+    dataset_root, splits_path = tiny_lerobot_dataset
+    output_dir = tmp_path / "weights_only_source"
+    config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=output_dir,
+        seed=42, steps=2, batch_size=2, learning_rate=1e-5, chunk_size=10, n_action_steps=10,
+    )
+    summary = train(config, repo_id="local/train_integration")
+    assert summary.ok, summary.errors
+
+    checkpoint = Path(summary.checkpoint_dir)
+    (checkpoint / TRAINING_STATE_FILENAME).unlink()  # simulate a pre-Part-4 weights-only checkpoint
+
+    resumed_config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=tmp_path / "weights_only_resume_attempt",
+        seed=42, steps=4, batch_size=2, learning_rate=1e-5, chunk_size=10, n_action_steps=10,
+        resume_from=checkpoint,
+    )
+    resumed_summary = train(resumed_config, repo_id="local/train_integration")
+    assert not resumed_summary.ok
+    assert any(TRAINING_STATE_FILENAME in e for e in resumed_summary.errors)
+
+
+def test_resume_with_mismatched_action_horizon_is_refused(tiny_lerobot_dataset, tmp_path):
+    """Resuming into a different chunk_size/n_action_steps than the checkpoint was trained
+    with must be refused -- a mismatched resume would silently corrupt the action horizon."""
+    from vla.training import TrainingConfig, train
+
+    dataset_root, splits_path = tiny_lerobot_dataset
+    output_dir = tmp_path / "mismatch_source"
+    config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=output_dir,
+        seed=42, steps=2, batch_size=2, learning_rate=1e-5, chunk_size=10, n_action_steps=10,
+    )
+    summary = train(config, repo_id="local/train_integration")
+    assert summary.ok, summary.errors
+
+    mismatched_config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=tmp_path / "mismatch_resume_attempt",
+        seed=42, steps=4, batch_size=2, learning_rate=1e-5, chunk_size=5, n_action_steps=5,
+        resume_from=Path(summary.checkpoint_dir),
+    )
+    mismatched_summary = train(mismatched_config, repo_id="local/train_integration")
+    assert not mismatched_summary.ok
+    assert any("chunk_size" in e for e in mismatched_summary.errors)
+
+
 def test_log_action_dim_loss_writes_real_per_dimension_csv(tiny_lerobot_dataset, tmp_path):
     """Real GPU confirmation that compute_action_dim_losses() wires up correctly
     against the real SmolVLAPolicy/model (not just the fake-policy fast tests in

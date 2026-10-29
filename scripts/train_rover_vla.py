@@ -34,10 +34,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from vla.recipe import load_training_recipe
 from vla.training import TrainingConfig, resolve_action_horizon, train, write_summary
 
 
 def main() -> int:
+    # Two-pass parse: --recipe, if given, supplies DEFAULTS for chunk-size/n-action-steps/
+    # learning-rate/optimizer-preset/mask-padded-action-dims below -- any of those flags
+    # passed explicitly on the command line still override it (ordinary argparse default
+    # semantics), never the other way around.
+    recipe_parser = argparse.ArgumentParser(add_help=False)
+    recipe_parser.add_argument("--recipe", type=Path, default=None)
+    recipe_args, _ = recipe_parser.parse_known_args()
+    recipe = load_training_recipe(recipe_args.recipe) if recipe_args.recipe else None
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dataset-root", type=Path, required=True, help="LeRobot dataset built by scripts/build_vla_dataset.py")
     parser.add_argument("--splits", type=Path, required=True, help="split manifest from scripts/create_vla_splits.py")
@@ -68,6 +78,22 @@ def main() -> int:
                        help="comma-separated step counts (e.g. '3000,5000,7500,10000'); also saves a full "
                             "checkpoint to output_dir/checkpoint_step_<N> right after completing step N, in "
                             "addition to the usual final checkpoint. Default off (no intermediate saves).")
+    parser.add_argument("--resume-from", type=Path, default=None,
+                       help="true optimizer/scheduler/global-step resume from a checkpoint directory saved by "
+                            "THIS script (must contain training_state.pt). --steps is then the ABSOLUTE target "
+                            "global step, not an additional count. A weights-only checkpoint is refused, never "
+                            "silently treated as resumable.")
+    parser.add_argument("--recipe", type=Path, default=None,
+                       help="load chunk-size/n-action-steps/learning-rate/optimizer-preset/"
+                            "mask-padded-action-dims DEFAULTS from a canonical recipe YAML "
+                            "(e.g. configs/vla/physical_rover_continuous.yaml); any of those flags "
+                            "passed explicitly on this command line still override the recipe.")
+    if recipe is not None:
+        parser.set_defaults(
+            chunk_size=recipe.chunk_size, n_action_steps=recipe.n_action_steps,
+            learning_rate=recipe.learning_rate, optimizer_preset=recipe.optimizer_preset,
+            mask_padded_action_dims=recipe.mask_padded_action_dims,
+        )
     args = parser.parse_args()
     checkpoint_steps = None
     if args.checkpoint_steps:
@@ -97,8 +123,11 @@ def main() -> int:
         mask_padded_action_dims=args.mask_padded_action_dims,
         optimizer_preset=args.optimizer_preset,
         checkpoint_steps=checkpoint_steps,
+        resume_from=args.resume_from,
     )
 
+    if recipe is not None:
+        print(f"Recipe defaults loaded from: {recipe.source_path} (explicit CLI flags still override)")
     print(f"Training on: {args.dataset_root}")
     print(f"Train split: {args.train_split} (from {args.splits})")
     print(f"Steps: {args.steps}   Batch size: {args.batch_size}   Seed: {args.seed}")
@@ -116,6 +145,8 @@ def main() -> int:
         print("\nTRAINING FAILED")
         return 1
 
+    resume_note = f" (resumed from global_step={summary.start_step})" if summary.resume_mode == "resumed" else ""
+    print(f"Training mode: {summary.resume_mode}{resume_note}")
     print(f"Train episodes: {summary.train_episode_count}   Frames: {summary.train_frame_count}")
     print(f"Effective chunk_size: {summary.chunk_size}   n_action_steps: {summary.n_action_steps}")
     print(f"Steps completed: {summary.steps}")

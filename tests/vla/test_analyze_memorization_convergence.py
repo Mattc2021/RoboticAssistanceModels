@@ -161,13 +161,13 @@ def test_decision_rule_overtraining_when_metrics_degrade():
     assert verdict["verdict"] == "OVERTRAINING / OPTIMIZATION DEGRADATION"
 
 
-def test_decision_rule_inconclusive_fallback():
+def test_decision_rule_still_improving_fallback():
     checkpoints = [
         _metrics(3000, 0.40, 0.60, 0.50, 0.10, 0.30),
         _metrics(10000, 0.38, 0.62, 0.55, 0.15, 0.28),  # mild improvement everywhere, no clean category
     ]
     verdict = amc.decision_rule(checkpoints)
-    assert verdict["verdict"].startswith("INCONCLUSIVE")
+    assert verdict["verdict"] == "CONTINUOUS MEMORIZATION STILL IMPROVING"
 
 
 # --- parse_checkpoint_arg --------------------------------------------------------------

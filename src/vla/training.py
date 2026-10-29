@@ -87,6 +87,11 @@ class TrainingConfig:
     pretrained: str = "lerobot/smolvla_base"
     train_split: str = "train"
     seed: int = 42
+    # Absolute target global step -- NOT "how many iterations to run" when resuming. A
+    # fresh run (resume_from=None) trains exactly `steps` iterations, starting at step 0
+    # (unchanged, fully backward compatible). A resumed run continues from the loaded
+    # global_step up to `steps` -- e.g. resume_from a step-10000 checkpoint with steps=20000
+    # runs 10000 MORE iterations, not 20000 more.
     steps: int = 800
     batch_size: int = 8
     learning_rate: float = 1e-5
@@ -125,6 +130,13 @@ class TrainingConfig:
     # without needing true optimizer/scheduler-state resume (which this module does not
     # implement -- see train()'s docstring note on weights-only vs. true resume).
     checkpoint_steps: Optional[tuple[int, ...]] = None
+    # True optimizer/scheduler/global-step resume (Part 4). None (default) preserves exact
+    # historical behavior: a fresh run from `pretrained`, starting at global step 0. When
+    # set, this must be a checkpoint directory saved by THIS module (containing both the
+    # usual policy/preprocessor/postprocessor files AND training_state.pt) -- a checkpoint
+    # saved before this feature existed (weights-only) is refused, never silently treated
+    # as a valid resume point (see train()'s resume branch).
+    resume_from: Optional[Path] = None
 
     def __post_init__(self) -> None:
         resolve_action_horizon(self.chunk_size, self.n_action_steps)
@@ -157,6 +169,10 @@ class TrainingSummary:
     # {step: checkpoint_dir} for each config.checkpoint_steps entry that was reached;
     # empty when checkpoint_steps was None (default historical behavior).
     intermediate_checkpoint_dirs: dict = field(default_factory=dict)
+    # "fresh" (default) or "resumed" -- see TrainingConfig.resume_from. start_step is the
+    # global step training began at (0 for "fresh").
+    resume_mode: str = "fresh"
+    start_step: int = 0
     dataset_repo_id: Optional[str] = None
     dataset_metadata: Optional[dict] = None
     seed: Optional[int] = None
@@ -384,6 +400,71 @@ def _set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+# Part 4: resume-safe checkpointing. Every checkpoint this module writes (intermediate or
+# final) saves this file alongside the usual policy/preprocessor/postprocessor files, so any
+# of them can later be passed to TrainingConfig.resume_from for a TRUE optimizer/scheduler/
+# global-step resume -- never a weights-only one silently presented as equivalent.
+TRAINING_STATE_FILENAME = "training_state.pt"
+
+
+def capture_rng_state() -> dict:
+    """python/numpy/torch(+cuda) RNG state -- "RNG state where practical" per Part 4's own
+    wording. Does NOT capture the DataLoader's own worker/iterator position: a resumed run
+    starts a fresh pass over the dataset rather than continuing mid-epoch (see train()'s
+    resume branch docstring) -- this is an explicit, documented limitation, never silently
+    claimed as full determinism."""
+    import numpy as np
+    import torch
+
+    return {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch": torch.get_rng_state(),
+        "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+    }
+
+
+def restore_rng_state(state: dict) -> None:
+    import numpy as np
+    import torch
+
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch"])
+    if state.get("torch_cuda") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["torch_cuda"])
+
+
+def save_training_state(path: Path, *, optimizer, scheduler, global_step: int, config: "TrainingConfig") -> None:
+    """optimizer/scheduler state_dicts + global_step + RNG state + the TrainingConfig that
+    produced this run, so a later resume can both restore true optimizer/scheduler state AND
+    record what config it continues from. `scheduler=None` is recorded as None explicitly --
+    this module currently always trains at a flat lr (see TrainingConfig.optimizer_preset's
+    docstring); a scheduler is accepted here only so resume support does not need to change
+    again if one is added later."""
+    import torch
+
+    config_dict = asdict(config)
+    for key in ("dataset_root", "splits_path", "output_dir", "resume_from"):
+        if config_dict.get(key) is not None:
+            config_dict[key] = str(config_dict[key])
+    state = {
+        "global_step": global_step,
+        "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        "rng_state": capture_rng_state(),
+        "config": config_dict,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(state, path)
+
+
+def load_training_state(path: Path) -> dict:
+    import torch
+
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
 def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> TrainingSummary:
     import torch
     from lerobot.datasets.factory import resolve_delta_timestamps
@@ -436,15 +517,51 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
           f"fps={ds_meta.fps}  effective horizon={horizon_s:.2f}s")
     summary.chunk_size = effective_chunk_size
     summary.n_action_steps = effective_n_action_steps
-    cfg = SmolVLAConfig(
-        pretrained_path=config.pretrained, device=str(device),
-        chunk_size=effective_chunk_size, n_action_steps=effective_n_action_steps,
-    )
-    try:
-        policy = make_policy(cfg, ds_meta=ds_meta)
-    except Exception as exc:  # noqa: BLE001
-        summary.errors.append(f"policy load failed: {exc}")
-        return summary
+
+    # Part 4: true resume vs. fresh training. resume_from must be a checkpoint THIS module
+    # saved (policy weights + training_state.pt) -- a weights-only checkpoint (e.g. one
+    # saved before this feature existed) is refused rather than silently resumed as if it
+    # carried optimizer/scheduler state it does not have.
+    training_state = None
+    pretrained_path_for_processors = config.pretrained
+    if config.resume_from is not None:
+        resume_from = Path(config.resume_from)
+        state_path = resume_from / TRAINING_STATE_FILENAME
+        if not state_path.is_file():
+            summary.errors.append(
+                f"resume_from={resume_from} has no {TRAINING_STATE_FILENAME} -- true "
+                "optimizer/scheduler resume is not available for this checkpoint; refusing "
+                "to silently fall back to a weights-only resume"
+            )
+            return summary
+        from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+
+        try:
+            policy = SmolVLAPolicy.from_pretrained(str(resume_from))
+        except Exception as exc:  # noqa: BLE001
+            summary.errors.append(f"resume policy load failed: {exc}")
+            return summary
+        policy.to(device)
+        cfg = policy.config
+        if (cfg.chunk_size, cfg.n_action_steps) != (effective_chunk_size, effective_n_action_steps):
+            summary.errors.append(
+                f"resume_from={resume_from} was trained with chunk_size={cfg.chunk_size}/"
+                f"n_action_steps={cfg.n_action_steps}, which does not match the requested "
+                f"{effective_chunk_size}/{effective_n_action_steps} -- refusing a mismatched resume"
+            )
+            return summary
+        training_state = load_training_state(state_path)
+        pretrained_path_for_processors = str(resume_from)
+    else:
+        cfg = SmolVLAConfig(
+            pretrained_path=config.pretrained, device=str(device),
+            chunk_size=effective_chunk_size, n_action_steps=effective_n_action_steps,
+        )
+        try:
+            policy = make_policy(cfg, ds_meta=ds_meta)
+        except Exception as exc:  # noqa: BLE001
+            summary.errors.append(f"policy load failed: {exc}")
+            return summary
     # make_pre_post_processors(), when given a non-empty pretrained_path (always true here --
     # we fine-tune from lerobot/smolvla_base), loads the preprocessor/postprocessor straight from
     # that pretrained checkpoint's own saved config and never looks at the dataset_stats kwarg at
@@ -473,7 +590,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     }
     preprocessor, postprocessor = make_pre_post_processors(
         cfg,
-        pretrained_path=config.pretrained,
+        pretrained_path=pretrained_path_for_processors,
         dataset_stats=ds_meta.stats,
         preprocessor_overrides=preprocessor_overrides,
         postprocessor_overrides=postprocessor_overrides,
@@ -544,6 +661,39 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     else:
         optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)
 
+    # No LR scheduler exists in this module yet (both optimizer presets train at a flat lr --
+    # see TrainingConfig.optimizer_preset's docstring); kept as an explicit None so
+    # save_training_state()/load_training_state() never have to change shape if one is added.
+    scheduler = None
+    start_step = 0
+    resume_mode = "fresh"
+    if training_state is not None:
+        optimizer.load_state_dict(training_state["optimizer_state_dict"])
+        if scheduler is not None and training_state.get("scheduler_state_dict") is not None:
+            scheduler.load_state_dict(training_state["scheduler_state_dict"])
+        restore_rng_state(training_state["rng_state"])
+        start_step = training_state["global_step"]
+        resume_mode = "resumed"
+        if config.steps <= start_step:
+            summary.errors.append(
+                f"resume_from's global_step={start_step} is already >= config.steps={config.steps} "
+                "-- nothing to train; raise config.steps to continue past this checkpoint"
+            )
+            return summary
+    summary.resume_mode = resume_mode
+    summary.start_step = start_step
+    print(f"Training mode: {resume_mode}" + (f" (resumed from global_step={start_step})" if resume_mode == "resumed" else ""))
+
+    def _save_full_checkpoint(checkpoint_dir: Path, global_step: int) -> None:
+        policy.save_pretrained(checkpoint_dir)
+        policy.config.save_pretrained(checkpoint_dir)
+        preprocessor.save_pretrained(checkpoint_dir)
+        postprocessor.save_pretrained(checkpoint_dir)
+        save_training_state(
+            checkpoint_dir / TRAINING_STATE_FILENAME,
+            optimizer=optimizer, scheduler=scheduler, global_step=global_step, config=config,
+        )
+
     losses: list[float] = []
     batch_latencies_ms: list[float] = []
     train_latencies_ms: list[float] = []
@@ -556,9 +706,10 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         # tqdm never swallows or alters an exception, and checkpoint saving below is
         # unaffected either way (it only runs after this block succeeds).
         with training_log_path.open("w", encoding="utf-8") as f, \
-                tqdm(range(config.steps), desc="Training", unit="step") as progress:
+                tqdm(range(config.steps - start_step), desc="Training", unit="step") as progress:
             f.write(",".join(TRAINING_LOG_FIELDS) + "\n")
-            for step in progress:
+            for local_step in progress:
+                step = start_step + local_step  # absolute global step (0-indexed)
                 iter_start = time.time()
                 batch = _next_batch()
                 batch_latency_ms = (time.time() - iter_start) * 1000
@@ -596,10 +747,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
                 completed_steps = step + 1
                 if config.checkpoint_steps and completed_steps in config.checkpoint_steps:
                     intermediate_dir = output_dir / f"checkpoint_step_{completed_steps}"
-                    policy.save_pretrained(intermediate_dir)
-                    policy.config.save_pretrained(intermediate_dir)
-                    preprocessor.save_pretrained(intermediate_dir)
-                    postprocessor.save_pretrained(intermediate_dir)
+                    _save_full_checkpoint(intermediate_dir, completed_steps)
                     summary.intermediate_checkpoint_dirs[completed_steps] = str(intermediate_dir)
     except Exception as exc:  # noqa: BLE001
         summary.errors.append(f"training loop failed: {exc}")
@@ -626,10 +774,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
 
     checkpoint_dir = output_dir / "checkpoint"
     try:
-        policy.save_pretrained(checkpoint_dir)
-        policy.config.save_pretrained(checkpoint_dir)
-        preprocessor.save_pretrained(checkpoint_dir)
-        postprocessor.save_pretrained(checkpoint_dir)
+        _save_full_checkpoint(checkpoint_dir, start_step + summary.steps)
         summary.checkpoint_dir = str(checkpoint_dir)
     except Exception as exc:  # noqa: BLE001
         summary.errors.append(f"checkpoint save failed: {exc}")
@@ -639,6 +784,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     config_dict["dataset_root"] = str(config.dataset_root)
     config_dict["splits_path"] = str(config.splits_path)
     config_dict["output_dir"] = str(config.output_dir)
+    config_dict["resume_from"] = str(config.resume_from) if config.resume_from is not None else None
     config_dict["repo_id"] = repo_id
     config_dict["train_episode_indices"] = train_indices
     (output_dir / "training_config.yaml").write_text(yaml.safe_dump(config_dict, sort_keys=False), encoding="utf-8")

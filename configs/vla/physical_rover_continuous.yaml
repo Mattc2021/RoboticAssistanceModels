@@ -1,0 +1,51 @@
+# Canonical, FROZEN training-hyperparameter recipe for the continuous
+# [linear_velocity_mps, angular_velocity_radps] rover policy (schema 3.0).
+#
+# This is the result of the continuous-action SmolVLA fitting investigation
+# (see the project CLAUDE.md's day-by-day log: "Continuous-action SmolVLA
+# fitting investigation" and its 10k/20k-step follow-ups). Every value below
+# is a value that was actually run and measured, not a guess -- do not change
+# any of them without rerunning the tiny 2-episode memorization diagnostic
+# first (scripts/analyze_memorization_convergence.py) to confirm the change
+# doesn't regress it.
+#
+# Loaded by src/vla/recipe.py's load_training_recipe(); --recipe on
+# scripts/train_rover_vla.py and scripts/evaluate_rover_vla.py reads this
+# file as a set of DEFAULTS (an explicit CLI flag still overrides it).
+#
+# This file does NOT restate the rover's input/output CONTRACT (cameras,
+# state fields, action fields, normalization, safety bounds) -- that is
+# configs/vla.physical_rover.yaml (contract_config below), loaded
+# separately via vla.config.load_vla_config(). Keeping the two separate
+# avoids two files silently drifting out of sync on the same facts.
+contract_config: configs/vla.physical_rover.yaml
+
+training:
+  chunk_size: 10
+  n_action_steps: 10
+  learning_rate: 1.0e-4
+  # "smolvla_preset" -> TrainingConfig.optimizer_preset="smolvla": AdamW with
+  # SmolVLAConfig.get_optimizer_preset()'s own betas/eps/weight_decay + grad_clip_norm,
+  # at the explicit learning_rate above (never the preset's own default lr) -- see
+  # src/vla/recipe.py's _OPTIMIZER_LABEL_TO_PRESET and TrainingConfig's own docstring.
+  optimizer: smolvla_preset
+  # Always-on fix, not a real toggle -- see load_training_recipe()'s docstring. Kept here
+  # as a documented acknowledgment, not a switch this codebase can actually flip off.
+  mask_action_timestep_padding: true
+  # TrainingConfig.mask_padded_action_dims -- excludes SmolVLA's padded action dimensions
+  # (beyond the rover's real 2-D action) from the training loss average entirely.
+  mask_padded_action_dims: true
+  # Evaluation-only ODE integration step count (SmolVLAConfig.num_steps) -- a real sweep
+  # (10/20/50/100) found no benefit from more steps; 10 is both the SmolVLA default and the
+  # cheapest, so it's frozen here rather than tuned up on a false belief that more is better.
+  inference_num_steps: 10
+
+# Provenance only -- NOT used for any pass/fail decision. Points at the exact tiny
+# memorization dataset this recipe was validated against (see overfit_split_manifest.yaml).
+validated_against:
+  dataset_root: datasets/custom/vla/lerobot/full_episode_v1_success
+  splits_path: outputs/vla/analysis/memorization_test/overfit_split_manifest.yaml
+  split: train
+  episodes:
+    - session_20261025_153222_ep006
+    - session_20261025_153222_ep012

@@ -28,10 +28,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vla.evaluation import evaluate_offline, write_failure_analysis_csv, write_summary
+from vla.recipe import load_training_recipe
 from vla.training import episode_indices_for_split
 
 
 def main() -> int:
+    # See scripts/train_rover_vla.py's own two-pass --recipe parse for why this needs a
+    # preliminary pass: --num-steps's default must come from the recipe file BEFORE the
+    # real parser's defaults are fixed, while still letting an explicit --num-steps win.
+    recipe_parser = argparse.ArgumentParser(add_help=False)
+    recipe_parser.add_argument("--recipe", type=Path, default=None)
+    recipe_args, _ = recipe_parser.parse_known_args()
+    recipe = load_training_recipe(recipe_args.recipe) if recipe_args.recipe else None
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--dataset-root", type=Path, required=True)
@@ -53,6 +62,12 @@ def main() -> int:
                        help="evaluation-only override for the flow-matching ODE integration step count "
                             "(SmolVLAConfig.num_steps, default 10). Never retrains or edits the checkpoint "
                             "-- overrides the in-memory policy.config.num_steps before this run only.")
+    parser.add_argument("--recipe", type=Path, default=None,
+                       help="load --num-steps's DEFAULT from a canonical recipe YAML "
+                            "(e.g. configs/vla/physical_rover_continuous.yaml); an explicit "
+                            "--num-steps still overrides it.")
+    if recipe is not None:
+        parser.set_defaults(num_steps=recipe.inference_num_steps)
     args = parser.parse_args()
 
     if args.num_noise_samples > 1 and args.noise_mode == "fixed":
@@ -74,6 +89,8 @@ def main() -> int:
     config = load_vla_config()
     device, _ = select_device(config)
 
+    if recipe is not None:
+        print(f"Recipe defaults loaded from: {recipe.source_path} (an explicit --num-steps still overrides it)")
     print(f"Loading checkpoint: {args.checkpoint}")
     policy, preprocessor, postprocessor, load_time_s = reload_policy_for_inference(args.checkpoint, device)
     print(f"Checkpoint load time: {load_time_s:.2f}s")

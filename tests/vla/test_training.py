@@ -1,4 +1,5 @@
 import json
+import random
 from dataclasses import asdict
 
 import pytest
@@ -496,6 +497,63 @@ def test_mask_padded_action_dims_and_optimizer_preset_default():
     assert config.mask_padded_action_dims is False
     assert config.optimizer_preset == "legacy"
     assert config.checkpoint_steps is None
+    assert config.resume_from is None
+
+
+# --- Part 4: resume-safe checkpointing (save_training_state/load_training_state/RNG) --------
+
+
+def test_save_and_load_training_state_roundtrip(tmp_path):
+    import torch
+
+    from vla.training import load_training_state, save_training_state
+
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
+    # Take a real step so the optimizer has non-empty internal state to round-trip.
+    loss = model(torch.ones(1, 2)).sum()
+    loss.backward()
+    optimizer.step()
+
+    config = TrainingConfig(dataset_root=tmp_path, splits_path=tmp_path / "s.yaml", output_dir=tmp_path / "o", steps=10)
+    path = tmp_path / "checkpoint" / "training_state.pt"
+    save_training_state(path, optimizer=optimizer, scheduler=None, global_step=7, config=config)
+    assert path.is_file()
+
+    loaded = load_training_state(path)
+    assert loaded["global_step"] == 7
+    assert loaded["scheduler_state_dict"] is None
+    assert len(loaded["optimizer_state_dict"]["state"]) > 0
+    assert loaded["config"]["steps"] == 10
+    # Path fields must serialize as strings, not raw Path objects.
+    assert isinstance(loaded["config"]["dataset_root"], str)
+
+    # The round-tripped state_dict actually restores into a fresh optimizer of the same shape.
+    model2 = torch.nn.Linear(2, 2)
+    optimizer2 = torch.optim.AdamW(model2.parameters(), lr=1e-4)
+    optimizer2.load_state_dict(loaded["optimizer_state_dict"])
+    assert len(optimizer2.state) > 0
+
+
+def test_rng_state_capture_and_restore_reproduces_sequence():
+    from vla.training import capture_rng_state, restore_rng_state
+
+    random.seed(123)
+    state = capture_rng_state()
+    sequence_a = [random.random() for _ in range(5)]
+
+    restore_rng_state(state)
+    sequence_b = [random.random() for _ in range(5)]
+
+    assert sequence_a == sequence_b
+
+
+def test_resume_from_defaults_to_none_and_accepts_path(tmp_path):
+    config = TrainingConfig(
+        dataset_root=tmp_path, splits_path=tmp_path / "s.yaml", output_dir=tmp_path / "o",
+        resume_from=tmp_path / "checkpoint",
+    )
+    assert config.resume_from == tmp_path / "checkpoint"
 
 
 def test_checkpoint_steps_accepts_values_within_range(tmp_path):
