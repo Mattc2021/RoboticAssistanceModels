@@ -37,10 +37,28 @@ def main() -> int:
     parser.add_argument("--dataset-root", type=Path, required=True)
     parser.add_argument("--splits", type=Path, required=True)
     parser.add_argument("--repo-id", default="rover/approach_v1")
-    parser.add_argument("--eval-split", default="test", choices=["validation", "test"])
+    # "train" is allowed so a checkpoint can be evaluated against its own training data (a
+    # fit-vs-generalize memorization diagnostic) -- this never changes any metric's computation,
+    # only which split's episode indices are loaded.
+    parser.add_argument("--eval-split", default="test", choices=["train", "validation", "test"])
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--noise-mode", choices=["random", "fixed"], default="random",
+                       help="'fixed' makes predict_action_chunk's flow-matching noise deterministic (--noise-seed)")
+    parser.add_argument("--noise-seed", type=int, default=0)
+    parser.add_argument("--num-noise-samples", type=int, default=1,
+                       help="when > 1, run N independent stochastic predictions per frame and report mean/std "
+                            "(ignores --noise-mode/--noise-seed for those draws -- see evaluate_offline's docstring)")
+    parser.add_argument("--num-steps", type=int, default=None,
+                       help="evaluation-only override for the flow-matching ODE integration step count "
+                            "(SmolVLAConfig.num_steps, default 10). Never retrains or edits the checkpoint "
+                            "-- overrides the in-memory policy.config.num_steps before this run only.")
     args = parser.parse_args()
+
+    if args.num_noise_samples > 1 and args.noise_mode == "fixed":
+        print("Note: --num-noise-samples > 1 always uses independent random noise per draw; "
+              "--noise-mode fixed is ignored for this run (fixed noise repeated N times would "
+              "just repeat one prediction, defeating the point of a stochastic estimate).")
 
     if not args.checkpoint.is_dir():
         print(f"Checkpoint not found: {args.checkpoint}")
@@ -59,6 +77,13 @@ def main() -> int:
     print(f"Loading checkpoint: {args.checkpoint}")
     policy, preprocessor, postprocessor, load_time_s = reload_policy_for_inference(args.checkpoint, device)
     print(f"Checkpoint load time: {load_time_s:.2f}s")
+    if args.num_steps is not None:
+        print(f"ODE num_steps override: {policy.config.num_steps} -> {args.num_steps} (evaluation only)")
+        policy.config.num_steps = args.num_steps
+    print(f"Evaluation noise mode: {args.noise_mode}")
+    print(f"Noise seed: {args.noise_seed}")
+    if args.num_noise_samples > 1:
+        print(f"Num noise samples: {args.num_noise_samples} (stochastic, independent draws)")
 
     try:
         eval_indices = episode_indices_for_split(args.dataset_root, args.splits, args.eval_split)
@@ -89,6 +114,9 @@ def main() -> int:
             action_fields=action_fields,
             schema_version=schema_version,
             batch_size=args.batch_size,
+            noise_mode=args.noise_mode,
+            noise_seed=args.noise_seed,
+            num_noise_samples=args.num_noise_samples,
         )
     except ValueError as exc:
         print(f"Evaluation configuration error: {exc}")
@@ -126,6 +154,13 @@ def main() -> int:
     if summary.mean_action_smoothness is not None:
         print(f"Mean action smoothness (consecutive-frame delta): {summary.mean_action_smoothness:.4f}")
     print(f"Median inference latency: {summary.median_inference_latency_ms:.2f}ms")
+    if summary.ode_num_steps is not None:
+        print(f"ODE num_steps: {summary.ode_num_steps}")
+    if summary.mean_prediction_std_v is not None:
+        print(f"\nMean prediction std (v): {summary.mean_prediction_std_v:.4f}")
+        print(f"Mean prediction std (omega): {summary.mean_prediction_std_omega:.4f}")
+        print(f"Angular sign consistency: {summary.angular_sign_consistency:.3f}")
+        print(f"Stop/move consistency: {summary.stop_move_consistency:.3f}")
     print(f"\nFailure category counts: {summary.failure_counts}")
     print(f"\nWrote: {output / 'summary.json'}")
     print(f"Wrote: {output / 'failure_analysis.csv'}")

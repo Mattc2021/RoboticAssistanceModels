@@ -1,5 +1,7 @@
 import math
 
+import pytest
+
 from vla.evaluation import (
     FAILURE_CATEGORIES,
     _classify_failure,
@@ -181,7 +183,7 @@ class _FakePolicy:
     def eval(self):
         return self
 
-    def predict_action_chunk(self, batch):
+    def predict_action_chunk(self, batch, noise=None):
         return batch["action"].unsqueeze(1)
 
 
@@ -224,7 +226,7 @@ class _FakeNormalizedPolicy:
     def eval(self):
         return self
 
-    def predict_action_chunk(self, batch):
+    def predict_action_chunk(self, batch, noise=None):
         return (batch["action"] * self.SCALE).unsqueeze(1)
 
 
@@ -266,3 +268,198 @@ def test_evaluate_offline_without_postprocessor_keeps_historical_behavior():
     assert summary.ok
     assert summary.mae_linear_velocity == 0.0
     assert summary.mae_angular_velocity == 0.0
+
+
+# --- evaluation noise control (Part 5/6) -------------------------------------
+
+
+def test_generate_fixed_noise_same_seed_reproduces_identical_tensor():
+    import torch
+
+    from vla.evaluation import generate_fixed_noise
+
+    a = generate_fixed_noise(batch_size=2, chunk_size=5, max_action_dim=3, device=torch.device("cpu"), seed=42)
+    b = generate_fixed_noise(batch_size=2, chunk_size=5, max_action_dim=3, device=torch.device("cpu"), seed=42)
+    assert torch.equal(a, b)
+    assert a.shape == (2, 5, 3)
+
+
+def test_generate_fixed_noise_different_seeds_produce_different_tensors():
+    import torch
+
+    from vla.evaluation import generate_fixed_noise
+
+    a = generate_fixed_noise(batch_size=2, chunk_size=5, max_action_dim=3, device=torch.device("cpu"), seed=1)
+    b = generate_fixed_noise(batch_size=2, chunk_size=5, max_action_dim=3, device=torch.device("cpu"), seed=2)
+    assert not torch.equal(a, b)
+
+
+class _FakeNoiseEchoPolicy:
+    """predict_action_chunk's output is a deterministic function of the noise
+    it receives, so this directly proves evaluate_offline's noise_mode="fixed"
+    path actually threads a specific noise tensor into predict_action_chunk
+    (not just that the tensor itself is reproducible in isolation)."""
+
+    class _Config:
+        chunk_size = 5
+        max_action_dim = 2
+
+    config = _Config()
+
+    def eval(self):
+        return self
+
+    def predict_action_chunk(self, batch, noise=None):
+        import torch
+
+        bsz = batch["action"].shape[0]
+        if noise is None:
+            value = 0.0
+        else:
+            value = float(noise.mean())
+        return torch.full((bsz, 1, 2), value)
+
+
+def test_evaluate_offline_fixed_noise_mode_is_reproducible_across_calls():
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.0, 0.0], [0.0, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0, 0])
+
+    summary_a, rows_a = evaluate_offline(
+        _FakeNoiseEchoPolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=2,
+        noise_mode="fixed", noise_seed=7,
+    )
+    summary_b, rows_b = evaluate_offline(
+        _FakeNoiseEchoPolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=2,
+        noise_mode="fixed", noise_seed=7,
+    )
+    assert rows_a[0]["pred_v"] == rows_b[0]["pred_v"]
+    assert rows_a[1]["pred_omega"] == rows_b[1]["pred_omega"]
+    assert summary_a.noise_mode == "fixed"
+    assert summary_a.noise_seed == 7
+
+
+def test_evaluate_offline_different_noise_seeds_produce_different_predictions():
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.0, 0.0], [0.0, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0, 0])
+
+    _, rows_seed1 = evaluate_offline(
+        _FakeNoiseEchoPolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=2,
+        noise_mode="fixed", noise_seed=1,
+    )
+    _, rows_seed2 = evaluate_offline(
+        _FakeNoiseEchoPolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=2,
+        noise_mode="fixed", noise_seed=2,
+    )
+    assert rows_seed1[0]["pred_v"] != rows_seed2[0]["pred_v"]
+
+
+def test_evaluate_offline_default_noise_mode_is_random():
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.0, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0])
+    summary, _ = evaluate_offline(
+        _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=1,
+    )
+    assert summary.noise_mode == "random"
+    assert summary.noise_seed == 0
+
+
+def test_evaluate_offline_rejects_unsupported_noise_mode():
+    from vla.evaluation import evaluate_offline
+
+    dataset = _FakeOfflineDataset([[0.0, 0.0]], episode_indices=[0])
+    with pytest.raises(ValueError, match="noise_mode"):
+        evaluate_offline(
+            _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+            action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0",
+            noise_mode="bogus",
+        )
+
+
+class _FakeSequentialPolicy:
+    """Cycles through a fixed sequence of action values across successive
+    predict_action_chunk calls -- lets num_noise_samples>1's mean/std be
+    hand-verified exactly, without any real randomness."""
+
+    def __init__(self, values):
+        self._values = values
+        self._i = 0
+
+    def eval(self):
+        return self
+
+    def predict_action_chunk(self, batch, noise=None):
+        import torch
+
+        bsz = batch["action"].shape[0]
+        value = self._values[self._i % len(self._values)]
+        self._i += 1
+        return torch.full((bsz, 1, 2), value)
+
+
+def test_evaluate_offline_num_noise_samples_one_matches_default_behavior():
+    from vla.evaluation import evaluate_offline
+
+    actions = [[0.3, -0.1], [0.0, 0.0], [-0.4, 0.2], [0.5, 0.0]]
+    dataset = _FakeOfflineDataset(actions, episode_indices=[0, 0, 1, 1])
+
+    summary_default, rows_default = evaluate_offline(
+        _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=4,
+    )
+    summary_explicit, rows_explicit = evaluate_offline(
+        _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=4,
+        num_noise_samples=1,
+    )
+    assert rows_default == rows_explicit
+    assert summary_default.mae_linear_velocity == summary_explicit.mae_linear_velocity
+    assert summary_explicit.mean_prediction_std_v is None
+    assert "mean_pred_v" not in rows_explicit[0]
+
+
+def test_evaluate_offline_num_noise_samples_computes_mean_and_std_correctly():
+    from vla.evaluation import evaluate_offline
+
+    # Three sequential draws per frame: 0.0, 0.2, 0.4 -> mean=0.2, pstdev=sqrt(0.08/3).
+    policy = _FakeSequentialPolicy([0.0, 0.2, 0.4])
+    dataset = _FakeOfflineDataset([[0.2, 0.2]], episode_indices=[0])
+
+    summary, rows = evaluate_offline(
+        policy, preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+        action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0", batch_size=1,
+        num_noise_samples=3,
+    )
+
+    assert rows[0]["pred_v"] == pytest.approx(0.2, abs=1e-6)
+    assert rows[0]["mean_pred_v"] == pytest.approx(0.2, abs=1e-6)
+    expected_std = ((0.2) ** 2 + 0.0 ** 2 + (0.2) ** 2) ** 0.5 / (3 ** 0.5)
+    assert rows[0]["std_pred_v"] == pytest.approx(expected_std, abs=1e-6)
+    assert summary.mean_prediction_std_v == pytest.approx(expected_std, abs=1e-6)
+    # All three draws agree on class (all "stop" linear, all "straight" angular given
+    # value=0.0/0.2/0.4 against TURN_DEADBAND_RADPS/STOP_THRESHOLD_MPS=0.05) except the
+    # 0.4 draw, which crosses into "forward"/"left" -- so consistency is < 1.0 but > 0.
+    assert 0.0 < summary.angular_sign_consistency <= 1.0
+    assert 0.0 < summary.stop_move_consistency <= 1.0
+
+
+def test_evaluate_offline_rejects_num_noise_samples_below_one():
+    from vla.evaluation import evaluate_offline
+
+    dataset = _FakeOfflineDataset([[0.0, 0.0]], episode_indices=[0])
+    with pytest.raises(ValueError, match="num_noise_samples"):
+        evaluate_offline(
+            _FakePolicy(), preprocessor=lambda batch: batch, dataset=dataset, device="cpu",
+            action_fields=("linear_velocity_mps", "angular_velocity_radps"), schema_version="3.0",
+            num_noise_samples=0,
+        )

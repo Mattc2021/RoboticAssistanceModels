@@ -34,6 +34,50 @@ from vla.schemas import ACTION_FIELDS_BY_SCHEMA, SUPPORTED_SCHEMA_VERSIONS
 # without needing a real GPU/SmolVLA training run.
 TRAINING_LOG_FIELDS = ("step", "loss", "batch_latency_ms", "train_latency_ms", "total_latency_ms")
 
+# Mirrors lerobot.policies.smolvla.configuration_smolvla.SmolVLAConfig's own dataclass
+# defaults. Kept as plain constants (not read from SmolVLAConfig directly) so that
+# constructing/validating a TrainingConfig -- done in fast unit tests with no GPU --
+# never needs to import lerobot/torch, which train() otherwise imports lazily.
+DEFAULT_CHUNK_SIZE = 50
+DEFAULT_N_ACTION_STEPS = 50
+
+
+def resolve_action_horizon(chunk_size: Optional[int], n_action_steps: Optional[int]) -> tuple[int, int]:
+    """Resolves None (unset -- preserve SmolVLA's existing defaults) to concrete
+    values and validates them. Shared by TrainingConfig.__post_init__ (so any
+    caller, not just the CLI, is protected) and train() (which needs the
+    resolved values to build SmolVLAConfig)."""
+    effective_chunk_size = DEFAULT_CHUNK_SIZE if chunk_size is None else chunk_size
+    effective_n_action_steps = DEFAULT_N_ACTION_STEPS if n_action_steps is None else n_action_steps
+    if effective_chunk_size < 1:
+        raise ValueError(f"chunk_size must be >= 1, got {effective_chunk_size}")
+    if effective_n_action_steps < 1:
+        raise ValueError(f"n_action_steps must be >= 1, got {effective_n_action_steps}")
+    if effective_n_action_steps > effective_chunk_size:
+        raise ValueError(
+            f"n_action_steps ({effective_n_action_steps}) must be <= chunk_size ({effective_chunk_size})"
+        )
+    return effective_chunk_size, effective_n_action_steps
+
+
+def apply_action_padding_mask_alias(batch: dict) -> dict:
+    """Local compatibility fix for a real lerobot==0.4.4 upstream key mismatch
+    (confirmed by reading the installed package source, not guessed):
+    `LeRobotDataset._get_query_indices()` (lerobot/datasets/lerobot_dataset.py)
+    produces a padding mask under the key "action_is_pad", but
+    `SmolVLAPolicy.forward()` (lerobot/policies/smolvla/modeling_smolvla.py)
+    reads `batch.get("actions_id_pad")` -- a literal typo (plural "actions" and
+    "id_pad" instead of "is_pad") that means the lookup is always None, so
+    forward()'s own masking of padded/clamped end-of-episode actions never
+    activates and those positions get full loss weight.
+
+    This never edits site-packages and never removes/renames the original
+    "action_is_pad" key -- it only ADDS the alias forward() actually reads,
+    mutating the in-memory batch dict for this training process only."""
+    if "action_is_pad" in batch and "actions_id_pad" not in batch:
+        batch["actions_id_pad"] = batch["action_is_pad"]
+    return batch
+
 
 @dataclass
 class TrainingConfig:
@@ -46,6 +90,51 @@ class TrainingConfig:
     steps: int = 800
     batch_size: int = 8
     learning_rate: float = 1e-5
+    # None preserves SmolVLA's existing chunk_size/n_action_steps defaults (50/50) --
+    # see resolve_action_horizon(). Never affects normalization, dataset, split
+    # selection, learning rate, or optimizer behavior.
+    chunk_size: Optional[int] = None
+    n_action_steps: Optional[int] = None
+    # Diagnostic-only, default False: when set, train() additionally computes and records a
+    # per-action-dimension loss breakdown (see compute_action_dim_losses()) and writes
+    # training_loss_by_action_dim.csv. Never affects the gradient/optimizer step actually used
+    # for training -- it is a second, no_grad-only forward pass purely for observability.
+    log_action_dim_loss: bool = False
+    # Diagnostic-confirmed fix (see docs/vla.md's continuous-action-fitting investigation,
+    # and compute_masked_action_dim_loss()'s docstring): default False preserves the exact
+    # historical training loss (policy.forward()'s own mean over all max_action_dim=32
+    # dims). When True, the actual loss used for backward() excludes padded action
+    # dimensions from the average entirely, using only the real action width from
+    # policy/dataset metadata -- never hardcoded.
+    mask_padded_action_dims: bool = False
+    # "legacy" (default) preserves the exact historical optimizer this module has always used:
+    # plain torch.optim.AdamW(policy.parameters(), lr=learning_rate) with torch's own defaults
+    # for everything else (betas=(0.9, 0.999), eps=1e-8, weight_decay=0.01) and no gradient
+    # clipping. "smolvla" instead builds AdamW from SmolVLAConfig.get_optimizer_preset()'s own
+    # betas/eps/weight_decay and applies its grad_clip_norm each step -- `learning_rate` still
+    # controls the actual lr used either way (the preset's own lr default is not used), so a
+    # second tiny experiment can compare optimizer HYPERPARAMETERS alone, holding lr fixed at
+    # whatever the caller passes (e.g. 1e-4 for the official SmolVLA default). Never touches the
+    # LR scheduler -- both presets train at a flat lr.
+    optimizer_preset: str = "legacy"
+    # Diagnostic-only, default None (preserves exact historical behavior: a single
+    # checkpoint saved to output_dir/checkpoint after the final step). When set, ALSO
+    # saves a full policy+preprocessor+postprocessor checkpoint to
+    # output_dir/checkpoint_step_<N> immediately after completing step N, for each N in
+    # this tuple -- lets a caller evaluate learning-curve progress at intermediate steps
+    # without needing true optimizer/scheduler-state resume (which this module does not
+    # implement -- see train()'s docstring note on weights-only vs. true resume).
+    checkpoint_steps: Optional[tuple[int, ...]] = None
+
+    def __post_init__(self) -> None:
+        resolve_action_horizon(self.chunk_size, self.n_action_steps)
+        if self.optimizer_preset not in ("legacy", "smolvla"):
+            raise ValueError(f"optimizer_preset must be 'legacy' or 'smolvla', got {self.optimizer_preset!r}")
+        if self.checkpoint_steps is not None:
+            if any(s < 1 or s > self.steps for s in self.checkpoint_steps):
+                raise ValueError(
+                    f"checkpoint_steps must each be in [1, steps={self.steps}], got {self.checkpoint_steps}"
+                )
 
 
 @dataclass
@@ -65,9 +154,14 @@ class TrainingSummary:
     peak_gpu_memory_mb: Optional[float] = None
     duration_s: Optional[float] = None
     checkpoint_dir: Optional[str] = None
+    # {step: checkpoint_dir} for each config.checkpoint_steps entry that was reached;
+    # empty when checkpoint_steps was None (default historical behavior).
+    intermediate_checkpoint_dirs: dict = field(default_factory=dict)
     dataset_repo_id: Optional[str] = None
     dataset_metadata: Optional[dict] = None
     seed: Optional[int] = None
+    chunk_size: Optional[int] = None
+    n_action_steps: Optional[int] = None
     errors: list = field(default_factory=list)
 
     @property
@@ -118,6 +212,165 @@ def validate_training_dataset_metadata(dataset_metadata: dict) -> tuple[str, tup
             f"expected action_fields={list(expected)}"
         )
     return schema_version, actual
+
+
+def compute_action_horizon_diagnostics(ds_meta, train_indices: list[int], action_delta_indices: list[int]) -> dict:
+    """How many of a sample's chunk_size future actions are real (not
+    clamped/padded past the episode end), computed analytically from each
+    train-split episode's [dataset_from_index, dataset_to_index) bounds --
+    the same formula LeRobotDataset._get_query_indices() itself uses, so this
+    never needs to call __getitem__ (no image decoding) to get exact counts.
+    Scoped to the TRAIN split only, per spec. Never fails training merely
+    because some samples are padded -- this is purely descriptive."""
+    chunk_size = len(action_delta_indices)
+    valid_counts: list[int] = []
+    for ep_idx in train_indices:
+        ep = ds_meta.episodes[ep_idx]
+        ep_start, ep_end = ep["dataset_from_index"], ep["dataset_to_index"]
+        for abs_idx in range(ep_start, ep_end):
+            valid_counts.append(sum(1 for delta in action_delta_indices if ep_start <= abs_idx + delta < ep_end))
+
+    if not valid_counts:
+        return {
+            "chunk_size": chunk_size, "total_samples": 0, "mean_valid_actions": None,
+            "median_valid_actions": None, "pct_all_valid": None, "pct_ge_5_valid": None,
+            "pct_lt_5_valid": None, "pct_only_1_valid": None,
+        }
+
+    n = len(valid_counts)
+    return {
+        "chunk_size": chunk_size,
+        "total_samples": n,
+        "mean_valid_actions": statistics.mean(valid_counts),
+        "median_valid_actions": statistics.median(valid_counts),
+        "pct_all_valid": sum(1 for v in valid_counts if v >= chunk_size) / n * 100,
+        "pct_ge_5_valid": sum(1 for v in valid_counts if v >= 5) / n * 100,
+        "pct_lt_5_valid": sum(1 for v in valid_counts if v < 5) / n * 100,
+        "pct_only_1_valid": sum(1 for v in valid_counts if v == 1) / n * 100,
+    }
+
+
+def compute_action_dim_losses(policy, batch: dict) -> dict:
+    """Diagnostic-only per-action-dimension loss breakdown (dim 0 =
+    linear_velocity_mps, dim 1 = angular_velocity_radps).
+
+    SmolVLAPolicy.forward() computes exactly this per-position loss tensor
+    internally, but only ever returns it after a final `.mean()` across
+    BOTH the time and action-dimension axes together -- the per-dimension
+    detail is discarded before forward() returns anything. Rather than
+    forking/copying forward() into this repo to get at that tensor, this
+    calls the policy's own already-public prepare_images/prepare_state/
+    prepare_action helpers (unmodified) plus policy.model.forward() (the
+    inner flow-matching submodule) directly, and mirrors ONLY the same
+    3-line padding-mask-then-truncate snippet forward() itself uses right
+    before its final mean (see apply_action_padding_mask_alias()'s
+    docstring for the exact upstream lerobot==0.4.4 key this depends on).
+    Everything else forward() does (image/state/action preparation) is
+    delegated to the policy's own methods, never reimplemented.
+
+    Run this under torch.no_grad() -- it is a second forward pass for
+    observability only and must never contribute to gradients."""
+    from lerobot.policies.smolvla.modeling_smolvla import ACTION, OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
+
+    images, img_masks = policy.prepare_images(batch)
+    state = policy.prepare_state(batch)
+    lang_tokens = batch[OBS_LANGUAGE_TOKENS]
+    lang_masks = batch[OBS_LANGUAGE_ATTENTION_MASK]
+    actions = policy.prepare_action(batch)
+    actions_is_pad = batch.get("actions_id_pad")
+
+    losses = policy.model.forward(images, img_masks, lang_tokens, lang_masks, state, actions, None, None)
+    if actions_is_pad is not None:
+        losses = losses * (~actions_is_pad).unsqueeze(-1)
+    losses = losses[:, :, : policy.config.max_action_dim]
+
+    return {
+        "total_loss": losses.mean().item(),
+        "linear_loss": losses[:, :, 0].mean().item(),
+        "angular_loss": losses[:, :, 1].mean().item(),
+    }
+
+
+ACTION_DIM_LOSS_LOG_FIELDS = ("step", "total_loss", "linear_loss", "angular_loss")
+
+
+def compute_full_action_dim_losses(policy, batch: dict):
+    """Returns SmolVLAPolicy.forward()'s own per-position loss tensor with
+    ONLY the time-padding mask applied -- deliberately NOT truncated by
+    action dimension -- so a caller can inspect every one of
+    policy.config.max_action_dim (32) dimensions, including the ones beyond
+    the rover's real action width (policy.config.action_feature.shape[0] ==
+    2), rather than assuming from source alone whether they contribute.
+
+    Mirrors the same prepare_images/prepare_state/prepare_action +
+    policy.model.forward() + time-mask sequence forward() and
+    compute_action_dim_losses() both use -- never forks SmolVLAPolicy.forward().
+
+    Call under torch.no_grad() for read-only inspection (Part 1's shape/
+    per-dimension-loss report); call with grad enabled (a fresh call, no
+    no_grad) to test gradient flow into policy.model.action_out_proj (Part 2)."""
+    from lerobot.policies.smolvla.modeling_smolvla import OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
+
+    images, img_masks = policy.prepare_images(batch)
+    state = policy.prepare_state(batch)
+    lang_tokens = batch[OBS_LANGUAGE_TOKENS]
+    lang_masks = batch[OBS_LANGUAGE_ATTENTION_MASK]
+    actions = policy.prepare_action(batch)
+    actions_is_pad = batch.get("actions_id_pad")
+
+    losses = policy.model.forward(images, img_masks, lang_tokens, lang_masks, state, actions, None, None)
+    if actions_is_pad is not None:
+        losses = losses * (~actions_is_pad).unsqueeze(-1)
+    return losses  # (batch, chunk_size, max_action_dim) -- NOT truncated by action dim
+
+
+def per_dimension_loss_means(losses) -> list[float]:
+    """Mean loss per action dimension (over the batch and time axes). Pure
+    tensor reduction with no policy/model dependency -- testable with a
+    plain CPU tensor, no GPU or real SmolVLA model required."""
+    return losses.mean(dim=(0, 1)).detach().cpu().tolist()
+
+
+def classify_action_dim_participation(per_dim_means: list[float], real_action_dim: int, epsilon: float = 1e-6) -> dict:
+    """Part 1's explicit verdict: do action dimensions >= real_action_dim
+    (padding -- see pad_vector() in modeling_smolvla.py, which zero-pads at
+    the END of the last dimension) contribute to the scalar loss
+    SmolVLAPolicy.forward() actually returns. `epsilon` only absorbs
+    ordinary floating-point noise, never a real loss contribution."""
+    real = per_dim_means[:real_action_dim]
+    padded = per_dim_means[real_action_dim:]
+    real_sum = sum(real)
+    padded_sum = sum(padded)
+    total = real_sum + padded_sum
+    verdict = "PADDED ACTION DIMS CONTRIBUTE TO LOSS" if padded_sum > epsilon else "ONLY REAL ACTION DIMS CONTRIBUTE"
+    return {
+        "verdict": verdict,
+        "real_action_dim": real_action_dim,
+        "num_padded_dims": len(padded),
+        "real_dims_loss_sum": real_sum,
+        "padded_dims_loss_sum": padded_sum,
+        "real_dims_fraction_of_total": (real_sum / total) if total else None,
+        "padded_dims_fraction_of_total": (padded_sum / total) if total else None,
+    }
+
+
+def compute_masked_action_dim_loss(policy, batch: dict):
+    """Part 3's minimal local compatibility fix, only used when
+    TrainingConfig.mask_padded_action_dims=True: identical to
+    compute_full_action_dim_losses() except the mean is taken only over the
+    real action width -- read from policy/dataset metadata via
+    policy.config.action_feature.shape[0], never hardcoded to 2 -- which
+    EXCLUDES padded action dimensions from the average entirely (rather than
+    merely zeroing them and still dividing by all max_action_dim slots).
+    Time-padding masking (actions_id_pad) is preserved exactly as it already
+    is in compute_full_action_dim_losses()/forward(), so the effective loss
+    masks BOTH invalid future timesteps AND invalid padded action
+    dimensions. Must be called with grad enabled -- this IS the training
+    loss when the flag is on, not a diagnostic/no_grad call."""
+    real_action_dim = policy.config.action_feature.shape[0]
+    losses = compute_full_action_dim_losses(policy, batch)
+    losses = losses[:, :, :real_action_dim]
+    return losses.mean()
 
 
 def _set_seed(seed: int) -> None:
@@ -177,7 +430,16 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         summary.errors.append(device_reason)
 
     ds_meta = LeRobotDatasetMetadata(repo_id, root=config.dataset_root)
-    cfg = SmolVLAConfig(pretrained_path=config.pretrained, device=str(device))
+    effective_chunk_size, effective_n_action_steps = resolve_action_horizon(config.chunk_size, config.n_action_steps)
+    horizon_s = effective_chunk_size / ds_meta.fps
+    print(f"chunk_size={effective_chunk_size}  n_action_steps={effective_n_action_steps}  "
+          f"fps={ds_meta.fps}  effective horizon={horizon_s:.2f}s")
+    summary.chunk_size = effective_chunk_size
+    summary.n_action_steps = effective_n_action_steps
+    cfg = SmolVLAConfig(
+        pretrained_path=config.pretrained, device=str(device),
+        chunk_size=effective_chunk_size, n_action_steps=effective_n_action_steps,
+    )
     try:
         policy = make_policy(cfg, ds_meta=ds_meta)
     except Exception as exc:  # noqa: BLE001
@@ -223,6 +485,20 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     summary.train_episode_count = len(train_indices)
     summary.train_frame_count = dataset.num_frames
 
+    horizon_diagnostics = compute_action_horizon_diagnostics(ds_meta, train_indices, dataset.delta_indices["action"])
+    print(
+        f"Action horizon diagnostics (train split, chunk_size={horizon_diagnostics['chunk_size']}): "
+        f"mean_valid={horizon_diagnostics['mean_valid_actions']:.1f} "
+        f"median_valid={horizon_diagnostics['median_valid_actions']:.1f} "
+        f"%all_valid={horizon_diagnostics['pct_all_valid']:.1f}% "
+        f"%>=5_valid={horizon_diagnostics['pct_ge_5_valid']:.1f}% "
+        f"%<5_valid={horizon_diagnostics['pct_lt_5_valid']:.1f}% "
+        f"%only_1_valid={horizon_diagnostics['pct_only_1_valid']:.1f}%"
+    )
+    (output_dir / "action_horizon_diagnostics.json").write_text(
+        json.dumps(horizon_diagnostics, indent=2) + "\n", encoding="utf-8",
+    )
+
     generator = torch.Generator().manual_seed(config.seed)
     dataloader = torch.utils.data.DataLoader(
         dataset,
@@ -247,9 +523,26 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         for k, v in batch.items():
             if hasattr(v, "to"):
                 batch[k] = v.to(device, non_blocking=True)
-        return preprocessor(batch)
+        batch = preprocessor(batch)
+        # See apply_action_padding_mask_alias()'s docstring for the exact lerobot==0.4.4
+        # key mismatch this works around. "action_is_pad" survives preprocessor() --
+        # PolicyProcessorPipeline's complementary-data extraction keeps any "*_is_pad"
+        # key unchanged (lerobot/processor/converters.py's _extract_complementary_data) --
+        # so aliasing it here, right before policy.forward() sees the batch, is safe.
+        return apply_action_padding_mask_alias(batch)
 
-    optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)
+    grad_clip_norm: Optional[float] = None
+    if config.optimizer_preset == "smolvla":
+        preset = cfg.get_optimizer_preset()
+        optimizer = torch.optim.AdamW(
+            policy.parameters(), lr=config.learning_rate,
+            betas=preset.betas, eps=preset.eps, weight_decay=preset.weight_decay,
+        )
+        grad_clip_norm = preset.grad_clip_norm
+        print(f"Optimizer preset: smolvla (betas={preset.betas} eps={preset.eps} "
+              f"weight_decay={preset.weight_decay} grad_clip_norm={preset.grad_clip_norm}, lr={config.learning_rate})")
+    else:
+        optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)
 
     losses: list[float] = []
     batch_latencies_ms: list[float] = []
@@ -257,6 +550,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     total_latencies_ms: list[float] = []
     t_start = time.time()
     training_log_path = output_dir / "training_log.csv"
+    action_dim_loss_rows: list[dict] = []
     try:
         # The `with` on tqdm guarantees progress.close() runs even if the loop raises --
         # tqdm never swallows or alters an exception, and checkpoint saving below is
@@ -270,12 +564,17 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
                 batch_latency_ms = (time.time() - iter_start) * 1000
 
                 t0 = time.time()
-                loss, _ = policy.forward(batch)
+                if config.mask_padded_action_dims:
+                    loss = compute_masked_action_dim_loss(policy, batch)
+                else:
+                    loss, _ = policy.forward(batch)
                 loss_value = loss.item()
                 if not math.isfinite(loss_value):
                     raise ValueError(f"non-finite loss at step {step}: {loss_value}")
                 optimizer.zero_grad()
                 loss.backward()
+                if grad_clip_norm is not None:
+                    torch.nn.utils.clip_grad_norm_(policy.parameters(), grad_clip_norm)
                 optimizer.step()
                 train_latency_ms = (time.time() - t0) * 1000
 
@@ -288,9 +587,30 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
                 f.write(f"{step},{loss_value},{batch_latency_ms:.2f},{train_latency_ms:.2f},{total_latency_ms:.2f}\n")
                 progress.set_postfix(loss=f"{loss_value:.4f}", batch_ms=f"{batch_latency_ms:.0f}",
                                      train_ms=f"{train_latency_ms:.0f}", total_ms=f"{total_latency_ms:.0f}")
+
+                if config.log_action_dim_loss:
+                    with torch.no_grad():
+                        dim_losses = compute_action_dim_losses(policy, batch)
+                    action_dim_loss_rows.append({"step": step, **dim_losses})
+
+                completed_steps = step + 1
+                if config.checkpoint_steps and completed_steps in config.checkpoint_steps:
+                    intermediate_dir = output_dir / f"checkpoint_step_{completed_steps}"
+                    policy.save_pretrained(intermediate_dir)
+                    policy.config.save_pretrained(intermediate_dir)
+                    preprocessor.save_pretrained(intermediate_dir)
+                    postprocessor.save_pretrained(intermediate_dir)
+                    summary.intermediate_checkpoint_dirs[completed_steps] = str(intermediate_dir)
     except Exception as exc:  # noqa: BLE001
         summary.errors.append(f"training loop failed: {exc}")
         return summary
+
+    if config.log_action_dim_loss:
+        action_dim_loss_path = output_dir / "training_loss_by_action_dim.csv"
+        with action_dim_loss_path.open("w", encoding="utf-8") as f:
+            f.write(",".join(ACTION_DIM_LOSS_LOG_FIELDS) + "\n")
+            for row in action_dim_loss_rows:
+                f.write(f"{row['step']},{row['total_loss']},{row['linear_loss']},{row['angular_loss']}\n")
 
     summary.duration_s = time.time() - t_start
     summary.steps = len(losses)

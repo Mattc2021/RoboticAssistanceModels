@@ -34,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from vla.training import TrainingConfig, train, write_summary
+from vla.training import TrainingConfig, resolve_action_horizon, train, write_summary
 
 
 def main() -> int:
@@ -49,7 +49,29 @@ def main() -> int:
     parser.add_argument("--steps", type=int, default=800)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
+    parser.add_argument("--chunk-size", type=int, default=None,
+                       help="SmolVLA action-chunk size (default: SmolVLA's own default, 50 -- unchanged unless passed)")
+    parser.add_argument("--n-action-steps", type=int, default=None,
+                       help="SmolVLA executed action steps per chunk, must be <= --chunk-size (default: 50 -- unchanged unless passed)")
+    parser.add_argument("--log-action-dim-loss", action="store_true",
+                       help="diagnostic only (default off): also record a per-action-dimension loss "
+                            "breakdown to training_loss_by_action_dim.csv; never affects the gradient step")
+    parser.add_argument("--mask-padded-action-dims", action="store_true",
+                       help="default off (preserves historical behavior): exclude SmolVLA's padded "
+                            "action dimensions (beyond the rover's real 2-D action) from the training "
+                            "loss average entirely, instead of them silently diluting it")
+    parser.add_argument("--optimizer-preset", choices=["legacy", "smolvla"], default="legacy",
+                       help="'legacy' (default): plain AdamW with torch's own defaults, as this module has "
+                            "always used. 'smolvla': AdamW betas/eps/weight_decay + grad clipping from "
+                            "SmolVLAConfig.get_optimizer_preset() -- --learning-rate still sets the actual lr")
+    parser.add_argument("--checkpoint-steps", default=None,
+                       help="comma-separated step counts (e.g. '3000,5000,7500,10000'); also saves a full "
+                            "checkpoint to output_dir/checkpoint_step_<N> right after completing step N, in "
+                            "addition to the usual final checkpoint. Default off (no intermediate saves).")
     args = parser.parse_args()
+    checkpoint_steps = None
+    if args.checkpoint_steps:
+        checkpoint_steps = tuple(sorted(int(s) for s in args.checkpoint_steps.split(",") if s.strip()))
 
     if not args.dataset_root.is_dir():
         print(f"Dataset root not found: {args.dataset_root}")
@@ -58,17 +80,30 @@ def main() -> int:
         print(f"Split manifest not found: {args.splits}")
         return 1
 
+    try:
+        resolve_action_horizon(args.chunk_size, args.n_action_steps)
+    except ValueError as exc:
+        print(f"Invalid action horizon: {exc}")
+        return 1
+
     output = args.output or (ROOT / "outputs" / "vla" / "training" / f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}")
 
     config = TrainingConfig(
         dataset_root=args.dataset_root, splits_path=args.splits, output_dir=output,
         pretrained=args.pretrained, train_split=args.train_split, seed=args.seed,
         steps=args.steps, batch_size=args.batch_size, learning_rate=args.learning_rate,
+        chunk_size=args.chunk_size, n_action_steps=args.n_action_steps,
+        log_action_dim_loss=args.log_action_dim_loss,
+        mask_padded_action_dims=args.mask_padded_action_dims,
+        optimizer_preset=args.optimizer_preset,
+        checkpoint_steps=checkpoint_steps,
     )
 
     print(f"Training on: {args.dataset_root}")
     print(f"Train split: {args.train_split} (from {args.splits})")
     print(f"Steps: {args.steps}   Batch size: {args.batch_size}   Seed: {args.seed}")
+    print(f"Requested chunk_size: {args.chunk_size if args.chunk_size is not None else '(default 50)'}   "
+          f"Requested n_action_steps: {args.n_action_steps if args.n_action_steps is not None else '(default 50)'}")
     print(f"Output: {output}\n")
 
     summary = train(config, repo_id=args.repo_id)
@@ -82,6 +117,7 @@ def main() -> int:
         return 1
 
     print(f"Train episodes: {summary.train_episode_count}   Frames: {summary.train_frame_count}")
+    print(f"Effective chunk_size: {summary.chunk_size}   n_action_steps: {summary.n_action_steps}")
     print(f"Steps completed: {summary.steps}")
     print(f"Loss: {summary.initial_loss:.4f} -> {summary.final_loss:.4f} "
           f"(median of last 10%: {summary.median_loss_last_10pct:.4f})")
@@ -93,6 +129,11 @@ def main() -> int:
         print(f"Peak GPU memory: {summary.peak_gpu_memory_mb:.1f}MB")
     print(f"Duration: {summary.duration_s:.1f}s")
     print(f"Checkpoint: {summary.checkpoint_dir}")
+    if summary.intermediate_checkpoint_dirs:
+        for s, d in sorted(summary.intermediate_checkpoint_dirs.items()):
+            print(f"Intermediate checkpoint (step {s}): {d}")
+    if args.log_action_dim_loss:
+        print(f"Per-action-dimension loss log: {output / 'training_loss_by_action_dim.csv'}")
     print("\nTRAINING PASSED")
     return 0
 

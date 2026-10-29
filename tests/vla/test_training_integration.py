@@ -3,6 +3,7 @@ LeRobot dataset from copies of the synthetic fixture episode, split it, and
 run a handful of real training steps + a checkpoint save/reload. Requires
 GPU/internet/SmolVLA -- run explicitly with `pytest -m vla_integration`.
 """
+import json
 import shutil
 from pathlib import Path
 
@@ -129,6 +130,92 @@ def test_real_training_run_and_checkpoint_reload(tiny_lerobot_dataset, tmp_path)
         assert torch.allclose(recovered, raw_t, atol=1e-4), (raw, normalized, recovered)
 
 
+def test_short_action_horizon_training_and_reload_preserves_chunk_size(tiny_lerobot_dataset, tmp_path):
+    """Real GPU run of the next experiment's exact configuration: chunk_size=10,
+    n_action_steps=10 (vs. the 50/50 default), with the action-padding-mask
+    alias active and action_horizon_diagnostics.json written. Also covers
+    Part 7 item 10: checkpoint save/reload must preserve chunk_size/n_action_steps."""
+    from vla.training import TrainingConfig, train
+
+    dataset_root, splits_path = tiny_lerobot_dataset
+    output_dir = tmp_path / "training_run_short_horizon"
+
+    config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=output_dir,
+        seed=42, steps=4, batch_size=2, learning_rate=1e-5,
+        chunk_size=10, n_action_steps=10,
+    )
+    summary = train(config, repo_id="local/train_integration")
+    assert summary.ok, summary.errors
+    assert summary.chunk_size == 10
+    assert summary.n_action_steps == 10
+
+    # Part 1.2: saved in training_config.yaml and summary.json.
+    training_config_yaml = yaml.safe_load((output_dir / "training_config.yaml").read_text(encoding="utf-8"))
+    assert training_config_yaml["chunk_size"] == 10
+    assert training_config_yaml["n_action_steps"] == 10
+
+    # Part 4: horizon diagnostics written, scoped to chunk_size=10, never failing training
+    # merely because this tiny fixture's short episodes are heavily padded at chunk_size=10.
+    diagnostics_path = output_dir / "action_horizon_diagnostics.json"
+    assert diagnostics_path.is_file()
+    diagnostics = json.loads(diagnostics_path.read_text(encoding="utf-8"))
+    assert diagnostics["chunk_size"] == 10
+    assert diagnostics["total_samples"] > 0
+
+    # Part 7 item 10: fresh-process-style reload preserves chunk_size/n_action_steps.
+    from vla.config import load_vla_config, select_device
+    from vla.policy import reload_policy_for_inference
+
+    vla_config = load_vla_config()
+    device, _ = select_device(vla_config)
+    policy, _, _, _ = reload_policy_for_inference(summary.checkpoint_dir, device)
+    assert policy.config.chunk_size == 10
+    assert policy.config.n_action_steps == 10
+
+
+def test_fixed_noise_evaluation_is_deterministic_on_real_checkpoint(tiny_lerobot_dataset, tmp_path):
+    """Real GPU confirmation of Part 5: same checkpoint + same input + same
+    noise seed must reproduce identical predictions; a different seed need not."""
+    from vla.config import load_vla_config, select_device
+    from vla.evaluation import evaluate_offline
+    from vla.policy import reload_policy_for_inference
+    from vla.training import TrainingConfig, episode_indices_for_split, train
+
+    dataset_root, splits_path = tiny_lerobot_dataset
+    output_dir = tmp_path / "training_run_for_noise_eval"
+    config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=output_dir,
+        seed=42, steps=2, batch_size=2, learning_rate=1e-5,
+    )
+    summary = train(config, repo_id="local/train_integration")
+    assert summary.ok, summary.errors
+
+    vla_config = load_vla_config()
+    device, _ = select_device(vla_config)
+    policy, preprocessor, postprocessor, _ = reload_policy_for_inference(summary.checkpoint_dir, device)
+
+    test_indices = episode_indices_for_split(dataset_root, splits_path, "test")
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    dataset = LeRobotDataset("local/train_integration", root=dataset_root, episodes=test_indices)
+
+    _, rows_a = evaluate_offline(
+        policy, preprocessor, dataset, device, postprocessor=postprocessor, batch_size=4,
+        noise_mode="fixed", noise_seed=123,
+    )
+    _, rows_b = evaluate_offline(
+        policy, preprocessor, dataset, device, postprocessor=postprocessor, batch_size=4,
+        noise_mode="fixed", noise_seed=123,
+    )
+    assert rows_a == rows_b
+
+    _, rows_different_seed = evaluate_offline(
+        policy, preprocessor, dataset, device, postprocessor=postprocessor, batch_size=4,
+        noise_mode="fixed", noise_seed=999,
+    )
+    assert rows_a != rows_different_seed
+
+
 def test_offline_evaluation_on_held_out_split(tiny_lerobot_dataset, tmp_path):
     from vla.config import load_vla_config, select_device
     from vla.evaluation import evaluate_offline
@@ -159,3 +246,36 @@ def test_offline_evaluation_on_held_out_split(tiny_lerobot_dataset, tmp_path):
     assert eval_summary.num_frames == dataset.num_frames
     assert eval_summary.finite_action_rate == 1.0
     assert len(rows) == dataset.num_frames
+
+
+def test_log_action_dim_loss_writes_real_per_dimension_csv(tiny_lerobot_dataset, tmp_path):
+    """Real GPU confirmation that compute_action_dim_losses() wires up correctly
+    against the real SmolVLAPolicy/model (not just the fake-policy fast tests in
+    test_training.py): training_loss_by_action_dim.csv gets one finite row per
+    step, with linear/angular/total losses that are all non-negative floats."""
+    import csv
+
+    from vla.training import ACTION_DIM_LOSS_LOG_FIELDS, TrainingConfig, train
+
+    dataset_root, splits_path = tiny_lerobot_dataset
+    output_dir = tmp_path / "training_run_action_dim_loss"
+    config = TrainingConfig(
+        dataset_root=dataset_root, splits_path=splits_path, output_dir=output_dir,
+        seed=42, steps=3, batch_size=2, learning_rate=1e-5,
+        chunk_size=10, n_action_steps=10, log_action_dim_loss=True,
+    )
+    summary = train(config, repo_id="local/train_integration")
+    assert summary.ok, summary.errors
+
+    csv_path = output_dir / "training_loss_by_action_dim.csv"
+    assert csv_path.is_file()
+    with csv_path.open(encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        assert tuple(reader.fieldnames) == ACTION_DIM_LOSS_LOG_FIELDS
+        rows = list(reader)
+    assert len(rows) == 3
+    for row in rows:
+        total_loss, linear_loss, angular_loss = float(row["total_loss"]), float(row["linear_loss"]), float(row["angular_loss"])
+        assert total_loss >= 0.0
+        assert linear_loss >= 0.0
+        assert angular_loss >= 0.0

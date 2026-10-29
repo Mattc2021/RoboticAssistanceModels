@@ -20,9 +20,12 @@ import json
 import math
 import statistics
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
+
+import numpy as np
 
 STOP_THRESHOLD_MPS = 0.05
 STOP_THRESHOLD_RADPS = 0.05
@@ -62,6 +65,20 @@ class OfflineEvalSummary:
     # must not guess at an association when it's absent (see scripts/plot_vla_history.py).
     checkpoint_dir: Optional[str] = None
     dataset_root: Optional[str] = None
+    # Noise-control provenance (Part 5) -- never affects any metric above by itself;
+    # "fixed" only changes behavior because it's actually passed to predict_action_chunk.
+    noise_mode: Optional[str] = None
+    noise_seed: Optional[int] = None
+    # Multi-sample stochastic evaluation (Part 6) -- None when num_noise_samples=1
+    # (the default), so existing single-sample evaluation runs are unaffected.
+    mean_prediction_std_v: Optional[float] = None
+    mean_prediction_std_omega: Optional[float] = None
+    angular_sign_consistency: Optional[float] = None
+    stop_move_consistency: Optional[float] = None
+    # Evaluation-only ODE integration step-count override (flow-matching inference denoising
+    # steps, SmolVLAConfig.num_steps) -- diagnostic only, never affects training. None means the
+    # checkpoint's own saved config.num_steps was used, unchanged.
+    ode_num_steps: Optional[int] = None
     errors: list = field(default_factory=list)
 
     @property
@@ -148,6 +165,42 @@ def _classify_failure(pred: tuple[float, float], expert: tuple[float, float]) ->
     return None
 
 
+def generate_fixed_noise(batch_size: int, chunk_size: int, max_action_dim: int, device, seed: int):
+    """Deterministic flow-matching noise tensor, shaped exactly as
+    SmolVLAPolicy.sample_actions() expects ((batch_size, chunk_size,
+    max_action_dim) -- see modeling_smolvla.py's own sample_noise() call) and
+    drawn from the same mean=0/std=1 normal distribution, but via a
+    torch.Generator seeded by `seed` so the same (checkpoint, input, seed)
+    always reproduces the same noise, and therefore the same prediction."""
+    import torch
+
+    generator = torch.Generator(device=device).manual_seed(seed)
+    return torch.normal(
+        mean=0.0, std=1.0, size=(batch_size, chunk_size, max_action_dim),
+        generator=generator, device=device, dtype=torch.float32,
+    )
+
+
+def _angular_class(omega: float) -> str:
+    """established convention: positive = left, negative = right (src/vla/schemas.py)."""
+    if omega > TURN_DEADBAND_RADPS:
+        return "left"
+    if omega < -TURN_DEADBAND_RADPS:
+        return "right"
+    return "straight"
+
+
+def _stop_move_class(v: float, omega: float) -> str:
+    return "stop" if _is_stop(v, omega) else "move"
+
+
+def _modal_agreement_fraction(labels: list[str]) -> float:
+    """Fraction of `labels` matching the single most common label."""
+    counts = Counter(labels)
+    modal_count = counts.most_common(1)[0][1]
+    return modal_count / len(labels)
+
+
 def evaluate_offline(
     policy,
     preprocessor,
@@ -158,6 +211,9 @@ def evaluate_offline(
     action_fields: tuple[str, str] = ("linear_velocity_mps", "angular_velocity_radps"),
     schema_version: Optional[str] = None,
     batch_size: int = 16,
+    noise_mode: str = "random",
+    noise_seed: int = 0,
+    num_noise_samples: int = 1,
 ) -> tuple[OfflineEvalSummary, list[dict]]:
     """Evaluate either supported 2-D action schema.
 
@@ -171,6 +227,20 @@ def evaluate_offline(
     be compared against the wrong scale. `postprocessor=None` keeps the
     historical behavior (predictions compared exactly as the policy outputs
     them) for callers whose policy/processor pair never normalizes actions.
+
+    `noise_mode`/`noise_seed` control the single-sample path (num_noise_samples=1,
+    the default): "random" preserves the exact historical behavior (noise=None,
+    a fresh draw every call); "fixed" passes a deterministic noise tensor (see
+    generate_fixed_noise()) so the same checkpoint/input/seed always reproduces
+    the same prediction.
+
+    `num_noise_samples`, when > 1, always draws independent random noise per
+    sample (noise_mode/noise_seed are ignored for this path, since fixed noise
+    repeated N times would just repeat one prediction N times) to estimate the
+    policy's own predictive spread: each observation's final pred_v/pred_omega
+    becomes the MEAN of N stochastic draws (what MAE/agreement metrics use),
+    with the per-draw std recorded alongside. num_noise_samples=1 is fully
+    backward compatible with the pre-existing single-call behavior.
     """
     import torch
 
@@ -180,8 +250,15 @@ def evaluate_offline(
     if action_fields not in (legacy_fields, wheel_fields):
         raise ValueError(f"unsupported action_fields={action_fields!r}")
 
+    if noise_mode not in ("random", "fixed"):
+        raise ValueError(f"unsupported noise_mode={noise_mode!r} (must be 'random' or 'fixed')")
+    if num_noise_samples < 1:
+        raise ValueError(f"num_noise_samples must be >= 1, got {num_noise_samples}")
+
     wheel_mode = action_fields == wheel_fields
-    summary = OfflineEvalSummary(schema_version=schema_version, action_fields=list(action_fields))
+    summary = OfflineEvalSummary(schema_version=schema_version, action_fields=list(action_fields),
+                                  noise_mode=noise_mode, noise_seed=noise_seed,
+                                  ode_num_steps=getattr(getattr(policy, "config", None), "num_steps", None))
     dataloader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=False, drop_last=False)
 
     policy.eval()
@@ -201,6 +278,10 @@ def evaluate_offline(
     prev_pred_by_episode: dict[int, tuple[float, float]] = {}
     smoothness_diffs: list[float] = []
     frame_offset = 0
+    std_v_values: list[float] = []
+    std_omega_values: list[float] = []
+    angular_sign_consistency_fractions: list[float] = []
+    stop_move_consistency_fractions: list[float] = []
 
     with torch.no_grad():
         for batch in dataloader:
@@ -208,16 +289,38 @@ def evaluate_offline(
             episode_indices = batch["episode_index"].numpy()
             gpu_batch = {k: (v.to(device) if hasattr(v, "to") else v) for k, v in batch.items()}
             gpu_batch = preprocessor(gpu_batch)
+            this_batch_size = len(expert_actions)
 
             t0 = time.time()
-            predicted_chunks = policy.predict_action_chunk(gpu_batch)
-            latency_ms = (time.time() - t0) * 1000 / len(expert_actions)
-            predicted_first = predicted_chunks[:, 0, :]
-            if postprocessor is not None:
-                predicted_first = postprocessor(predicted_first)
-            predicted_first = predicted_first.detach().cpu().numpy()
+            if num_noise_samples > 1:
+                # Independent random noise per draw -- noise_mode/noise_seed don't apply here,
+                # since fixed noise repeated N times would just repeat one prediction N times
+                # (see the docstring above).
+                draws = []
+                for _ in range(num_noise_samples):
+                    chunk = policy.predict_action_chunk(dict(gpu_batch))
+                    first = chunk[:, 0, :]
+                    if postprocessor is not None:
+                        first = postprocessor(first)
+                    draws.append(first.detach().cpu().numpy())
+                stacked = np.stack(draws, axis=0)  # [N, batch, action_dim]
+                predicted_first = stacked.mean(axis=0)
+                predicted_std = stacked.std(axis=0)
+            else:
+                noise = None
+                if noise_mode == "fixed":
+                    noise = generate_fixed_noise(this_batch_size, policy.config.chunk_size,
+                                                  policy.config.max_action_dim, device, noise_seed)
+                predicted_chunks = policy.predict_action_chunk(gpu_batch, noise=noise)
+                predicted_first = predicted_chunks[:, 0, :]
+                if postprocessor is not None:
+                    predicted_first = postprocessor(predicted_first)
+                predicted_first = predicted_first.detach().cpu().numpy()
+                predicted_std = None
+                stacked = None
+            latency_ms = (time.time() - t0) * 1000 / this_batch_size
 
-            for i in range(len(expert_actions)):
+            for i in range(this_batch_size):
                 latencies_ms.append(latency_ms)
                 pred = (float(predicted_first[i][0]), float(predicted_first[i][1]))
                 expert = (float(expert_actions[i][0]), float(expert_actions[i][1]))
@@ -230,6 +333,19 @@ def evaluate_offline(
                     "episode_index": episode_index,
                     "failure_category": "",
                 }
+
+                if predicted_std is not None:
+                    row.update({
+                        "mean_pred_v": pred[0], "mean_pred_omega": pred[1],
+                        "std_pred_v": float(predicted_std[i][0]), "std_pred_omega": float(predicted_std[i][1]),
+                    })
+                    std_v_values.append(float(predicted_std[i][0]))
+                    std_omega_values.append(float(predicted_std[i][1]))
+                    angular_labels = [_angular_class(float(stacked[n][i][1])) for n in range(num_noise_samples)]
+                    angular_sign_consistency_fractions.append(_modal_agreement_fraction(angular_labels))
+                    stop_move_labels = [_stop_move_class(float(stacked[n][i][0]), float(stacked[n][i][1]))
+                                        for n in range(num_noise_samples)]
+                    stop_move_consistency_fractions.append(_modal_agreement_fraction(stop_move_labels))
 
                 if wheel_mode:
                     row.update({
@@ -288,6 +404,11 @@ def evaluate_offline(
 
     summary.num_frames = frame_offset
     summary.finite_action_rate = sum(finite_flags) / len(finite_flags) if finite_flags else None
+    if std_v_values:
+        summary.mean_prediction_std_v = statistics.mean(std_v_values)
+        summary.mean_prediction_std_omega = statistics.mean(std_omega_values)
+        summary.angular_sign_consistency = statistics.mean(angular_sign_consistency_fractions)
+        summary.stop_move_consistency = statistics.mean(stop_move_consistency_fractions)
     if errors_0:
         if wheel_mode:
             summary.mae_left_wheel_velocity = statistics.mean(errors_0)
@@ -324,6 +445,7 @@ def write_failure_analysis_csv(per_frame_rows: list[dict], path: Path) -> None:
         "pred_v", "pred_omega", "expert_v", "expert_omega",
         "pred_left_wheel_velocity_mps", "pred_right_wheel_velocity_mps",
         "expert_left_wheel_velocity_mps", "expert_right_wheel_velocity_mps",
+        "mean_pred_v", "mean_pred_omega", "std_pred_v", "std_pred_omega",
     ]
     fieldnames = [key for key in preferred + action_keys if key in keys]
     if "failure_category" in keys:

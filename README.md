@@ -1185,3 +1185,1588 @@ ROS2 graph. This moves preflight closer to READY, and promotion to schema 3.0 (t
 physical rover contract) is unblocked in code -- see `docs/teleop_collection.md`'s "Physical
 ROS2 data path" section for the confirmed vs. still-worth-verifying topic list, and
 `configs/vla.physical_rover.yaml` for schema 3.0's VLA input/output contract.
+
+
+
+----------------------------------------------------------------------------
+
+## VLA Logs
+# Seeing-Eye Rover — VLA Development Log
+
+## 1. Transition from GroundingDINO-Centered Control to VLA
+
+### Background
+
+The original perception pipeline centered on GroundingDINO Tiny for natural-language object grounding. The project had already established:
+
+- RefCOCO-based evaluation.
+- Spatial reranking for phrases such as “left backpack” or “right shoe.”
+- A tracking state machine:
+  - `NO_TARGET`
+  - `ACQUIRING`
+  - `TRACKING`
+  - `VERIFYING`
+  - `LOST`
+  - `REACQUIRING`
+- Periodic GroundingDINO reverification rather than running the detector on every frame.
+- A dataset/promotion pipeline for hard negatives, failures, and successful detections.
+
+This architecture worked well for answering:
+
+> “Which object is the target?”
+
+However, it still required a separate hand-designed control stack to answer:
+
+> “How should the rover move toward the target?”
+
+The project therefore moved toward a Vision-Language-Action model so that camera observations, rover state, and natural-language instructions could feed a learned motion policy.
+
+---
+
+## 2. Selection of SmolVLA
+
+### Decision
+
+SmolVLA was selected as the VLA architecture rather than building a custom policy or using a substantially larger VLA such as OpenVLA.
+
+### Rationale
+
+SmolVLA offered several advantages for the project:
+
+- Approximately 450M parameters.
+- Integration with the LeRobot ecosystem.
+- Feasible training on the RTX 3090 Ti workstation.
+- Potential deployment on the Jetson Orin Nano.
+- Language, vision, state, and action support in one policy.
+- Existing pretrained weights that could be fine-tuned rather than training a VLA from scratch.
+
+The project retained its own `RoverEpisode` representation as the canonical data format and used LeRobot primarily as a training/inference integration layer.
+
+### Hardware strategy
+
+Training remained on:
+
+- Windows workstation
+- NVIDIA RTX 3090 Ti
+
+Deployment target:
+
+- Jetson Orin Nano
+
+The Jetson was treated as an inference platform rather than a training platform.
+
+---
+
+# 3. Initial VLA Action Contract
+
+The initial physical-rover VLA contract was defined as:
+
+### Inputs
+
+- Front-left RGB camera
+- Left wheel velocity
+- Right wheel velocity
+- Natural-language instruction
+
+### State
+
+```text
+left_velocity_turns_s
+right_velocity_turns_s
+```
+
+### Actions
+
+```text
+linear_velocity_mps
+angular_velocity_radps
+```
+
+This became Schema 3.0.
+
+The design intentionally avoided feeding fabricated pose information such as:
+
+```text
+x
+y
+yaw
+```
+
+because those quantities were not directly available from the physical rover.
+
+The goal was:
+
+```text
+camera + wheel state + language
+                ↓
+             SmolVLA
+                ↓
+           [v, omega]
+```
+
+---
+
+# 4. Physical Rover Data Collection
+
+A ROS-based teleoperation recorder was developed.
+
+### Relevant inputs
+
+Camera:
+
+```text
+/camera/left/image_raw
+/camera/right/image_raw
+```
+
+Operator command:
+
+```text
+/cmd_vel_joy
+```
+
+Wheel telemetry:
+
+```text
+/odrive/left/velocity
+/odrive/right/velocity
+```
+
+plus encoder count and position telemetry.
+
+The first physical collection effort produced successful and unsuccessful episodes involving tasks such as locating and approaching a shoe.
+
+---
+
+# 5. Command/Camera Alignment Problem
+
+### Problem
+
+Early dataset generation discarded a large number of camera frames because joystick commands and camera observations did not have identical timestamps.
+
+The original matching strategy was too strict.
+
+### Decision
+
+Command alignment was changed to bounded sample-and-hold behavior.
+
+For each camera frame:
+
+```text
+use the most recent command
+whose timestamp <= frame timestamp
+```
+
+with a maximum age of:
+
+```text
+150 ms
+```
+
+Important constraints:
+
+- Never use a future command.
+- Never hold a command indefinitely.
+- Never fabricate a zero command when no valid command exists.
+
+### Result
+
+The alignment change recovered a substantial number of usable training frames.
+
+The first shoe collection contained:
+
+```text
+13 episodes
+7 successes
+5 failures
+1 abort
+```
+
+The successful demonstrations became the initial behavior-cloning dataset.
+
+---
+
+# 6. Success-Only Behavior Cloning Dataset
+
+For the first SmolVLA imitation-learning experiments, only successful demonstrations were used for training.
+
+Failures were retained for:
+
+- analysis
+- future hard-negative work
+- debugging
+
+but were not treated as expert actions.
+
+A dedicated success-only builder was created.
+
+The resulting Schema 3.0 dataset contained:
+
+```text
+camera:
+    front_left
+
+state:
+    left_velocity_turns_s
+    right_velocity_turns_s
+
+action:
+    linear_velocity_mps
+    angular_velocity_radps
+
+fps:
+    10
+```
+
+---
+
+# 7. First Train / Validation / Test Split
+
+The first dataset contained seven successful episodes.
+
+It was split:
+
+```text
+5 train
+1 validation
+1 test
+```
+
+The objective at this stage was not to build a deployable checkpoint.
+
+The objective was to prove the complete lifecycle:
+
+```text
+RoverEpisode
+    ↓
+LeRobot dataset
+    ↓
+SmolVLA
+    ↓
+training
+    ↓
+checkpoint
+    ↓
+reload
+    ↓
+offline evaluation
+```
+
+---
+
+# 8. First 100-Step SmolVLA Smoke Test
+
+The first real rover SmolVLA run used:
+
+```text
+100 steps
+batch size 2
+learning rate 1e-5
+```
+
+### Result
+
+Training completed successfully.
+
+Approximate evaluation:
+
+```text
+linear MAE:          1.23
+angular MAE:         1.25
+turn agreement:      0.29
+motion agreement:    0.65
+stop accuracy:       0
+```
+
+### Interpretation
+
+This checkpoint was not useful for rover control.
+
+However, the experiment successfully proved that:
+
+- the custom dataset could be loaded
+- the model could train
+- the checkpoint could be saved
+- the checkpoint could be reloaded
+- offline evaluation could be executed
+
+This was an infrastructure milestone.
+
+---
+
+# 9. 800-Step Training Experiment
+
+The next experiment increased training to:
+
+```text
+800 steps
+batch size 4
+```
+
+### Improvements
+
+The checkpoint improved substantially on:
+
+- linear velocity MAE
+- overall action magnitude
+- smoothness
+
+Approximate results:
+
+```text
+linear MAE:       0.42
+angular MAE:      1.01
+turn agreement:   0.27
+stop accuracy:    0
+```
+
+### Observation
+
+Linear motion was improving, but angular control and stopping were not.
+
+The model appeared increasingly competent at reproducing speed magnitude while still failing at:
+
+```text
+left vs right
+straight vs turning
+moving vs stopping
+```
+
+---
+
+# 10. Larger Physical Dataset
+
+Additional demonstrations were collected.
+
+The successful dataset increased from:
+
+```text
+7 episodes
+```
+
+to:
+
+```text
+25 successful episodes
+```
+
+A larger dataset was generated:
+
+```text
+full_episode_v1_success
+```
+
+The initial split used:
+
+```text
+20 train
+2 validation
+3 test
+```
+
+---
+
+# 11. First 25-Episode Training Result
+
+An 800-step run was performed on the larger dataset.
+
+### Important discovery
+
+Although there was more data, the new model did not clearly outperform the smaller-dataset model.
+
+A major reason was identified:
+
+The old model had seen the equivalent of roughly:
+
+```text
+~15 dataset passes
+```
+
+while the new larger dataset had only received approximately:
+
+```text
+~3 dataset passes
+```
+
+Therefore a fixed number of training steps was not an equivalent comparison.
+
+A longer training run was planned.
+
+---
+
+# 12. Action Distribution Investigation
+
+Failure analysis showed severe steering problems.
+
+A diagnostic was created to examine:
+
+```text
+reverse
+stop
+forward
+
+right
+straight
+left
+```
+
+distributions.
+
+### Important finding
+
+The training set itself was reasonably balanced angularly.
+
+Training angular distribution was approximately:
+
+```text
+right:     29%
+straight:  39%
+left:      32%
+```
+
+The test split, however, was significantly skewed:
+
+```text
+right:     52%
+straight:  35%
+left:      14%
+```
+
+It was also much more stop-heavy than the training set.
+
+### Decision
+
+The poor angular result could not fairly be evaluated using this test split.
+
+A stratified episode-level split generator was created.
+
+---
+
+# 13. Stratified Episode Split
+
+The new split optimized episode assignment so train, validation, and test had similar action distributions.
+
+Final split:
+
+```text
+20 train
+2 validation
+3 test
+```
+
+The new train distribution differed from the overall dataset by approximately one percentage point or less for most categories.
+
+The test distribution also became much more representative.
+
+This removed test-distribution bias as a major confounding factor.
+
+---
+
+# 14. 2500-Step Stratified Training
+
+A longer run was then performed:
+
+```text
+2500 steps
+batch size 4
+learning rate 1e-5
+```
+
+### Result
+
+Despite the improved split and longer training:
+
+```text
+wrong-turn failures remained high
+stop performance remained very poor
+```
+
+This demonstrated that the steering problem was not explained solely by:
+
+- too little training
+- a bad train/test split
+- simple left/right class imbalance
+
+---
+
+# 15. Predicted-vs-Expert Diagnostic
+
+A new diagnostic compared expert and predicted actions directly.
+
+### Results
+
+The model showed:
+
+```text
+angular correlation ≈ 0.03
+linear correlation  ≈ 0.42
+```
+
+Angular classification was poor.
+
+The model almost never predicted straight motion.
+
+Stop behavior had effectively collapsed.
+
+Typical result:
+
+```text
+expert stop -> predicted stop:   0
+expert stop -> predicted moving: 42
+```
+
+Predictions were heavily biased toward positive angular velocity.
+
+---
+
+# 16. Normalization Bug Investigation
+
+The checkpoint contained normalization metadata with names such as:
+
+```text
+so100
+so100-blue
+so100-red
+```
+
+while the rover dataset was:
+
+```text
+rover/full_episode_v1_success
+```
+
+This triggered a detailed investigation.
+
+### Root cause
+
+The LeRobot processor factory behaved differently when a pretrained path was supplied.
+
+Although rover dataset statistics were passed into:
+
+```text
+make_pre_post_processors(...)
+```
+
+the pretrained processor-loading path ignored those statistics unless explicit processor overrides were supplied.
+
+The SO100 statistics were keyed using source dataset names, while the rover pipeline looked for:
+
+```text
+action
+observation.state
+```
+
+### Actual behavior
+
+The rover actions were not normalized using SO100 statistics.
+
+Instead, normalization silently became an identity transformation.
+
+Example:
+
+```text
+raw:
+[-0.3, 1.0]
+
+normalized before fix:
+[-0.3, 1.0]
+```
+
+### Rover statistics
+
+Approximate rover action statistics:
+
+```text
+mean:
+[-0.269, 0.011]
+
+std:
+[0.287, 0.962]
+```
+
+These were dramatically different from SmolVLA's original manipulation-action statistics.
+
+### Fix
+
+Explicit preprocessor and postprocessor overrides were added so rover-specific statistics became active.
+
+A round-trip test was added:
+
+```text
+raw
+ ↓
+normalize
+ ↓
+unnormalize
+ ↓
+raw
+```
+
+All representative rover actions round-tripped correctly.
+
+### Decision
+
+All checkpoints trained before this fix were considered unreliable for judging final policy quality.
+
+---
+
+# 17. Normalization-Fixed 2500-Step Run
+
+A new 2500-step checkpoint was trained with correct rover normalization.
+
+### Result
+
+Linear performance improved:
+
+```text
+linear MAE ≈ 0.17
+```
+
+and overshoot errors decreased.
+
+However:
+
+```text
+turn agreement ≈ 0.32
+stop accuracy ≈ 0.10
+```
+
+Angular control remained poor.
+
+### Conclusion
+
+Normalization was a real bug, but it was not the only problem.
+
+---
+
+# 18. Action Chunk Investigation
+
+SmolVLA's default action configuration was examined.
+
+Default:
+
+```text
+chunk_size = 50
+n_action_steps = 50
+```
+
+At:
+
+```text
+10 Hz
+```
+
+this meant the model was learning:
+
+```text
+5 seconds of future actions
+```
+
+from a single current observation.
+
+This was considered excessive for the rover.
+
+---
+
+# 19. Action Padding Bug
+
+The LeRobot dataset produced the padding mask:
+
+```text
+action_is_pad
+```
+
+SmolVLA 0.4.4 expected:
+
+```text
+actions_id_pad
+```
+
+As a result, padding was never masked.
+
+### Dataset statistics with chunk size 50
+
+Approximate:
+
+```text
+mean valid actions:       28.9 / 50
+full valid chunks:        20.5%
+samples with <10 valid:   15.8%
+```
+
+Therefore a large amount of padded/clamped end-of-episode data was receiving full training loss.
+
+### Fix
+
+A compatibility alias was inserted immediately before `policy.forward()`:
+
+```python
+if "action_is_pad" in batch and "actions_id_pad" not in batch:
+    batch["actions_id_pad"] = batch["action_is_pad"]
+```
+
+The original key remained intact.
+
+Unit tests verified that padded timesteps contributed zero effective loss.
+
+---
+
+# 20. Shorter Action Horizon
+
+The action horizon was reduced from:
+
+```text
+50 actions / 5 seconds
+```
+
+to:
+
+```text
+10 actions / 1 second
+```
+
+Configuration:
+
+```text
+chunk_size = 10
+n_action_steps = 10
+```
+
+### Dataset statistics
+
+This significantly reduced padding:
+
+```text
+mean valid:        9.2 / 10
+median valid:      10
+full valid chunks: 84.4%
+>=5 valid:         93.1%
+<5 valid:           6.9%
+```
+
+This was considered a much more appropriate control horizon for the rover.
+
+---
+
+# 21. Inference Stochasticity Investigation
+
+SmolVLA uses flow matching.
+
+`predict_action_chunk()` begins from random Gaussian noise unless explicit noise is supplied.
+
+Repeated evaluation of identical observations revealed substantial variability.
+
+Initial measurements showed approximately:
+
+```text
+std(v):      0.33
+std(omega):  0.93
+```
+
+Repeated draws could cross:
+
+```text
+left / right
+stop / move
+```
+
+boundaries.
+
+### Fixed-noise experiment
+
+Providing identical explicit noise produced deterministic predictions.
+
+Therefore:
+
+- the model itself was deterministic for fixed noise
+- much of repeated inference variability came from the intended flow-matching sampling process
+
+Evaluation was extended to support:
+
+```text
+--noise-mode fixed
+--noise-seed
+--num-noise-samples
+```
+
+---
+
+# 22. Chunk-10 2500-Step Production Experiment
+
+Training:
+
+```text
+2500 steps
+chunk_size 10
+n_action_steps 10
+correct normalization
+correct time-padding mask
+```
+
+### Fixed-noise results
+
+Approximate:
+
+```text
+linear MAE:          0.155
+angular MAE:         0.898
+turn agreement:      0.324
+motion agreement:    0.694
+stop accuracy:       0.048
+reverse accuracy:    0.951
+```
+
+### 30-sample averaged result
+
+Approximate:
+
+```text
+linear MAE:          0.115
+angular MAE:         0.798
+turn agreement:      0.306
+motion agreement:    0.728
+stop accuracy:       0.048
+```
+
+Averaging multiple stochastic predictions improved smoothness and linear accuracy but did not solve steering or stopping.
+
+### Conclusion
+
+The long action horizon and padding bug were genuine issues but were not the primary reason the policy could not reproduce angular behavior.
+
+---
+
+# 23. Train-vs-Test Evaluation
+
+The chunk-10 checkpoint was evaluated on both its training episodes and held-out test episodes.
+
+### Results
+
+Training:
+
+```text
+linear MAE:          0.157
+angular MAE:         0.767
+turn agreement:      0.417
+stop accuracy:       0.027
+corr(v):             0.708
+corr(omega):         0.267
+```
+
+Test:
+
+```text
+linear MAE:          0.155
+angular MAE:         0.898
+turn agreement:      0.324
+stop accuracy:       0.048
+corr(v):             0.680
+corr(omega):        -0.003
+```
+
+### Decision
+
+The model performed poorly even on the training data.
+
+Therefore the primary issue was classified as:
+
+```text
+TRAIN BAD + TEST BAD
+```
+
+rather than:
+
+```text
+TRAIN GOOD + TEST BAD
+```
+
+This strongly suggested:
+
+- fitting
+- training configuration
+- action representation
+- inference reconstruction
+
+rather than simply insufficient generalization.
+
+---
+
+# 24. Two-Episode Memorization Test
+
+To isolate the training pipeline, two relatively balanced episodes were selected:
+
+```text
+session_20261025_153222_ep006
+session_20261025_153222_ep012
+```
+
+The model was deliberately trained and evaluated on the same data.
+
+This was not intended as a usable checkpoint.
+
+Its purpose was:
+
+> Can SmolVLA memorize 94 frames?
+
+### Initial result
+
+3000 steps:
+
+```text
+linear MAE:          0.107
+angular MAE:         0.660
+turn agreement:      0.511
+stop accuracy:       0.135
+corr(omega):         0.600
+```
+
+The strict memorization test failed.
+
+This showed that adding more demonstrations alone was unlikely to fix the current problem.
+
+---
+
+# 25. Stop Failure Investigation
+
+The memorization checkpoint's stop frames were analyzed separately.
+
+On expert-stop frames:
+
+```text
+predicted |v| median ≈ 0.043
+predicted |omega| median ≈ 0.251
+```
+
+### Finding
+
+Linear velocity was already close to stopping.
+
+The main reason the action failed the stop condition was residual angular velocity.
+
+Therefore the remaining failure was increasingly localized to:
+
+```text
+angular velocity near zero
+```
+
+rather than the entire action vector.
+
+---
+
+# 26. Padded Action Dimension Investigation
+
+A second form of padding was then discovered.
+
+The rover action is:
+
+```text
+[v, omega]
+```
+
+with dimension:
+
+```text
+2
+```
+
+SmolVLA internally pads actions to:
+
+```text
+max_action_dim = 32
+```
+
+A real batch showed:
+
+```text
+input action:       [4, 10, 2]
+prepared action:    [4, 10, 32]
+raw loss:           [4, 10, 32]
+```
+
+### Finding
+
+Dimensions:
+
+```text
+2–31
+```
+
+were still contributing to the training objective.
+
+They represented artificial zero-padding rather than real rover actions.
+
+Measured contribution:
+
+```text
+real dimensions 0–1:   95.25%
+padded dimensions:       4.75%
+```
+
+Gradient testing confirmed those fake dimensions propagated gradients into:
+
+```text
+action_out_proj
+```
+
+### Interpretation
+
+This was a real training defect, although not large enough to explain the entire failure.
+
+---
+
+# 27. Action-Dimension Mask Fix
+
+A local loss path was added that masked both:
+
+1. invalid future timesteps
+2. invalid padded action dimensions
+
+The effective loss now trains only the actual rover action width.
+
+For Schema 3.0:
+
+```text
+dimension 0 = linear_velocity_mps
+dimension 1 = angular_velocity_radps
+```
+
+No SmolVLA fork was created.
+
+---
+
+# 28. ODE Integration-Step Investigation
+
+Another hypothesis was that the flow-matching model was learning correctly but inference integration was too coarse.
+
+The memorization checkpoint was evaluated with:
+
+```text
+num_steps = 10
+20
+50
+100
+```
+
+### Results
+
+Increasing integration steps did not improve reconstruction.
+
+Angular MAE slightly worsened:
+
+```text
+10 steps:   ~0.660
+20 steps:   ~0.675
+50 steps:   ~0.684
+100 steps:  ~0.688
+```
+
+Latency increased roughly linearly.
+
+### Decision
+
+The standard:
+
+```text
+num_steps = 10
+```
+
+was retained.
+
+Sampling resolution was ruled out as the primary problem.
+
+---
+
+# 29. Optimizer Mismatch Investigation
+
+The custom rover training loop had been using:
+
+```python
+torch.optim.AdamW(...)
+```
+
+with mostly default PyTorch settings.
+
+This differed significantly from SmolVLA's own fine-tuning preset.
+
+### Previous rover configuration
+
+```text
+betas:          (0.9, 0.999)
+weight decay:   0.01
+grad clipping:  none
+scheduler:      none
+learning rate:  1e-5
+```
+
+### SmolVLA preset
+
+```text
+betas:          (0.9, 0.95)
+weight decay:   1e-10
+grad clipping:  10
+learning rate:  1e-4
+warmup:         1000 steps
+cosine decay
+```
+
+The rover training loop had therefore been applying approximately eight orders of magnitude more weight decay than SmolVLA's intended configuration.
+
+---
+
+# 30. Memorization v2 — Action-Dimension Mask Only
+
+The two-episode memorization experiment was repeated with:
+
+```text
+correct normalization
+correct timestep mask
+correct action-dimension mask
+legacy optimizer
+lr = 1e-5
+```
+
+### Result
+
+Moderate improvement:
+
+```text
+angular MAE:       0.619
+turn agreement:    0.606
+stop accuracy:     0.162
+corr(omega):       0.648
+```
+
+### Conclusion
+
+Action-dimension masking helped, but was not sufficient.
+
+---
+
+# 31. Memorization v3 — SmolVLA Optimizer Recipe
+
+The memorization test was run again with:
+
+```text
+correct normalization
+correct timestep mask
+correct action-dimension mask
+SmolVLA optimizer configuration
+learning rate 1e-4
+```
+
+### Result
+
+This produced the largest improvement of any training change so far.
+
+```text
+linear MAE:          0.0419
+angular MAE:         0.2159
+corr(omega):         0.971
+wrong-turn count:    3
+```
+
+Compared with the original memorization experiment:
+
+```text
+angular MAE:
+0.660 → 0.216
+
+corr(omega):
+0.600 → 0.971
+```
+
+### Interpretation
+
+This changed the working hypothesis significantly.
+
+The model was capable of learning the continuous angular relationship.
+
+The problem was not simply:
+
+> “SmolVLA cannot represent rover steering.”
+
+Instead, a large portion of the failure came from the custom fine-tuning pipeline not matching SmolVLA's intended training configuration.
+
+---
+
+# 32. Remaining Memorization Limitation
+
+Despite major improvements, the strict memorization targets were not fully met.
+
+At 3000 steps:
+
+```text
+turn agreement:   0.649
+stop accuracy:    0.189
+```
+
+However, the angular correlation was:
+
+```text
+0.971
+```
+
+and angular MAE was:
+
+```text
+0.216
+```
+
+### Stop-frame analysis
+
+Predicted linear velocity on stop frames had become very accurate:
+
+```text
+median |v| ≈ 0.019
+mean |v|   ≈ 0.036
+```
+
+Residual angular velocity remained:
+
+```text
+median |omega| ≈ 0.127
+mean |omega|   ≈ 0.205
+```
+
+### Current interpretation
+
+The remaining failure is now much narrower:
+
+> The policy learns the correct continuous steering relationship but has difficulty settling angular velocity sufficiently close to exactly zero.
+
+This affects both:
+
+- stop classification
+- straight-motion classification
+
+because the evaluation deadband is:
+
+```text
+|omega| <= 0.05 rad/s
+```
+
+---
+
+# 33. Current Experiment — Extended Memorization
+
+The current experiment is extending the same successful v3 configuration to determine whether the remaining near-zero angular error is simply an optimization/convergence issue.
+
+Configuration remains unchanged:
+
+```text
+2 memorization episodes
+chunk_size = 10
+n_action_steps = 10
+rover normalization
+time-padding mask
+action-dimension mask
+SmolVLA optimizer
+lr = 1e-4
+num_steps = 10
+fixed-noise evaluation
+```
+
+The experiment is being extended toward:
+
+```text
+10,000 training steps
+```
+
+with checkpoints around:
+
+```text
+3000
+5000
+7500
+10000
+```
+
+The primary monitored quantity is:
+
+```text
+median |predicted omega|
+when expert omega ≈ 0
+```
+
+### Decision rule
+
+If this value continues falling with training:
+
+```text
+continuous control formulation is considered viable
+```
+
+and the corrected training recipe will be applied to the complete training dataset.
+
+If angular correlation and MAE remain good but near-zero omega plateaus:
+
+```text
+continuous magnitude-calibration plateau
+```
+
+will be declared.
+
+The next step would remain within the continuous-action architecture, likely targeting near-zero angular calibration through loss design or weighting rather than changing to discrete actions.
+
+---
+
+# 34. Separate Open Issue — Linear Direction Convention
+
+A separate investigation found that the physical dataset contains far more negative linear commands than expected:
+
+Across approximately 9,000 collected commands:
+
+```text
+~69.5% negative
+~26.1% stop
+~4.4% positive
+```
+
+Many “find X” episodes are more than 90% negative.
+
+However, the recorder stores `/cmd_vel_joy` directly and no software sign inversion exists in the current repository.
+
+Wheel telemetry also shows the left and right motors typically have opposite encoder signs, which is expected for mirror-mounted differential-drive motors.
+
+Because the ODrive wiring and physical motor sign convention have not been independently confirmed, the project currently treats:
+
+```text
+physical forward direction
+```
+
+as unresolved.
+
+### Decision
+
+No linear or angular sign flipping has been applied to the dataset.
+
+This issue remains intentionally separate from VLA fitting work so that an unverified physical convention does not contaminate the training pipeline.
+
+---
+
+# 35. Major Engineering Lessons So Far
+
+## Data quality must include temporal semantics
+
+Correct timestamps alone were insufficient. Commands required bounded sample-and-hold semantics to align with asynchronous camera observations.
+
+## A successful training loss does not prove a useful policy
+
+Several checkpoints showed decreasing flow-matching loss while producing poor reconstructed actions.
+
+Offline action-space evaluation therefore became a mandatory gate.
+
+## Train/test distribution matters
+
+The original test split exaggerated steering failures because it contained many more right-turn and stop frames than the training distribution.
+
+Episode-level stratification produced much more meaningful evaluation.
+
+## Pretrained preprocessing cannot be assumed to adapt automatically
+
+Passing custom dataset statistics to a processor factory did not guarantee those statistics were active.
+
+Normalization had to be verified numerically with explicit round-trip tests.
+
+## Upstream library behavior must be validated against actual tensors
+
+Two LeRobot/SmolVLA integration issues were discovered:
+
+```text
+action_is_pad vs actions_id_pad
+```
+
+and:
+
+```text
+2-D rover action vs 32-D SmolVLA padded loss
+```
+
+Both required numerical verification rather than relying on comments or intended behavior.
+
+## Architecture defaults are not necessarily appropriate for the rover
+
+A 50-action horizon corresponded to five seconds at 10 Hz and caused heavy episode padding.
+
+A 10-action / one-second horizon is much more appropriate for reactive rover control.
+
+## Inference stochasticity matters
+
+SmolVLA's flow-matching output changes with the initial noise sample.
+
+Fixed-noise evaluation was therefore added to establish reproducible comparisons.
+
+Multi-sample evaluation remains useful for measuring robustness.
+
+## Optimizer configuration matters substantially
+
+Matching SmolVLA's intended fine-tuning recipe produced one of the largest performance improvements observed during the project.
+
+The optimizer was not merely a tuning detail; it materially changed whether the model could fit angular actions.
+
+---
+
+# 36. Current State
+
+The project is still pursuing the original continuous-action objective:
+
+```text
+RGB + wheel velocities + language
+              ↓
+           SmolVLA
+              ↓
+[v, omega]
+```
+
+The project has intentionally not pivoted to discrete motion primitives.
+
+The most recent experiments show that the continuous formulation is substantially more viable than earlier results suggested.
+
+Current strongest evidence:
+
+```text
+linear MAE:      0.042
+angular MAE:     0.216
+corr(omega):     0.971
+wrong turns:     3
+```
+
+on the two-episode memorization experiment using the corrected training pipeline.
+
+The remaining problem is primarily:
+
+```text
+residual angular velocity around zero
+```
+
+rather than an inability to learn steering direction.
+
+---
+
+# 37. Current Next Decision
+
+The extended memorization run will determine the next branch.
+
+### If near-zero angular error continues improving
+
+Proceed to:
+
+```text
+full 20-episode stratified training
+```
+
+using:
+
+```text
+chunk_size = 10
+correct rover normalization
+correct timestep padding mask
+correct action-dimension mask
+SmolVLA optimizer preset
+lr = 1e-4
+```
+
+Then evaluate with:
+
+```text
+fixed-noise deterministic evaluation
+multi-sample stochastic robustness evaluation
+```
+
+### If near-zero angular error plateaus
+
+Remain on continuous actions but investigate:
+
+- angular near-zero loss weighting
+- calibration-specific auxiliary loss
+- balancing straight/stop angular examples
+- potentially a small zero-angular regularization term
+
+The project would still retain:
+
+```text
+continuous [v, omega] output
+```
+
+rather than switching to discrete control.
+
+---
+
+# Summary of the VLA Development Path
+
+```text
+GroundingDINO + tracking
+        ↓
+Need learned motion policy
+        ↓
+SmolVLA selected
+        ↓
+Physical RoverEpisode collection
+        ↓
+Timestamp/command alignment fixed
+        ↓
+Success-only imitation dataset
+        ↓
+Initial SmolVLA smoke training
+        ↓
+Poor steering/stopping
+        ↓
+More demonstrations
+        ↓
+Action-distribution analysis
+        ↓
+Stratified episode split
+        ↓
+Longer training
+        ↓
+Normalization bug discovered + fixed
+        ↓
+Steering still poor
+        ↓
+5-second action horizon identified
+        ↓
+LeRobot timestep padding bug discovered + fixed
+        ↓
+1-second action horizon
+        ↓
+Inference stochasticity quantified
+        ↓
+Train-vs-test diagnosis
+        ↓
+Two-episode memorization test
+        ↓
+Training itself shown to be weak
+        ↓
+32-D action padding loss discovered
+        ↓
+Action-dimension masking added
+        ↓
+ODE integration ruled out
+        ↓
+Optimizer mismatch discovered
+        ↓
+SmolVLA optimizer recipe restored
+        ↓
+Angular correlation reaches ~0.97
+        ↓
+Remaining issue isolated to omega≈0 settling
+        ↓
+Current extended memorization/convergence experiment
+```
+
+## Overall Engineering Conclusion
+
+The VLA effort has evolved from a basic attempt to fine-tune SmolVLA on rover demonstrations into a systematically validated continuous-control training pipeline.
+
+Several apparently “model quality” failures were ultimately traced to integration and training issues:
+
+- inactive rover normalization
+- invalid timestep-padding loss
+- overly long prediction horizon
+- padded action dimensions participating in loss
+- stochastic evaluation
+- incorrect optimizer/fine-tuning configuration
+
+Correcting these issues progressively transformed the result from essentially unusable steering behavior to a model capable of strongly fitting the continuous angular relationship.
+
+The remaining work is therefore no longer centered on proving that SmolVLA can learn rover steering. The current engineering question is whether the policy can achieve sufficient precision around zero angular velocity to support reliable straight motion and stopping before the corrected training recipe is scaled back up to the full rover dataset.
