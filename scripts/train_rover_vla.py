@@ -78,6 +78,21 @@ def main() -> int:
                        help="comma-separated step counts (e.g. '3000,5000,7500,10000'); also saves a full "
                             "checkpoint to output_dir/checkpoint_step_<N> right after completing step N, in "
                             "addition to the usual final checkpoint. Default off (no intermediate saves).")
+    parser.add_argument("--linear-action-weight", type=float, default=1.0,
+                       help="only takes effect with --mask-padded-action-dims (default 1.0, "
+                            "no-op): static multiplier on the linear_velocity_mps loss dimension")
+    parser.add_argument("--angular-action-weight", type=float, default=1.0,
+                       help="only takes effect with --mask-padded-action-dims (default 1.0, "
+                            "no-op): static multiplier on the angular_velocity_radps loss dimension")
+    parser.add_argument("--zero-omega-weight", type=float, default=1.0,
+                       help="only takes effect with --mask-padded-action-dims (default 1.0, "
+                            "no-op): additional multiplier on the angular loss (combined "
+                            "multiplicatively with --angular-action-weight) for timesteps where "
+                            "the RAW expert angular_velocity_radps satisfies "
+                            "abs(omega) <= --zero-omega-threshold-radps")
+    parser.add_argument("--zero-omega-threshold-radps", type=float, default=0.05,
+                       help="near-zero-expert-omega classification threshold for --zero-omega-weight "
+                            "(default 0.05, matches the project's existing TURN_DEADBAND_RADPS)")
     parser.add_argument("--resume-from", type=Path, default=None,
                        help="true optimizer/scheduler/global-step resume from a checkpoint directory saved by "
                             "THIS script (must contain training_state.pt). --steps is then the ABSOLUTE target "
@@ -124,6 +139,10 @@ def main() -> int:
         optimizer_preset=args.optimizer_preset,
         checkpoint_steps=checkpoint_steps,
         resume_from=args.resume_from,
+        linear_action_weight=args.linear_action_weight,
+        angular_action_weight=args.angular_action_weight,
+        zero_omega_weight=args.zero_omega_weight,
+        zero_omega_threshold_radps=args.zero_omega_threshold_radps,
     )
 
     if recipe is not None:
@@ -133,6 +152,10 @@ def main() -> int:
     print(f"Steps: {args.steps}   Batch size: {args.batch_size}   Seed: {args.seed}")
     print(f"Requested chunk_size: {args.chunk_size if args.chunk_size is not None else '(default 50)'}   "
           f"Requested n_action_steps: {args.n_action_steps if args.n_action_steps is not None else '(default 50)'}")
+    if (args.linear_action_weight, args.angular_action_weight, args.zero_omega_weight) != (1.0, 1.0, 1.0):
+        print(f"Loss weighting active (requires --mask-padded-action-dims): "
+              f"linear={args.linear_action_weight} angular={args.angular_action_weight} "
+              f"zero_omega={args.zero_omega_weight} (threshold={args.zero_omega_threshold_radps} radps)")
     print(f"Output: {output}\n")
 
     summary = train(config, repo_id=args.repo_id)

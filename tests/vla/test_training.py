@@ -13,17 +13,24 @@ from vla.training import (
     TrainingConfig,
     TrainingSummary,
     apply_action_padding_mask_alias,
+    build_action_dim_weights,
     classify_action_dim_participation,
     compute_action_dim_losses,
+    compute_action_dim_weight_tensor,
     compute_action_horizon_diagnostics,
     compute_full_action_dim_losses,
     compute_masked_action_dim_loss,
+    compute_weighted_masked_action_dim_loss,
+    compute_zero_omega_mask,
     episode_ids_for_split,
     episode_indices_for_split,
     per_dimension_loss_means,
+    resolve_action_dim_index,
     resolve_action_horizon,
     validate_training_dataset_metadata,
 )
+
+ROVER_ACTION_FIELDS = ("linear_velocity_mps", "angular_velocity_radps")
 
 
 def _write_splits(path, manifest):
@@ -482,6 +489,181 @@ def test_compute_masked_action_dim_loss_still_applies_time_padding_mask():
     assert loss.item() == pytest.approx(0.75)  # mean of dims 0/1 means (0.5, 1.0) from the time-masked test above
 
 
+# --- targeted continuous-action loss weighting (resolve_action_dim_index /
+# build_action_dim_weights / compute_zero_omega_mask / compute_action_dim_weight_tensor /
+# compute_weighted_masked_action_dim_loss) ---------------------------------------------------
+
+
+def test_resolve_action_dim_index_looks_up_by_name_not_position():
+    assert resolve_action_dim_index(ROVER_ACTION_FIELDS, "linear_velocity_mps") == 0
+    assert resolve_action_dim_index(ROVER_ACTION_FIELDS, "angular_velocity_radps") == 1
+    # Reversed order must still resolve correctly -- proves this is a name lookup, not a
+    # hardcoded index 0/1.
+    reversed_fields = ("angular_velocity_radps", "linear_velocity_mps")
+    assert resolve_action_dim_index(reversed_fields, "linear_velocity_mps") == 1
+    assert resolve_action_dim_index(reversed_fields, "angular_velocity_radps") == 0
+
+
+def test_resolve_action_dim_index_unknown_field_raises():
+    with pytest.raises(ValueError, match="not found"):
+        resolve_action_dim_index(ROVER_ACTION_FIELDS, "left_wheel_velocity_mps")
+
+
+def test_build_action_dim_weights_defaults_are_all_ones():
+    assert build_action_dim_weights(ROVER_ACTION_FIELDS) == [1.0, 1.0]
+
+
+def test_build_action_dim_weights_maps_by_name():
+    weights = build_action_dim_weights(ROVER_ACTION_FIELDS, linear_action_weight=1.0, angular_action_weight=2.0)
+    assert weights == [1.0, 2.0]
+    # Reversed field order -> weight follows the NAME, not the position.
+    reversed_fields = ("angular_velocity_radps", "linear_velocity_mps")
+    weights_reversed = build_action_dim_weights(reversed_fields, linear_action_weight=1.0, angular_action_weight=2.0)
+    assert weights_reversed == [2.0, 1.0]
+
+
+def test_compute_zero_omega_mask_item4_omega_0_049_is_weighted():
+    import torch
+
+    raw = torch.tensor([[[0.1, 0.049]]])  # (batch=1, chunk=1, dims=2)
+    mask = compute_zero_omega_mask(raw, angular_dim_index=1, threshold=0.05)
+    assert mask.item() is True
+
+
+def test_compute_zero_omega_mask_item5_omega_0_051_is_not_weighted():
+    import torch
+
+    raw = torch.tensor([[[0.1, 0.051]]])
+    mask = compute_zero_omega_mask(raw, angular_dim_index=1, threshold=0.05)
+    assert mask.item() is False
+
+
+def test_compute_zero_omega_mask_would_misclassify_if_given_normalized_values():
+    """Item 8: proves the threshold is applied directly to whatever tensor is passed in --
+    this function has no normalization-stats parameter, so passing the RAW tensor (as
+    train()'s _next_batch does) is what keeps the classification normalization-invariant.
+    Passing something normalization-shaped instead demonstrably breaks it, which is exactly
+    why Part 2 requires the raw tensor."""
+    import torch
+
+    raw = torch.tensor([[[0.1, 0.03]]])  # raw omega = 0.03 -- near-zero (<= 0.05)
+    assert compute_zero_omega_mask(raw, angular_dim_index=1, threshold=0.05).item() is True
+
+    normalized_stand_in = torch.tensor([[[2.0, -1.8]]])  # same sample, hypothetically z-scored
+    assert compute_zero_omega_mask(normalized_stand_in, angular_dim_index=1, threshold=0.05).item() is False
+
+
+def test_compute_action_dim_weight_tensor_default_is_all_ones():
+    import torch
+
+    losses = torch.rand(2, 3, 2)
+    raw_actions = torch.rand(2, 3, 2)
+    weights = compute_action_dim_weight_tensor(losses, raw_actions, ROVER_ACTION_FIELDS)
+    assert torch.equal(weights, torch.ones_like(losses))
+
+
+def test_compute_action_dim_weight_tensor_angular_weight_doubles_omega_dim_only():
+    import torch
+
+    losses = torch.ones(1, 1, 2)
+    raw_actions = torch.tensor([[[0.1, 0.3]]])  # omega=0.3, well outside the zero deadband
+    weights = compute_action_dim_weight_tensor(losses, raw_actions, ROVER_ACTION_FIELDS, angular_action_weight=2.0)
+    assert weights[0, 0, 0].item() == pytest.approx(1.0)  # linear dim untouched
+    assert weights[0, 0, 1].item() == pytest.approx(2.0)  # angular dim doubled
+
+
+def test_compute_action_dim_weight_tensor_zero_omega_weight_applies_only_near_zero():
+    import torch
+
+    losses = torch.ones(1, 2, 2)
+    # timestep 0: omega=0.03 (near-zero) -- timestep 1: omega=0.3 (normal turning)
+    raw_actions = torch.tensor([[[0.1, 0.03], [0.1, 0.3]]])
+    weights = compute_action_dim_weight_tensor(losses, raw_actions, ROVER_ACTION_FIELDS, zero_omega_weight=3.0)
+    assert weights[0, 0, 1].item() == pytest.approx(3.0)  # near-zero timestep weighted
+    assert weights[0, 1, 1].item() == pytest.approx(1.0)  # normal-turning timestep untouched
+    assert weights[0, 0, 0].item() == pytest.approx(1.0)  # linear dim never touched by zero_omega_weight
+    assert weights[0, 1, 0].item() == pytest.approx(1.0)
+
+
+def test_compute_action_dim_weight_tensor_angular_and_zero_omega_combine_multiplicatively():
+    import torch
+
+    losses = torch.ones(1, 1, 2)
+    raw_actions = torch.tensor([[[0.1, 0.02]]])  # near-zero omega
+    weights = compute_action_dim_weight_tensor(
+        losses, raw_actions, ROVER_ACTION_FIELDS, angular_action_weight=2.0, zero_omega_weight=3.0,
+    )
+    assert weights[0, 0, 1].item() == pytest.approx(6.0)  # 2 * 3, documented combination rule
+
+
+def test_compute_action_dim_weight_tensor_padded_timestep_losses_stay_zero():
+    """Item 6: padded timesteps are already zeroed upstream (time-padding mask, applied
+    before this function ever sees `losses`); multiplying by any weight must keep them zero."""
+    import torch
+
+    losses = torch.tensor([[[1.0, 1.0], [0.0, 0.0]]])  # timestep 1 already zeroed (padded)
+    raw_actions = torch.tensor([[[0.1, 0.02], [0.1, 0.02]]])  # both near-zero by raw value
+    weights = compute_action_dim_weight_tensor(
+        losses, raw_actions, ROVER_ACTION_FIELDS, angular_action_weight=2.0, zero_omega_weight=3.0,
+    )
+    weighted = losses * weights
+    assert weighted[0, 1, 0].item() == pytest.approx(0.0)
+    assert weighted[0, 1, 1].item() == pytest.approx(0.0)
+    assert weighted[0, 0, 1].item() == pytest.approx(6.0)  # non-padded timestep still weighted
+
+
+def test_compute_action_dim_weight_tensor_never_touches_padded_action_dims():
+    """Item 7: compute_weighted_masked_action_dim_loss() truncates `losses` to the real
+    action width BEFORE building the weight tensor, so this function's output can never be
+    wider than `losses` itself -- padded action dims (beyond the real 2) are never in scope."""
+    import torch
+
+    losses = torch.ones(1, 1, 2)  # already truncated to the real action width, as the caller does
+    raw_actions = torch.tensor([[[0.1, 0.02]]])
+    weights = compute_action_dim_weight_tensor(losses, raw_actions, ROVER_ACTION_FIELDS, zero_omega_weight=3.0)
+    assert list(weights.shape) == [1, 1, 2]
+
+
+def test_compute_weighted_masked_action_dim_loss_default_weights_match_unweighted(tmp_path):
+    """Item 1: default weights (1/1/1) reproduce compute_masked_action_dim_loss()'s exact
+    scalar loss on the SAME fake policy/batch used to test that function."""
+    import torch
+
+    batch = _action_dim_loss_batch([False, False, True, True])
+    raw_actions = torch.zeros(1, 4, 2)
+    unweighted = compute_masked_action_dim_loss(_FakeFullDimPolicy(), batch)
+    weighted = compute_weighted_masked_action_dim_loss(
+        _FakeFullDimPolicy(), batch, raw_actions, action_fields=ROVER_ACTION_FIELDS,
+    )
+    assert weighted.item() == pytest.approx(unweighted.item())
+    assert weighted.item() == pytest.approx(0.75)
+
+
+def test_compute_weighted_masked_action_dim_loss_angular_weight_changes_scalar_loss():
+    """Item 2: angular_action_weight=2 changes the scalar loss in exactly the way hand
+    computation predicts (only the omega dimension's contribution doubles)."""
+    import torch
+
+    batch = _action_dim_loss_batch(None)  # no time-padding; dims 0/1 = 1.0/2.0 per the fake model
+    raw_actions = torch.full((1, 4, 2), 0.3)  # omega=0.3, outside the zero deadband
+    weighted = compute_weighted_masked_action_dim_loss(
+        _FakeFullDimPolicy(), batch, raw_actions, action_fields=ROVER_ACTION_FIELDS, angular_action_weight=2.0,
+    )
+    # dim 0 contributes 1.0, dim 1 contributes 2.0*2.0=4.0 -> mean of (1.0, 4.0) = 2.5
+    assert weighted.item() == pytest.approx(2.5)
+
+
+def test_compute_weighted_masked_action_dim_loss_mismatched_action_fields_raises():
+    import torch
+
+    batch = _action_dim_loss_batch(None)
+    raw_actions = torch.zeros(1, 4, 2)
+    with pytest.raises(ValueError, match="does not match"):
+        compute_weighted_masked_action_dim_loss(
+            _FakeFullDimPolicy(), batch, raw_actions, action_fields=("only_one_field",),
+        )
+
+
 def test_optimizer_preset_rejects_unknown_value(tmp_path):
     with pytest.raises(ValueError, match="optimizer_preset"):
         TrainingConfig(
@@ -498,6 +680,29 @@ def test_mask_padded_action_dims_and_optimizer_preset_default():
     assert config.optimizer_preset == "legacy"
     assert config.checkpoint_steps is None
     assert config.resume_from is None
+    assert config.linear_action_weight == 1.0
+    assert config.angular_action_weight == 1.0
+    assert config.zero_omega_weight == 1.0
+    assert config.zero_omega_threshold_radps == 0.05
+
+
+@pytest.mark.parametrize("field_name", ["linear_action_weight", "angular_action_weight", "zero_omega_weight"])
+def test_training_config_rejects_non_positive_loss_weights(field_name, tmp_path):
+    with pytest.raises(ValueError, match=field_name):
+        TrainingConfig(dataset_root=tmp_path, splits_path=tmp_path / "s.yaml", output_dir=tmp_path / "o", **{field_name: 0.0})
+
+
+def test_training_config_rejects_negative_zero_omega_threshold(tmp_path):
+    with pytest.raises(ValueError, match="zero_omega_threshold_radps"):
+        TrainingConfig(dataset_root=tmp_path, splits_path=tmp_path / "s.yaml", output_dir=tmp_path / "o", zero_omega_threshold_radps=-0.01)
+
+
+def test_training_config_accepts_custom_loss_weights(tmp_path):
+    config = TrainingConfig(
+        dataset_root=tmp_path, splits_path=tmp_path / "s.yaml", output_dir=tmp_path / "o",
+        linear_action_weight=1.0, angular_action_weight=2.0, zero_omega_weight=3.0,
+    )
+    assert (config.linear_action_weight, config.angular_action_weight, config.zero_omega_weight) == (1.0, 2.0, 3.0)
 
 
 # --- Part 4: resume-safe checkpointing (save_training_state/load_training_state/RNG) --------

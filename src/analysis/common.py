@@ -157,3 +157,61 @@ def apply_readable_axes(ax, *, title: str, xlabel: str, ylabel: str) -> None:
     ax.set_title(title)
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
+
+
+# Shared with scripts/analyze_memorization_convergence.py and
+# scripts/analyze_production_checkpoints.py so both read the SAME near-zero-omega
+# diagnostic definition from one place rather than two independently-maintained copies.
+DEFAULT_OMEGA_ZERO_DEADBAND_RADPS = 0.05
+DEFAULT_NEAR_ZERO_PCT_THRESHOLDS = (0.05, 0.10, 0.15, 0.20)
+
+
+def angular_near_zero_diagnostic(
+    rows: list[dict], *, zero_threshold: float = DEFAULT_OMEGA_ZERO_DEADBAND_RADPS,
+    pct_thresholds: Sequence[float] = DEFAULT_NEAR_ZERO_PCT_THRESHOLDS,
+) -> dict:
+    """Among frames where the EXPERT's angular velocity is itself near zero, how
+    close does the prediction get? Rows must have expert_omega/pred_omega keys
+    (e.g. loaded from a failure_analysis.csv). Returns {"count": 0} if no such
+    frames exist -- callers must check this explicitly rather than assume a
+    meaningful mean/median/percentage exists."""
+    zero_omega_rows = [r for r in rows if abs(r["expert_omega"]) <= zero_threshold]
+    if not zero_omega_rows:
+        return {"count": 0}
+    pred_omegas = [r["pred_omega"] for r in zero_omega_rows]
+    abs_pred_omegas = [abs(x) for x in pred_omegas]
+    result = {
+        "count": len(zero_omega_rows),
+        "mean_pred_omega": statistics.mean(pred_omegas),
+        "median_pred_omega": statistics.median(pred_omegas),
+        "mean_abs_pred_omega": statistics.mean(abs_pred_omegas),
+        "median_abs_pred_omega": statistics.median(abs_pred_omegas),
+    }
+    for t in pct_thresholds:
+        key = f"pct_abs_pred_omega_le_{t:.2f}"
+        result[key] = sum(1 for a in abs_pred_omegas if a <= t) / len(abs_pred_omegas) * 100
+    return result
+
+
+def stop_vs_straight_breakdown(
+    rows: list[dict], *, v_threshold: float = 0.05, omega_threshold: float = DEFAULT_OMEGA_ZERO_DEADBAND_RADPS,
+) -> dict:
+    """Separates near-zero-expert-omega frames into (A) full expert stop
+    (|v|<=thresh AND |omega|<=thresh) vs. (B) straight-while-moving
+    (|v|>thresh AND |omega|<=thresh), so a residual-omega problem can be
+    attributed to stop-specifically vs. general straight-line driving. Rows
+    must have expert_v/expert_omega/pred_omega keys."""
+
+    def _summarize(subset: list[dict]) -> dict:
+        if not subset:
+            return {"count": 0}
+        abs_pred_omegas = [abs(r["pred_omega"]) for r in subset]
+        return {
+            "count": len(subset),
+            "mean_abs_pred_omega": statistics.mean(abs_pred_omegas),
+            "median_abs_pred_omega": statistics.median(abs_pred_omegas),
+        }
+
+    full_stop = [r for r in rows if abs(r["expert_v"]) <= v_threshold and abs(r["expert_omega"]) <= omega_threshold]
+    straight_moving = [r for r in rows if abs(r["expert_v"]) > v_threshold and abs(r["expert_omega"]) <= omega_threshold]
+    return {"full_expert_stop": _summarize(full_stop), "straight_while_moving": _summarize(straight_moving)}

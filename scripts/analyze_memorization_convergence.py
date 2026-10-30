@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import statistics
 import sys
 from pathlib import Path
 from typing import Optional
@@ -34,7 +33,14 @@ from typing import Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from analysis.common import ensure_dir, pearson_correlation, write_csv_table, write_json
+from analysis.common import (
+    angular_near_zero_diagnostic,
+    ensure_dir,
+    pearson_correlation,
+    stop_vs_straight_breakdown,
+    write_csv_table,
+    write_json,
+)
 
 # --- Part 6 decision-rule targets, verbatim from the task spec ---------------------
 PASS_ANGULAR_MAE_TARGET = 0.20
@@ -59,8 +65,6 @@ PLATEAU_RELATIVE_IMPROVEMENT_FLOOR = 0.15
 # worse than the BEST checkpoint seen by more than this relative margin.
 DEGRADATION_RELATIVE_MARGIN = 0.05
 
-NEAR_ZERO_PCT_THRESHOLDS = (0.05, 0.10, 0.15, 0.20)
-
 CONVERGENCE_CSV_FIELDS = (
     "step", "linear_mae", "angular_mae", "turn_agreement", "stop_accuracy",
     "omega_correlation", "mean_abs_pred_omega_on_zero_omega", "median_abs_pred_omega_on_zero_omega",
@@ -78,53 +82,6 @@ def load_failure_rows(path: Path) -> list[dict]:
             }
             for row in reader
         ]
-
-
-def angular_near_zero_diagnostic(
-    rows: list[dict], *, zero_threshold: float = OMEGA_ZERO_DEADBAND_RADPS,
-    pct_thresholds: tuple[float, ...] = NEAR_ZERO_PCT_THRESHOLDS,
-) -> dict:
-    """Part 4's core diagnostic: among frames where the EXPERT's angular
-    velocity is itself near zero, how close does the prediction get?"""
-    zero_omega_rows = [r for r in rows if abs(r["expert_omega"]) <= zero_threshold]
-    if not zero_omega_rows:
-        return {"count": 0}
-    pred_omegas = [r["pred_omega"] for r in zero_omega_rows]
-    abs_pred_omegas = [abs(x) for x in pred_omegas]
-    result = {
-        "count": len(zero_omega_rows),
-        "mean_pred_omega": statistics.mean(pred_omegas),
-        "median_pred_omega": statistics.median(pred_omegas),
-        "mean_abs_pred_omega": statistics.mean(abs_pred_omegas),
-        "median_abs_pred_omega": statistics.median(abs_pred_omegas),
-    }
-    for t in pct_thresholds:
-        key = f"pct_abs_pred_omega_le_{t:.2f}"
-        result[key] = sum(1 for a in abs_pred_omegas if a <= t) / len(abs_pred_omegas) * 100
-    return result
-
-
-def stop_vs_straight_breakdown(
-    rows: list[dict], *, v_threshold: float = 0.05, omega_threshold: float = OMEGA_ZERO_DEADBAND_RADPS,
-) -> dict:
-    """Separates near-zero-expert-omega frames into (A) full expert stop
-    (|v|<=thresh AND |omega|<=thresh) vs. (B) straight-while-moving
-    (|v|>thresh AND |omega|<=thresh), so a residual-omega problem can be
-    attributed to stop-specifically vs. general straight-line driving."""
-
-    def _summarize(subset: list[dict]) -> dict:
-        if not subset:
-            return {"count": 0}
-        abs_pred_omegas = [abs(r["pred_omega"]) for r in subset]
-        return {
-            "count": len(subset),
-            "mean_abs_pred_omega": statistics.mean(abs_pred_omegas),
-            "median_abs_pred_omega": statistics.median(abs_pred_omegas),
-        }
-
-    full_stop = [r for r in rows if abs(r["expert_v"]) <= v_threshold and abs(r["expert_omega"]) <= omega_threshold]
-    straight_moving = [r for r in rows if abs(r["expert_v"]) > v_threshold and abs(r["expert_omega"]) <= omega_threshold]
-    return {"full_expert_stop": _summarize(full_stop), "straight_while_moving": _summarize(straight_moving)}
 
 
 def load_checkpoint_metrics(step: int, eval_dir: Path) -> dict:

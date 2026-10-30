@@ -137,6 +137,15 @@ class TrainingConfig:
     # saved before this feature existed (weights-only) is refused, never silently treated
     # as a valid resume point (see train()'s resume branch).
     resume_from: Optional[Path] = None
+    # Targeted continuous-action loss weighting investigation (additive; only takes effect
+    # when mask_padded_action_dims=True -- see train()'s loss-computation branch). All three
+    # default to 1.0, which reproduces compute_masked_action_dim_loss()'s exact scalar loss --
+    # see compute_action_dim_weight_tensor()'s docstring. zero_omega_threshold_radps classifies
+    # from the RAW (unnormalized) expert angular_velocity_radps target, never a normalized one.
+    linear_action_weight: float = 1.0
+    angular_action_weight: float = 1.0
+    zero_omega_weight: float = 1.0
+    zero_omega_threshold_radps: float = 0.05
 
     def __post_init__(self) -> None:
         resolve_action_horizon(self.chunk_size, self.n_action_steps)
@@ -147,6 +156,11 @@ class TrainingConfig:
                 raise ValueError(
                     f"checkpoint_steps must each be in [1, steps={self.steps}], got {self.checkpoint_steps}"
                 )
+        for name in ("linear_action_weight", "angular_action_weight", "zero_omega_weight"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be > 0, got {getattr(self, name)}")
+        if self.zero_omega_threshold_radps < 0:
+            raise ValueError(f"zero_omega_threshold_radps must be >= 0, got {self.zero_omega_threshold_radps}")
 
 
 @dataclass
@@ -389,6 +403,119 @@ def compute_masked_action_dim_loss(policy, batch: dict):
     return losses.mean()
 
 
+def resolve_action_dim_index(action_fields: tuple[str, ...], field_name: str) -> int:
+    """Looks up `field_name`'s position within `action_fields` BY NAME, never a hardcoded
+    index -- schema 1.0/3.0's action_fields happen to be
+    ('linear_velocity_mps', 'angular_velocity_radps'), but this must not assume that order
+    is fixed forever (see Part 1's explicit instruction not to hardcode dimension indices)."""
+    try:
+        return action_fields.index(field_name)
+    except ValueError:
+        raise ValueError(f"action field {field_name!r} not found in action_fields={action_fields}") from None
+
+
+def build_action_dim_weights(
+    action_fields: tuple[str, ...], *, linear_action_weight: float = 1.0, angular_action_weight: float = 1.0,
+) -> list[float]:
+    """Part 1: per-real-action-dimension static weight vector (length len(action_fields)),
+    built by NAME lookup against the dataset's own action_fields metadata -- never a
+    hardcoded [w0, w1] literal. Defaults to all-1.0, which is a no-op weight vector."""
+    weights = [1.0] * len(action_fields)
+    weights[resolve_action_dim_index(action_fields, "linear_velocity_mps")] = linear_action_weight
+    weights[resolve_action_dim_index(action_fields, "angular_velocity_radps")] = angular_action_weight
+    return weights
+
+
+def compute_zero_omega_mask(raw_actions, *, angular_dim_index: int, threshold: float):
+    """Part 2: boolean mask, shape (batch, chunk_size) -- True where the RAW (unnormalized)
+    expert angular_velocity_radps target at that timestep satisfies abs(raw_omega) <=
+    threshold. `raw_actions` MUST be captured before the preprocessor's normalization step
+    (see train()'s _next_batch, which saves a copy of batch[ACTION] right before calling
+    preprocessor()) -- this function has no normalization-stats parameter at all, so it is
+    structurally incapable of classifying from normalized values; the caller is responsible
+    for passing the right tensor. Normalization can shift/scale a value arbitrarily, so
+    classifying from a normalized tensor instead would silently change which timesteps count
+    as near-zero (see test_zero_omega_mask_would_misclassify_if_given_normalized_values)."""
+    return raw_actions[:, :, angular_dim_index].abs() <= threshold
+
+
+def compute_action_dim_weight_tensor(
+    losses, raw_actions, action_fields: tuple[str, ...], *,
+    linear_action_weight: float = 1.0, angular_action_weight: float = 1.0,
+    zero_omega_weight: float = 1.0, zero_omega_threshold_radps: float = 0.05,
+):
+    """Pure tensor function (no policy/model dependency, no GPU required) building the
+    per-element weight tensor -- same shape as `losses`, i.e. (batch, chunk_size,
+    real_action_dim) -- that compute_weighted_masked_action_dim_loss() multiplies the
+    already-masked loss tensor by before taking the mean.
+
+    All weights default to 1.0, producing an all-ones tensor: multiplying `losses` by it and
+    taking `.mean()` is mathematically identical to compute_masked_action_dim_loss()'s own
+    `.mean()` -- Part 3's "defaults reproduce current behavior" requirement holds by
+    construction, not just by testing.
+
+    angular_action_weight and zero_omega_weight combine MULTIPLICATIVELY on the angular
+    dimension only: a near-zero-expert-omega timestep's effective angular weight is
+    angular_action_weight * zero_omega_weight; a normal-turning timestep's is just
+    angular_action_weight. This is a documented design choice for Part 4's "combined"
+    variant D -- the task's worked example only specifies the two weights independently,
+    not how they compose, so the combination rule is spelled out here rather than left
+    implicit.
+
+    `raw_actions` is used ONLY to decide the zero-omega mask (see compute_zero_omega_mask) --
+    never to compute the loss itself, which stays in whatever space `losses` was already
+    computed in."""
+    import torch
+
+    dim_weights = build_action_dim_weights(
+        action_fields, linear_action_weight=linear_action_weight, angular_action_weight=angular_action_weight,
+    )
+    weight_tensor = losses.new_ones(losses.shape)
+    for dim_idx, w in enumerate(dim_weights):
+        if w != 1.0:
+            weight_tensor[:, :, dim_idx] = w
+
+    if zero_omega_weight != 1.0:
+        angular_idx = resolve_action_dim_index(action_fields, "angular_velocity_radps")
+        zero_mask = compute_zero_omega_mask(raw_actions, angular_dim_index=angular_idx, threshold=zero_omega_threshold_radps)
+        weight_tensor[:, :, angular_idx] = torch.where(
+            zero_mask, weight_tensor[:, :, angular_idx] * zero_omega_weight, weight_tensor[:, :, angular_idx],
+        )
+    return weight_tensor
+
+
+def compute_weighted_masked_action_dim_loss(
+    policy, batch: dict, raw_actions, *, action_fields: tuple[str, ...],
+    linear_action_weight: float = 1.0, angular_action_weight: float = 1.0,
+    zero_omega_weight: float = 1.0, zero_omega_threshold_radps: float = 0.05,
+):
+    """Parts 1-2's generalization of compute_masked_action_dim_loss(): identical masking
+    (time-padding, then truncation to the real action width read from
+    policy.config.action_feature.shape[0], never hardcoded) PLUS optional per-action-dimension
+    and near-zero-omega loss weighting, applied only to the real action dimensions, after both
+    masks -- never to the padded dimensions compute_full_action_dim_losses() returns beyond
+    the real action width (they are sliced away before the weight tensor is even built).
+
+    Default weights (1.0/1.0/1.0) make this call mathematically identical to
+    compute_masked_action_dim_loss() -- see compute_action_dim_weight_tensor()'s docstring.
+    Must be called with grad enabled -- this IS the training loss when
+    TrainingConfig.mask_padded_action_dims=True, not a diagnostic/no_grad call."""
+    real_action_dim = policy.config.action_feature.shape[0]
+    if real_action_dim != len(action_fields):
+        raise ValueError(
+            f"real_action_dim from policy.config ({real_action_dim}) does not match "
+            f"len(action_fields) ({len(action_fields)}) from dataset metadata: {action_fields}"
+        )
+    losses = compute_full_action_dim_losses(policy, batch)
+    losses = losses[:, :, :real_action_dim]
+    weight_tensor = compute_action_dim_weight_tensor(
+        losses, raw_actions, action_fields,
+        linear_action_weight=linear_action_weight, angular_action_weight=angular_action_weight,
+        zero_omega_weight=zero_omega_weight, zero_omega_threshold_radps=zero_omega_threshold_radps,
+    )
+    return (losses * weight_tensor).mean()
+
+
 def _set_seed(seed: int) -> None:
     import numpy as np
     import torch
@@ -491,7 +618,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         return summary
 
     try:
-        validate_training_dataset_metadata(dataset_metadata)
+        _schema_version, action_fields = validate_training_dataset_metadata(dataset_metadata)
     except ValueError as exc:
         summary.errors.append(str(exc))
         return summary
@@ -629,6 +756,7 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         prefetch_factor=2,
     )
     dl_iter = iter(dataloader)
+    from lerobot.policies.smolvla.modeling_smolvla import ACTION
 
     def _next_batch():
         nonlocal dl_iter
@@ -640,13 +768,18 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
         for k, v in batch.items():
             if hasattr(v, "to"):
                 batch[k] = v.to(device, non_blocking=True)
+        # Captured BEFORE preprocessor() normalizes the batch in place below -- this is the
+        # RAW (physical-units) expert action tensor the zero-omega loss-weighting mask (Part
+        # 2) must classify from. .clone() so later in-place mutation of batch[ACTION] by
+        # preprocessor() can never retroactively change this copy.
+        raw_action = batch[ACTION].clone()
         batch = preprocessor(batch)
         # See apply_action_padding_mask_alias()'s docstring for the exact lerobot==0.4.4
         # key mismatch this works around. "action_is_pad" survives preprocessor() --
         # PolicyProcessorPipeline's complementary-data extraction keeps any "*_is_pad"
         # key unchanged (lerobot/processor/converters.py's _extract_complementary_data) --
         # so aliasing it here, right before policy.forward() sees the batch, is safe.
-        return apply_action_padding_mask_alias(batch)
+        return apply_action_padding_mask_alias(batch), raw_action
 
     grad_clip_norm: Optional[float] = None
     if config.optimizer_preset == "smolvla":
@@ -711,12 +844,18 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
             for local_step in progress:
                 step = start_step + local_step  # absolute global step (0-indexed)
                 iter_start = time.time()
-                batch = _next_batch()
+                batch, raw_action = _next_batch()
                 batch_latency_ms = (time.time() - iter_start) * 1000
 
                 t0 = time.time()
                 if config.mask_padded_action_dims:
-                    loss = compute_masked_action_dim_loss(policy, batch)
+                    loss = compute_weighted_masked_action_dim_loss(
+                        policy, batch, raw_action, action_fields=action_fields,
+                        linear_action_weight=config.linear_action_weight,
+                        angular_action_weight=config.angular_action_weight,
+                        zero_omega_weight=config.zero_omega_weight,
+                        zero_omega_threshold_radps=config.zero_omega_threshold_radps,
+                    )
                 else:
                     loss, _ = policy.forward(batch)
                 loss_value = loss.item()
