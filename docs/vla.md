@@ -896,3 +896,106 @@ malformed/empty lines and missing optional fields), `TegrastatsMonitor`
 JetPack-version reading (fake runners), the Jetson phase summaries, the
 Jetson terminal report, and the cross-platform comparison helpers -- none
 need a GPU or a Jetson.
+
+## Live closed-loop deployment (`scripts/run_rover_vla.py`)
+
+The production-oriented live runner: loads a trained checkpoint, reads the
+live front_left camera + ODrive state over ROS2, runs one inference step at
+a time (observe -> infer -> execute first action of the predicted chunk ->
+observe again -- never the whole chunk open-loop), passes the result
+through the existing safety wrapper (`src/vla/deployment.py`), and
+publishes ONLY to `/cmd_vel_vla`. It never publishes to `/cmd_vel` or
+`/cmd_vel_joy`, never edits twist_mux, and never enables autonomous motion
+by itself.
+
+**Reuses rather than reimplements**: `vla.policy.reload_policy_for_inference`
+(checkpoint loading), `vla.teleop.config.load_teleop_config` (ODrive/camera
+ROS2 topics -- never hardcoded, read from `configs/teleop_collection.ros2_rover.yaml`
+by default), `vla.teleop.ros2_sources.{Ros2CameraSource, Ros2OdriveTelemetrySource,
+VlaSafetyNode, JoyMapping, joy_to_fields}`, `vla.deployment.SafetyWrapperConfig`,
+`vla.evaluation.generate_fixed_noise`, and `vla.recipe.load_training_recipe`.
+No second ROS2 subscription implementation was added.
+
+**Real discrepancy caught against an actual trained checkpoint**: the
+written dataset (`src/vla/lerobot_writer.py`'s `IMAGE_KEY`) stores the
+single front camera under the LeRobot feature key
+`"observation.images.front"`, not `"observation.images.front_left"`. This
+was confirmed two ways before the runner was written to use the real key:
+reading a real checkpoint's saved `config.json` (`input_features`), and a
+one-off smoke test that built a minimal live-style batch
+(`{"observation.images.front": ..., "observation.state": ..., "task": [...]}`)
+and ran it through a real checkpoint's preprocessor + `predict_action_chunk`
++ postprocessor end to end, which produced a finite `[1, 2]` action.
+`validate_checkpoint_contract()` makes this check permanent: it rejects any
+checkpoint whose own declared `input_features` don't exactly match
+`{IMAGE_KEY, STATE_KEY}` (e.g. a checkpoint trained with `front_right` or a
+different schema), rather than silently feeding it inputs it never saw in
+training.
+
+**Safety architecture**: a finite/range check -> deadman gate -> stale-data
+watchdog -> velocity clamp, exactly `src/vla/deployment.py`'s existing
+`compute_safe_twist()` (unchanged) -- every failure path returns a zero
+Twist, there is no "don't publish" state. `--require-deadman` gates model
+commands behind a real, operator-configured `Joy.buttons` index
+(`--deadman-button-index`, via the existing `JoyMapping`/`joy_to_fields` --
+never a hardcoded Xbox/PS button) read over the SAME shared
+`Ros2TeleopBridge` used for camera/state, not a second bridge. Without
+`--require-deadman`, the deadman gate is explicitly disabled
+(`safety.set_deadman(True)` once at startup) rather than left at
+`VlaSafetyNode`'s own default-disabled state, which would otherwise zero
+every command forever.
+
+**Dry-run** (`--dry-run`, the first mode to actually run on the Jetson):
+runs the full pipeline for real -- camera/state subscriptions, inference,
+the safety decision -- but the published command is always the
+unconditional `publish_emergency_stop()` zero, never the model's output,
+regardless of deadman/watchdog state. The console/CSV log still records
+the model's raw (un-published) prediction for inspection.
+
+**Shutdown**: `run_loop`'s `finally` block unconditionally calls
+`safety.publish_emergency_stop()` on every exit path -- normal completion,
+`--max-steps` reached, Ctrl-C, or any exception -- before the exception (if
+any) propagates and the script exits.
+
+**Required sequence before any supervised floor test** (this script alone
+starting does NOT make the rover move):
+
+1. source the ROS2 environment
+2. start the camera/ODrive driver stack
+3. run `scripts/validate_physical_sign_convention.py` (prepared, see that
+   script's own docs -- confirms the hardware sign convention against the
+   frozen software convention before trusting any model output's sign)
+4. run `scripts/run_rover_vla.py ... --dry-run` and inspect predictions
+   (console output and/or `--log-csv`) -- confirm raw predictions look
+   sane and the published Twist is always zero
+5. configure `/cmd_vel_vla` as a LOW-priority twist_mux input (not done by
+   this script or any other code here -- a human edits the twist_mux
+   config)
+6. confirm `/cmd_vel_joy` (joystick) remains at a HIGHER twist_mux priority
+   than `/cmd_vel_vla`
+7. perform a wheels-up/deadman bench test (`--require-deadman`, rover on a
+   stand) before the rover can touch the floor
+8. perform a low-speed, supervised floor test only after all of the above
+
+**Tests**: `tests/vla/test_run_rover_vla.py`, 31 tests, no ROS2/GPU
+required -- CLI validation (required `--max-linear-velocity`/
+`--max-angular-velocity`, the deadman-button-index config-error path),
+checkpoint horizon/contract mismatch rejection, state-field-name-not-
+position batch ordering, first-action-only chunk selection, postprocessor
+application, fixed-noise reproducibility across calls, dry-run always
+publishing zero regardless of the model's output, stale-camera/stale-state/
+deadman-released/invalid-output all forcing zero (composed from the REAL
+`vla.deployment.compute_safe_twist` logic, not a reimplementation of it, via
+a small `FakeSafetyNode` test double), and the Ctrl-C/exception shutdown
+path always publishing an emergency stop before the exception propagates.
+Camera/state sources in tests are the project's own ROS-free
+`ReplayCameraSource`/`ReplayStateSource`.
+
+**Not yet done**: no real ROS2/physical-rover run of this script (same
+hardware-access limitation noted throughout Day 4 onward -- this dev
+environment has no ROS2 installation or physical camera/ODrive). Checkpoint
+loading, the checkpoint-contract validation, and the exact live batch shape
+were verified for real against an actual trained checkpoint (see the
+"real discrepancy" note above); the ROS2 sources, safety-node construction,
+and the full `main()` wiring have only been verified by unit tests against
+fakes, consistent with every other ROS2-dependent module in this project.

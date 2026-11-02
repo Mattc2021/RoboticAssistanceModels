@@ -1,0 +1,515 @@
+"""Tests for scripts/run_rover_vla.py's testable core logic -- CLI
+validation, batch construction, first-action selection, noise reproducibility,
+dry-run zero-command enforcement, and the stale/deadman/invalid-output safety
+paths. None of these require a real ROS2 installation or a GPU: camera/state
+sources are the project's own ROS-free ReplayCameraSource/ReplayStateSource,
+the "safety" object composes the REAL, rclpy-free decision logic from
+vla.deployment (the same functions VlaSafetyNode itself calls) so the tests
+exercise real behavior, not a reimplementation of it, and the policy/
+preprocessor/postprocessor are small fakes.
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+MODULE_PATH = ROOT / "scripts" / "run_rover_vla.py"
+
+
+def _load_module():
+    spec = importlib.util.spec_from_file_location("run_rover_vla", MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+rrv = _load_module()
+
+from vla.deployment import SafetyWrapperConfig, WatchdogInputs, compute_safe_twist, emergency_stop  # noqa: E402
+from vla.teleop.sources import CameraFrame, ReplayCameraSource, ReplayStateSource, StateSample  # noqa: E402
+
+STATE_ORDER = ("left_velocity_turns_s", "right_velocity_turns_s")
+
+
+# =============================================================================
+# Fakes
+# =============================================================================
+
+
+class FakePolicyConfig:
+    def __init__(self, chunk_size=10, n_action_steps=10, max_action_dim=32, num_steps=10,
+                 input_features=None):
+        self.chunk_size = chunk_size
+        self.n_action_steps = n_action_steps
+        self.max_action_dim = max_action_dim
+        self.num_steps = num_steps
+        self.input_features = input_features if input_features is not None else {
+            "observation.images.front": object(), "observation.state": object(),
+        }
+
+
+class FakePolicy:
+    """predict_action_chunk returns a fixed/callable chunk and records every
+    call's noise argument, so tests can assert on reproducibility and on
+    exactly what was passed through."""
+
+    def __init__(self, config=None, chunk_fn=None):
+        self.config = config or FakePolicyConfig()
+        self._chunk_fn = chunk_fn
+        self.calls = []
+
+    def predict_action_chunk(self, batch, noise=None):
+        import torch
+
+        self.calls.append({"batch": batch, "noise": noise})
+        if self._chunk_fn is not None:
+            return self._chunk_fn(batch, noise)
+        # Default: chunk[:, 0, :] = (1.0, 2.0); every later offset = (9.0, 9.0) so
+        # a bug that picks the wrong timestep is caught by any test that checks values.
+        chunk = torch.full((1, self.config.chunk_size, 2), 9.0)
+        chunk[:, 0, 0] = 1.0
+        chunk[:, 0, 1] = 2.0
+        return chunk
+
+
+def identity_preprocessor(batch):
+    return batch
+
+
+def identity_postprocessor(tensor):
+    return tensor
+
+
+class FakeSafetyNode:
+    """Composes the REAL vla.deployment decision functions (the same ones
+    VlaSafetyNode itself calls) instead of a publisher -- so these tests
+    exercise real stale/deadman/invalid-output behavior, not a mock of it."""
+
+    def __init__(self, config: SafetyWrapperConfig):
+        self.config = config
+        self.camera_timestamp = None
+        self.state_timestamp = None
+        self.deadman = False
+        self.published = []
+
+    def note_camera_received(self, *, timestamp=None):
+        self.camera_timestamp = timestamp if timestamp is not None else time.time()
+
+    def note_state_received(self, *, timestamp=None):
+        self.state_timestamp = timestamp if timestamp is not None else time.time()
+
+    def set_deadman(self, enabled):
+        self.deadman = enabled
+
+    def publish_model_output(self, v, omega, *, now=None):
+        now = now if now is not None else time.time()
+        watchdog = WatchdogInputs(
+            camera_timestamp=self.camera_timestamp, state_timestamp=self.state_timestamp,
+            model_output_timestamp=now, deadman_enabled=self.deadman,
+        )
+        result = compute_safe_twist(v, omega, now=now, watchdog=watchdog, config=self.config)
+        self.published.append(result)
+        return result
+
+    def publish_emergency_stop(self):
+        result = emergency_stop()
+        self.published.append(result)
+        return result
+
+
+SAFETY_CONFIG = SafetyWrapperConfig(max_linear_velocity=1.0, max_angular_velocity=1.0, command_timeout_s=0.5)
+
+
+def _frame(t):
+    import numpy as np
+
+    return CameraFrame(camera_name="front_left", timestamp_s=t, device_id="x", image=np.zeros((4, 4, 3), dtype="uint8"))
+
+
+def _state(t, left=0.1, right=-0.2):
+    return StateSample(timestamp_s=t, fields={"left_velocity_turns_s": left, "right_velocity_turns_s": right})
+
+
+def _run_step(**overrides):
+    import torch
+
+    defaults = dict(
+        step_index=0,
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(100.0)]),
+        state_source=ReplayStateSource(samples=[_state(100.0)]),
+        policy=FakePolicy(),
+        preprocessor=identity_preprocessor,
+        postprocessor=identity_postprocessor,
+        device=torch.device("cpu"),
+        instruction="find the red shoe",
+        state_field_order=STATE_ORDER,
+        safety=FakeSafetyNode(SAFETY_CONFIG),
+        deadman_enabled=True,
+        dry_run=False,
+        noise_mode="fixed",
+        noise_seed=42,
+        last_frame=None,
+        last_state=None,
+        now_fn=lambda: 100.0,
+    )
+    defaults.update(overrides)
+    return rrv.run_control_step(**defaults)
+
+
+# =============================================================================
+# CLI argument validation
+# =============================================================================
+
+
+def test_missing_required_args_exits_nonzero(capsys):
+    with pytest.raises(SystemExit):
+        rrv.parse_args([])
+
+
+def test_required_flags_present_in_help(capsys):
+    with pytest.raises(SystemExit):
+        rrv.parse_args(["--help"])
+    out = capsys.readouterr().out
+    assert "--checkpoint" in out and "--max-linear-velocity" in out and "--max-angular-velocity" in out
+
+
+def test_max_velocity_flags_have_no_default(capsys):
+    # omitting ONLY the velocity bounds (everything else present) must still fail --
+    # confirms argparse truly requires them rather than silently defaulting.
+    with pytest.raises(SystemExit):
+        rrv.parse_args(["--checkpoint", "x", "--instruction", "go", "--max-angular-velocity", "1.0"])
+
+
+def test_parse_args_loads_default_recipe_num_steps():
+    args, recipe = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+    ])
+    assert args.num_steps == recipe.inference_num_steps == 10
+    assert recipe.chunk_size == 10 and recipe.n_action_steps == 10
+
+
+def test_validate_args_requires_deadman_button_index_when_require_deadman_set():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--require-deadman",
+    ])
+    errors = rrv.validate_args(args)
+    assert any("deadman-button-index" in e for e in errors)
+
+
+def test_validate_args_passes_with_deadman_button_index_configured():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+        "--require-deadman", "--deadman-button-index", "5",
+    ])
+    assert rrv.validate_args(args) == []
+
+
+def test_validate_args_rejects_non_positive_rate_hz():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--rate-hz", "0",
+    ])
+    assert any("rate-hz" in e for e in rrv.validate_args(args))
+
+
+# =============================================================================
+# checkpoint/recipe horizon + contract mismatch rejection
+# =============================================================================
+
+
+def test_validate_checkpoint_horizon_accepts_matching_config():
+    recipe = rrv.load_training_recipe()
+    rrv.validate_checkpoint_horizon(FakePolicyConfig(10, 10), recipe)
+
+
+def test_validate_checkpoint_horizon_rejects_mismatch():
+    recipe = rrv.load_training_recipe()
+    with pytest.raises(ValueError, match="horizon mismatch"):
+        rrv.validate_checkpoint_horizon(FakePolicyConfig(chunk_size=50, n_action_steps=50), recipe)
+
+
+def test_validate_checkpoint_contract_accepts_exact_match():
+    rrv.validate_checkpoint_contract(
+        FakePolicyConfig(), expected_image_key="observation.images.front", expected_state_key="observation.state",
+    )
+
+
+def test_validate_checkpoint_contract_rejects_extra_input():
+    config = FakePolicyConfig(input_features={
+        "observation.images.front": object(), "observation.state": object(), "observation.images.front_right": object(),
+    })
+    with pytest.raises(ValueError, match="contract mismatch"):
+        rrv.validate_checkpoint_contract(config, expected_image_key="observation.images.front", expected_state_key="observation.state")
+
+
+def test_validate_checkpoint_contract_rejects_missing_state():
+    config = FakePolicyConfig(input_features={"observation.images.front": object()})
+    with pytest.raises(ValueError, match="contract mismatch"):
+        rrv.validate_checkpoint_contract(config, expected_image_key="observation.images.front", expected_state_key="observation.state")
+
+
+# =============================================================================
+# batch construction / state ordering / image conversion
+# =============================================================================
+
+
+def test_image_to_chw_float_tensor_shape_and_range():
+    import numpy as np
+
+    image = (np.random.rand(8, 16, 3) * 255).astype("uint8")
+    tensor = rrv.image_to_chw_float_tensor(image)
+    assert tuple(tensor.shape) == (3, 8, 16)
+    assert float(tensor.min()) >= 0.0 and float(tensor.max()) <= 1.0
+
+
+def test_extract_state_values_looks_up_by_name_not_dict_order():
+    # Fields given in REVERSED insertion order vs. STATE_ORDER -- a positional bug
+    # would silently swap left/right.
+    fields = {"right_velocity_turns_s": 1.0, "left_velocity_turns_s": 2.0}
+    assert rrv.extract_state_values(fields, STATE_ORDER) == [2.0, 1.0]
+
+
+def test_extract_state_values_missing_field_raises():
+    with pytest.raises(ValueError, match="missing"):
+        rrv.extract_state_values({"left_velocity_turns_s": 1.0}, STATE_ORDER)
+
+
+def test_build_live_batch_uses_real_lerobot_keys_and_batch_dim_one():
+    import numpy as np
+
+    batch = rrv.build_live_batch(np.zeros((4, 4, 3), dtype="uint8"), [0.1, -0.2], "go")
+    assert set(batch.keys()) == {"observation.images.front", "observation.state", "task"}
+    assert batch["observation.images.front"].shape[0] == 1
+    assert batch["observation.state"].shape == (1, 2)
+    assert batch["task"] == ["go"]
+
+
+# =============================================================================
+# first-action-only selection + postprocessor application
+# =============================================================================
+
+
+def test_select_first_action_takes_only_offset_zero():
+    import torch
+
+    chunk = torch.zeros((1, 5, 2))
+    chunk[:, 0, :] = torch.tensor([1.0, 2.0])
+    chunk[:, 1:, :] = 9.0
+    first = rrv.select_first_action(chunk)
+    assert torch.equal(first, torch.tensor([[1.0, 2.0]]))
+
+
+def test_run_control_step_applies_postprocessor_before_extracting_scalars():
+    def scaling_postprocessor(tensor):
+        return tensor * 10.0
+
+    log, _, _ = _run_step(postprocessor=scaling_postprocessor)
+    assert log.raw_v == pytest.approx(10.0)
+    assert log.raw_omega == pytest.approx(20.0)
+
+
+# =============================================================================
+# fixed noise reproducibility
+# =============================================================================
+
+
+def test_fixed_noise_mode_is_reproducible_across_calls():
+    policy = FakePolicy()
+    log1, _, _ = _run_step(policy=policy, noise_mode="fixed", noise_seed=42)
+    log2, _, _ = _run_step(policy=policy, noise_mode="fixed", noise_seed=42)
+    noise1, noise2 = policy.calls[0]["noise"], policy.calls[1]["noise"]
+    import torch
+
+    assert torch.equal(noise1, noise2)
+
+
+def test_random_noise_mode_passes_no_noise_argument():
+    policy = FakePolicy()
+    _run_step(policy=policy, noise_mode="random")
+    assert policy.calls[0]["noise"] is None
+
+
+# =============================================================================
+# dry-run always produces zero command authority
+# =============================================================================
+
+
+def test_dry_run_always_publishes_zero_regardless_of_model_output():
+    def huge_chunk(batch, noise):
+        import torch
+
+        return torch.full((1, 10, 2), 999.0)
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    log, _, _ = _run_step(policy=FakePolicy(chunk_fn=huge_chunk), dry_run=True, safety=safety, deadman_enabled=True)
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+    assert log.safety_reason == "emergency_stop"
+    # the model's raw (pre-safety) prediction is still logged for diagnostics...
+    assert log.raw_v == pytest.approx(999.0)
+    # ...but nothing resembling it was ever published.
+    assert all(p.linear_velocity == 0.0 and p.angular_velocity == 0.0 for p in safety.published)
+
+
+# =============================================================================
+# stale camera / stale state / deadman / invalid output -> zero
+# =============================================================================
+
+
+def test_stale_camera_forces_zero():
+    # Camera never produces a frame at all -- note_camera_received() is never called,
+    # so the real watchdog in vla.deployment sees camera_timestamp=None forever.
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    log, last_frame, last_state = _run_step(
+        camera_source=ReplayCameraSource(name="front_left", frames=[]),
+        state_source=ReplayStateSource(samples=[_state(100.0)]),
+        safety=safety,
+    )
+    # No camera frame has EVER arrived -> no inference is even attempted; the step
+    # publishes an unconditional safe-zero.
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_stale_camera_after_first_sample_forces_zero_on_a_later_step():
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    camera = ReplayCameraSource(name="front_left", frames=[_frame(0.0)])  # only ONE frame ever
+    state = ReplayStateSource(samples=[_state(0.0), _state(100.0)])
+    log1, last_frame, last_state = rrv.run_control_step(
+        step_index=0, camera_source=camera, state_source=state, policy=FakePolicy(),
+        preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+        device=__import__("torch").device("cpu"), instruction="go", state_field_order=STATE_ORDER,
+        safety=safety, deadman_enabled=True, dry_run=False, noise_mode="fixed", noise_seed=42,
+        last_frame=None, last_state=None, now_fn=lambda: 0.0,
+    )
+    assert log1.safety_reason == "ok"
+    # Now at t=100 (well past the 0.5s command_timeout_s) with no new camera frame.
+    log2, _, _ = rrv.run_control_step(
+        step_index=1, camera_source=camera, state_source=state, policy=FakePolicy(),
+        preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+        device=__import__("torch").device("cpu"), instruction="go", state_field_order=STATE_ORDER,
+        safety=safety, deadman_enabled=True, dry_run=False, noise_mode="fixed", noise_seed=42,
+        last_frame=last_frame, last_state=last_state, now_fn=lambda: 100.0,
+    )
+    assert log2.safety_reason == "stale_data"
+    assert log2.safe_v == 0.0 and log2.safe_omega == 0.0
+
+
+def test_stale_state_forces_zero():
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    log, _, _ = _run_step(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(100.0)]),
+        state_source=ReplayStateSource(samples=[]),
+        safety=safety,
+    )
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_deadman_false_forces_zero():
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    log, _, _ = _run_step(safety=safety, deadman_enabled=False)
+    assert log.safety_reason == "deadman_released"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_invalid_model_output_forces_zero():
+    def nan_chunk(batch, noise):
+        import torch
+
+        return torch.full((1, 10, 2), float("nan"))
+
+    log, _, _ = _run_step(policy=FakePolicy(chunk_fn=nan_chunk))
+    assert log.safety_reason == "invalid_output"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+# =============================================================================
+# deadman mapping (pure)
+# =============================================================================
+
+
+def test_deadman_enabled_from_joy_fields_threshold():
+    assert rrv.deadman_enabled_from_joy_fields({"rb_deadman": 1.0}, threshold=0.5) is True
+    assert rrv.deadman_enabled_from_joy_fields({"rb_deadman": 0.0}, threshold=0.5) is False
+    assert rrv.deadman_enabled_from_joy_fields({}, threshold=0.5) is False
+
+
+def test_read_latest_deadman_fails_safe_when_no_sample_cached():
+    class _FakeBridge:
+        def latest(self, key):
+            return None
+
+    from vla.teleop.ros2_sources import JoyMapping
+
+    assert rrv.read_latest_deadman(_FakeBridge(), "joy:deadman", JoyMapping(deadman_button=5)) is False
+
+
+# =============================================================================
+# Ctrl-C / exception shutdown path requests emergency stop
+# =============================================================================
+
+
+def test_run_loop_publishes_emergency_stop_on_normal_completion():
+    import torch
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    code = rrv.run_loop(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 5),
+        state_source=ReplayStateSource(samples=[_state(0.0)] * 5),
+        policy=FakePolicy(), preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+        device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+        state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+        noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=3, console_log_interval=0,
+        now_fn=lambda: 0.0, sleep_fn=lambda s: None,
+    )
+    assert code == 0
+    assert safety.published[-1].reason == "emergency_stop"
+
+
+def test_run_loop_publishes_emergency_stop_and_reraises_on_exception():
+    import torch
+
+    class ExplodingPolicy(FakePolicy):
+        def predict_action_chunk(self, batch, noise=None):
+            raise RuntimeError("model exploded")
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    with pytest.raises(RuntimeError, match="model exploded"):
+        rrv.run_loop(
+            camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 5),
+            state_source=ReplayStateSource(samples=[_state(0.0)] * 5),
+            policy=ExplodingPolicy(), preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+            device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+            state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+            noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=None, console_log_interval=0,
+            now_fn=lambda: 0.0, sleep_fn=lambda s: None,
+        )
+    assert safety.published[-1].reason == "emergency_stop"
+
+
+# =============================================================================
+# CSV logging
+# =============================================================================
+
+
+def test_write_csv_row_matches_declared_fields(tmp_path):
+    handle, writer = rrv.open_csv_logger(tmp_path / "log.csv")
+    log, _, _ = _run_step()
+    rrv.write_csv_row(writer, log)
+    handle.close()
+    import csv as csv_module
+
+    with (tmp_path / "log.csv").open(newline="", encoding="utf-8") as f:
+        reader = csv_module.DictReader(f)
+        assert reader.fieldnames == list(rrv.CSV_FIELDS)
+        rows = list(reader)
+    assert len(rows) == 1
