@@ -1,0 +1,34 @@
+{
+  "num_frames": 48,
+  "schema_version": "3.0",
+  "action_fields": [
+    "linear_velocity_mps",
+    "angular_velocity_radps"
+  ],
+  "mae_linear_velocity": 0.41663641785271466,
+  "mae_angular_velocity": 1.0118559068165875,
+  "mae_left_wheel_velocity": null,
+  "mae_right_wheel_velocity": null,
+  "steering_direction_agreement": null,
+  "straight_motion_agreement": null,
+  "reverse_accuracy": 0.868421052631579,
+  "turn_direction_agreement": 0.2708333333333333,
+  "motion_category_agreement": 0.7291666666666666,
+  "stop_accuracy": 0.0,
+  "mean_action_magnitude_error": 0.7337791380972888,
+  "mean_action_smoothness": 1.6531362513445282,
+  "median_inference_latency_ms": 39.10045325756073,
+  "finite_action_rate": 1.0,
+  "failure_counts": {
+    "WRONG_TURN_DIRECTION": 26,
+    "OVERSHOOT": 6,
+    "FAIL_TO_STOP": 9,
+    "OSCILLATION": 0,
+    "COLLISION": 0,
+    "TARGET_LOST": 0,
+    "STUCK": 0,
+    "LANGUAGE_CONFUSION": 0,
+    "OTHER": 0
+  },
+  "errors": []
+}

@@ -1,0 +1,296 @@
+{
+  "num_frames": 173,
+  "thresholds": {
+    "stop_threshold_mps": 0.05,
+    "stop_threshold_radps": 0.05,
+    "turn_deadband_radps": 0.05
+  },
+  "angular_convention": {
+    "positive_is": "left_turn",
+    "negative_is": "right_turn"
+  },
+  "expert_angular_distribution": {
+    "counts": {
+      "right_turn": 56,
+      "straight": 74,
+      "left_turn": 43
+    },
+    "pct": {
+      "right_turn": 32.369942196531795,
+      "straight": 42.774566473988436,
+      "left_turn": 24.85549132947977
+    },
+    "stats": {
+      "count": 173,
+      "mean": -0.10825749511986626,
+      "median": 0.0,
+      "std": 1.0544525992702642,
+      "min": -2.5,
+      "max": 2.2152140140533447,
+      "p25": -0.6831046342849731,
+      "p75": 0.0033449893817305565,
+      "p95": 1.9417683124542235
+    }
+  },
+  "predicted_angular_distribution": {
+    "counts": {
+      "right_turn": 71,
+      "straight": 3,
+      "left_turn": 99
+    },
+    "pct": {
+      "right_turn": 41.040462427745666,
+      "straight": 1.7341040462427746,
+      "left_turn": 57.225433526011564
+    },
+    "stats": {
+      "count": 173,
+      "mean": 0.13755385465704636,
+      "median": 0.20916184782981873,
+      "std": 0.933403644321925,
+      "min": -2.758373737335205,
+      "max": 2.21453595161438,
+      "p25": -0.46651172637939453,
+      "p75": 0.6156798005104065,
+      "p95": 1.7596392869949342
+    }
+  },
+  "angular_confusion_matrix": {
+    "right_turn": {
+      "right_turn": 25,
+      "straight": 2,
+      "left_turn": 29
+    },
+    "straight": {
+      "right_turn": 30,
+      "straight": 0,
+      "left_turn": 44
+    },
+    "left_turn": {
+      "right_turn": 16,
+      "straight": 1,
+      "left_turn": 26
+    }
+  },
+  "angular_classification_metrics": {
+    "total": 173,
+    "accuracy": 0.2947976878612717,
+    "per_class": {
+      "right_turn": {
+        "precision": 0.352112676056338,
+        "recall": 0.44642857142857145,
+        "f1": 0.3937007874015748,
+        "support": 56
+      },
+      "straight": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 74
+      },
+      "left_turn": {
+        "precision": 0.26262626262626265,
+        "recall": 0.6046511627906976,
+        "f1": 0.3661971830985916,
+        "support": 43
+      }
+    },
+    "macro_f1": 0.25329932350005546,
+    "balanced_accuracy": 0.35035991140642303
+  },
+  "linear_confusion_matrix": {
+    "reverse": {
+      "reverse": 83,
+      "stop": 3,
+      "forward": 17
+    },
+    "stop": {
+      "reverse": 36,
+      "stop": 3,
+      "forward": 31
+    },
+    "forward": {
+      "reverse": 0,
+      "stop": 0,
+      "forward": 0
+    }
+  },
+  "linear_classification_metrics": {
+    "total": 173,
+    "accuracy": 0.49710982658959535,
+    "per_class": {
+      "reverse": {
+        "precision": 0.6974789915966386,
+        "recall": 0.8058252427184466,
+        "f1": 0.7477477477477478,
+        "support": 103
+      },
+      "stop": {
+        "precision": 0.5,
+        "recall": 0.04285714285714286,
+        "f1": 0.07894736842105264,
+        "support": 70
+      },
+      "forward": {
+        "precision": 0.0,
+        "recall": null,
+        "f1": null,
+        "support": 0
+      }
+    },
+    "macro_f1": 0.4133475580844002,
+    "balanced_accuracy": 0.4243411927877947
+  },
+  "expert_linear_distribution": {
+    "counts": {
+      "reverse": 103,
+      "stop": 70,
+      "forward": 0
+    }
+  },
+  "predicted_linear_distribution": {
+    "counts": {
+      "reverse": 119,
+      "stop": 6,
+      "forward": 48
+    }
+  },
+  "correlation": {
+    "linear": 0.4242110264548036,
+    "angular": 0.029776748227980453
+  },
+  "error_metrics": {
+    "mae_linear": 0.3004555912275201,
+    "mae_angular": 1.086630332875846,
+    "rmse_linear": 0.3728200528082058,
+    "rmse_angular": 1.408872433977973
+  },
+  "magnitude_calibration": {
+    "linear": {
+      "expert_abs_mean": 0.28656093739955607,
+      "pred_abs_mean": 0.3652678758842666,
+      "mae": 0.3004555912275201,
+      "pred_over_expert_ratio": 1.2746603888127583
+    },
+    "angular": {
+      "expert_abs_mean": 0.6790912664102423,
+      "pred_abs_mean": 0.7483541888394797,
+      "mae": 1.086630332875846,
+      "pred_over_expert_ratio": 1.1019935402723842
+    }
+  },
+  "bias": {
+    "linear": 0.06571858939566687,
+    "angular": 0.24581134977691263
+  },
+  "stop_motion_confusion": {
+    "expert_stop_predicted_stop": 0,
+    "expert_stop_predicted_moving": 42,
+    "expert_moving_predicted_stop": 1,
+    "expert_moving_predicted_moving": 130,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0
+  },
+  "failure_category_counts": {
+    "WRONG_TURN_DIRECTION": 80,
+    "OVERSHOOT": 20,
+    "FAIL_TO_STOP": 42
+  },
+  "failure_category_analysis": {
+    "WRONG_TURN_DIRECTION": {
+      "count": 80,
+      "expert_angular_distribution": {
+        "right_turn": 31,
+        "straight": 32,
+        "left_turn": 17
+      },
+      "predicted_angular_distribution": {
+        "right_turn": 31,
+        "straight": 3,
+        "left_turn": 46
+      },
+      "average_expert_omega": -0.2680827677133493,
+      "average_predicted_omega": 0.14440560140646994
+    },
+    "FAIL_TO_STOP": {
+      "count": 42,
+      "average_predicted_linear_velocity": -0.13589562304938832,
+      "average_predicted_angular_velocity": 0.25780616815955865,
+      "average_predicted_action_magnitude": 0.7516504099563723
+    },
+    "OVERSHOOT": {
+      "count": 20,
+      "expert_mean_abs_linear": 0.19272893507150002,
+      "predicted_mean_abs_linear": 0.6077855668962002,
+      "expert_mean_abs_angular": 1.2817171674221755,
+      "predicted_mean_abs_angular": 0.7227778904139995
+    }
+  },
+  "normalization_metadata": {
+    "found": true,
+    "source_file": "outputs\\vla\\training\\full_episode_v1_stratified_2500\\checkpoint\\policy_preprocessor_step_5_normalizer_processor.safetensors",
+    "action_buffers": {
+      "so100-blue.buffer.action.mean": [
+        1.4211928844451904,
+        125.72054290771484,
+        125.41930389404297,
+        63.783164978027344,
+        -106.54012298583984,
+        3.3484723567962646
+      ],
+      "so100-blue.buffer.action.std": [
+        14.081991195678711,
+        39.43141555786133,
+        18.23808479309082,
+        23.48975372314453,
+        38.111175537109375,
+        5.0482869148254395
+      ],
+      "so100-red.buffer.action.mean": [
+        2.4387083053588867,
+        124.93787384033203,
+        123.55780029296875,
+        66.99261474609375,
+        -103.8768310546875,
+        2.8912413120269775
+      ],
+      "so100-red.buffer.action.std": [
+        14.299178123474121,
+        42.77220916748047,
+        18.876314163208008,
+        21.651918411254883,
+        33.53406524658203,
+        4.47797155380249
+      ],
+      "so100.buffer.action.mean": [
+        1.5959141254425049,
+        119.9442367553711,
+        109.769775390625,
+        56.70551300048828,
+        -27.422693252563477,
+        12.002785682678223
+      ],
+      "so100.buffer.action.std": [
+        26.39177894592285,
+        52.41140365600586,
+        49.85380554199219,
+        36.9983024597168,
+        59.35995101928711,
+        19.039955139160156
+      ]
+    },
+    "dataset_names_found": [
+      "so100",
+      "so100-blue",
+      "so100-red"
+    ],
+    "training_dataset_repo_id": "rover/full_episode_v1_success",
+    "warning": "INDICATOR: normalizer action buffers are keyed by ['so100', 'so100-blue', 'so100-red'], none of which appear in this run's training dataset_repo_id='rover/full_episode_v1_success'. This may mean actions are being normalized/un-normalized with a DIFFERENT dataset's statistics (e.g. the pretrained checkpoint's own reference data), not rover-specific values -- not a certain root cause, worth checking directly."
+  },
+  "diagnostic_conclusions": [
+    "ANGULAR OUTPUT COLLAPSE (indicator): predicted straight rate is 2% while expert straight rate is 43% (> 20pp difference)",
+    "ANGULAR OUTPUT COLLAPSE (indicator): predicted left_turn rate is 57% while expert left_turn rate is 25% (> 20pp difference)",
+    "STOP COLLAPSE (indicator): expert stop rate is 24%, predicted stop rate is 1% (> 20pp difference)"
+  ]
+}

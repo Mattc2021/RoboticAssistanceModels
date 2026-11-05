@@ -1,0 +1,205 @@
+{
+  "confusion_matrices": {
+    "angular_confusion_matrix": {
+      "classes": [
+        "left",
+        "straight",
+        "right"
+      ],
+      "counts": {
+        "left": {
+          "left": 30,
+          "straight": 3,
+          "right": 10
+        },
+        "straight": {
+          "left": 35,
+          "straight": 20,
+          "right": 19
+        },
+        "right": {
+          "left": 8,
+          "straight": 6,
+          "right": 42
+        }
+      },
+      "row_normalized_percentages": {
+        "left": {
+          "left": 69.76744186046511,
+          "straight": 6.976744186046512,
+          "right": 23.25581395348837
+        },
+        "straight": {
+          "left": 47.2972972972973,
+          "straight": 27.027027027027028,
+          "right": 25.675675675675674
+        },
+        "right": {
+          "left": 14.285714285714285,
+          "straight": 10.714285714285714,
+          "right": 75.0
+        }
+      }
+    },
+    "motion_confusion_matrix": {
+      "classes": [
+        "forward",
+        "stop",
+        "reverse"
+      ],
+      "counts": {
+        "forward": {
+          "forward": 0,
+          "stop": 0,
+          "reverse": 0
+        },
+        "stop": {
+          "forward": 0,
+          "stop": 52,
+          "reverse": 18
+        },
+        "reverse": {
+          "forward": 1,
+          "stop": 5,
+          "reverse": 97
+        }
+      },
+      "row_normalized_percentages": {
+        "forward": {
+          "forward": null,
+          "stop": null,
+          "reverse": null
+        },
+        "stop": {
+          "forward": 0.0,
+          "stop": 74.28571428571429,
+          "reverse": 25.71428571428571
+        },
+        "reverse": {
+          "forward": 0.9708737864077669,
+          "stop": 4.854368932038835,
+          "reverse": 94.1747572815534
+        }
+      }
+    }
+  },
+  "fixed_vs_stochastic": [
+    {
+      "metric": "linear_mae",
+      "fixed_noise": 0.12877861417175912,
+      "stochastic_mean_prediction": 0.12622834828270416
+    },
+    {
+      "metric": "angular_mae",
+      "fixed_noise": 0.5123967228731884,
+      "stochastic_mean_prediction": 0.49411418947668456
+    },
+    {
+      "metric": "turn_agreement",
+      "fixed_noise": 0.5317919075144508,
+      "stochastic_mean_prediction": 0.5144508670520231
+    },
+    {
+      "metric": "stop_accuracy",
+      "fixed_noise": 0.30952380952380953,
+      "stochastic_mean_prediction": 0.19047619047619047
+    },
+    {
+      "metric": "latency_ms",
+      "fixed_noise": 42.5209105014801,
+      "stochastic_mean_prediction": 1180.5087625980377
+    },
+    {
+      "metric": "mean_prediction_std_v",
+      "fixed_noise": null,
+      "stochastic_mean_prediction": 0.0426064427845137
+    },
+    {
+      "metric": "mean_prediction_std_omega",
+      "fixed_noise": null,
+      "stochastic_mean_prediction": 0.12661615458742387
+    },
+    {
+      "metric": "angular_sign_consistency",
+      "fixed_noise": null,
+      "stochastic_mean_prediction": 0.8308285163776493
+    },
+    {
+      "metric": "stop_move_consistency",
+      "fixed_noise": null,
+      "stochastic_mean_prediction": 0.940655105973025
+    }
+  ],
+  "train_vs_test": {
+    "rows": [
+      {
+        "metric": "linear_mae",
+        "train": 0.03388428034134458,
+        "test": 0.12877861417175912
+      },
+      {
+        "metric": "angular_mae",
+        "train": 0.14374436814631178,
+        "test": 0.5123967228731884
+      },
+      {
+        "metric": "turn_agreement",
+        "train": 0.7545533391153513,
+        "test": 0.5317919075144508
+      },
+      {
+        "metric": "motion_agreement",
+        "train": 0.9522983521248916,
+        "test": 0.861271676300578
+      },
+      {
+        "metric": "stop_accuracy",
+        "train": 0.43137254901960786,
+        "test": 0.30952380952380953
+      },
+      {
+        "metric": "corr_v",
+        "train": 0.9795884220494555,
+        "test": 0.7231903299889146
+      },
+      {
+        "metric": "corr_omega",
+        "train": 0.9666293969435328,
+        "test": 0.618417650208452
+      },
+      {
+        "metric": "wrong_turn_rate",
+        "train": 0.12489158716392021,
+        "test": 0.3179190751445087
+      },
+      {
+        "metric": "fail_to_stop_rate",
+        "train": 0.12575888985255854,
+        "test": 0.1676300578034682
+      }
+    ],
+    "verdict": "TRAIN BAD + TEST BAD",
+    "train_metrics": {
+      "linear_mae": 0.03388428034134458,
+      "angular_mae": 0.14374436814631178,
+      "turn_agreement": 0.7545533391153513,
+      "motion_agreement": 0.9522983521248916,
+      "stop_accuracy": 0.43137254901960786,
+      "corr_v": 0.9795884220494555,
+      "corr_omega": 0.9666293969435328,
+      "wrong_turn_rate": 0.12489158716392021,
+      "fail_to_stop_rate": 0.12575888985255854
+    },
+    "test_metrics": {
+      "linear_mae": 0.12877861417175912,
+      "angular_mae": 0.5123967228731884,
+      "turn_agreement": 0.5317919075144508,
+      "motion_agreement": 0.861271676300578,
+      "stop_accuracy": 0.30952380952380953,
+      "corr_v": 0.7231903299889146,
+      "corr_omega": 0.618417650208452,
+      "wrong_turn_rate": 0.3179190751445087,
+      "fail_to_stop_rate": 0.1676300578034682
+    }
+  }
+}

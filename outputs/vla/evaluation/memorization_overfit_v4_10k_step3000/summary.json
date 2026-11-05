@@ -1,0 +1,43 @@
+{
+  "num_frames": 94,
+  "schema_version": "3.0",
+  "action_fields": [
+    "linear_velocity_mps",
+    "angular_velocity_radps"
+  ],
+  "mae_linear_velocity": 0.05303231561605997,
+  "mae_angular_velocity": 0.3064946130294591,
+  "mae_left_wheel_velocity": null,
+  "mae_right_wheel_velocity": null,
+  "steering_direction_agreement": null,
+  "straight_motion_agreement": null,
+  "reverse_accuracy": 0.9302325581395349,
+  "turn_direction_agreement": 0.6063829787234043,
+  "motion_category_agreement": 0.7446808510638298,
+  "stop_accuracy": 0.13513513513513514,
+  "mean_action_magnitude_error": 0.2728917114146001,
+  "mean_action_smoothness": 0.6215455941203235,
+  "median_inference_latency_ms": 114.41010236740112,
+  "finite_action_rate": 1.0,
+  "failure_counts": {
+    "WRONG_TURN_DIRECTION": 5,
+    "OVERSHOOT": 0,
+    "FAIL_TO_STOP": 32,
+    "OSCILLATION": 0,
+    "COLLISION": 0,
+    "TARGET_LOST": 0,
+    "STUCK": 0,
+    "LANGUAGE_CONFUSION": 0,
+    "OTHER": 0
+  },
+  "checkpoint_dir": "outputs\\vla\\training\\memorization_overfit_v4_10k\\checkpoint_step_3000",
+  "dataset_root": "datasets\\custom\\vla\\lerobot\\full_episode_v1_success",
+  "noise_mode": "fixed",
+  "noise_seed": 42,
+  "mean_prediction_std_v": null,
+  "mean_prediction_std_omega": null,
+  "angular_sign_consistency": null,
+  "stop_move_consistency": null,
+  "ode_num_steps": 10,
+  "errors": []
+}

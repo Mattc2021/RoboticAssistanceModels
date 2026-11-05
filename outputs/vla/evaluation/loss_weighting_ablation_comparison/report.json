@@ -1,0 +1,192 @@
+{
+  "variants": [
+    {
+      "variant": "A",
+      "eval_dir": "outputs\\vla\\evaluation\\loss_weighting_ablation_A",
+      "num_frames": 94,
+      "linear_mae": 0.019586416989307295,
+      "angular_mae": 0.09148843035082076,
+      "turn_agreement": 0.8191489361702128,
+      "stop_accuracy": 0.6216216216216216,
+      "corr_v": 0.9952651149926226,
+      "corr_omega": 0.9953486613767337,
+      "wrong_turn_count": 3,
+      "fail_to_stop_count": 14,
+      "near_zero_omega_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": 0.034443930782473244,
+        "median_pred_omega": 0.024992723017930984,
+        "mean_abs_pred_omega": 0.05409506497044976,
+        "median_abs_pred_omega": 0.04297548159956932,
+        "pct_abs_pred_omega_le_0.05": 58.97435897435898,
+        "pct_abs_pred_omega_le_0.10": 79.48717948717949,
+        "pct_abs_pred_omega_le_0.15": 94.87179487179486,
+        "pct_abs_pred_omega_le_0.20": 100.0
+      },
+      "direction_breakdown": {
+        "expert_omega_lt_neg0.05": {
+          "count": 22,
+          "angular_mae": 0.12608389217745175,
+          "mean_pred_omega": -1.195021968673576,
+          "class_agreement_rate": 0.9545454545454546
+        },
+        "expert_omega_near_zero": {
+          "count": 39,
+          "angular_mae": 0.05362699093679205,
+          "mean_pred_omega": 0.034443930782473244,
+          "class_agreement_rate": 0.5897435897435898
+        },
+        "expert_omega_gt_pos0.05": {
+          "count": 33,
+          "angular_mae": 0.11317012662237341,
+          "mean_pred_omega": 1.2946811494502155,
+          "class_agreement_rate": 1.0
+        }
+      }
+    },
+    {
+      "variant": "B",
+      "eval_dir": "outputs\\vla\\evaluation\\loss_weighting_ablation_B",
+      "num_frames": 94,
+      "linear_mae": 0.021260861785428478,
+      "angular_mae": 0.09625735866064404,
+      "turn_agreement": 0.7872340425531915,
+      "stop_accuracy": 0.5675675675675675,
+      "corr_v": 0.9959339260291498,
+      "corr_omega": 0.994867138810967,
+      "wrong_turn_count": 4,
+      "fail_to_stop_count": 16,
+      "near_zero_omega_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": 0.04522261599031014,
+        "median_pred_omega": 0.031137902289628983,
+        "mean_abs_pred_omega": 0.06197392169195108,
+        "median_abs_pred_omega": 0.04573054611682892,
+        "pct_abs_pred_omega_le_0.05": 53.84615384615385,
+        "pct_abs_pred_omega_le_0.10": 76.92307692307693,
+        "pct_abs_pred_omega_le_0.15": 92.3076923076923,
+        "pct_abs_pred_omega_le_0.20": 97.43589743589743
+      },
+      "direction_breakdown": {
+        "expert_omega_lt_neg0.05": {
+          "count": 22,
+          "angular_mae": 0.13315112897279588,
+          "mean_pred_omega": -1.1921998071907596,
+          "class_agreement_rate": 0.9090909090909091
+        },
+        "expert_omega_near_zero": {
+          "count": 39,
+          "angular_mae": 0.06150584765829337,
+          "mean_pred_omega": 0.04522261599031014,
+          "class_agreement_rate": 0.5384615384615384
+        },
+        "expert_omega_gt_pos0.05": {
+          "count": 33,
+          "angular_mae": 0.11273147933410876,
+          "mean_pred_omega": 1.3120062378319828,
+          "class_agreement_rate": 1.0
+        }
+      }
+    },
+    {
+      "variant": "C",
+      "eval_dir": "outputs\\vla\\evaluation\\loss_weighting_ablation_C",
+      "num_frames": 94,
+      "linear_mae": 0.019298506150160856,
+      "angular_mae": 0.0757952157378276,
+      "turn_agreement": 0.851063829787234,
+      "stop_accuracy": 0.7027027027027027,
+      "corr_v": 0.99609147767351,
+      "corr_omega": 0.9958594073199786,
+      "wrong_turn_count": 3,
+      "fail_to_stop_count": 11,
+      "near_zero_omega_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": 0.03067410069828232,
+        "median_pred_omega": 0.02167913131415844,
+        "mean_abs_pred_omega": 0.04466692808394631,
+        "median_abs_pred_omega": 0.03723118454217911,
+        "pct_abs_pred_omega_le_0.05": 66.66666666666666,
+        "pct_abs_pred_omega_le_0.10": 89.74358974358975,
+        "pct_abs_pred_omega_le_0.15": 100.0,
+        "pct_abs_pred_omega_le_0.20": 100.0
+      },
+      "direction_breakdown": {
+        "expert_omega_lt_neg0.05": {
+          "count": 22,
+          "angular_mae": 0.11025201224467972,
+          "mean_pred_omega": -1.2045404921201142,
+          "class_agreement_rate": 0.9545454545454546
+        },
+        "expert_omega_near_zero": {
+          "count": 39,
+          "angular_mae": 0.044198854050288595,
+          "mean_pred_omega": 0.03067410069828232,
+          "class_agreement_rate": 0.6666666666666666
+        },
+        "expert_omega_gt_pos0.05": {
+          "count": 33,
+          "angular_mae": 0.09016517278822986,
+          "mean_pred_omega": 1.256434408778494,
+          "class_agreement_rate": 1.0
+        }
+      }
+    },
+    {
+      "variant": "D",
+      "eval_dir": "outputs\\vla\\evaluation\\loss_weighting_ablation_D",
+      "num_frames": 94,
+      "linear_mae": 0.02726583717579141,
+      "angular_mae": 0.08562559083579703,
+      "turn_agreement": 0.8297872340425532,
+      "stop_accuracy": 0.5945945945945946,
+      "corr_v": 0.9945520621066661,
+      "corr_omega": 0.9954239446159046,
+      "wrong_turn_count": 2,
+      "fail_to_stop_count": 15,
+      "near_zero_omega_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": 0.012023510888983041,
+        "median_pred_omega": 0.0018388545140624046,
+        "mean_abs_pred_omega": 0.050218853717431046,
+        "median_abs_pred_omega": 0.039562661200761795,
+        "pct_abs_pred_omega_le_0.05": 61.53846153846154,
+        "pct_abs_pred_omega_le_0.10": 84.61538461538461,
+        "pct_abs_pred_omega_le_0.15": 100.0,
+        "pct_abs_pred_omega_le_0.20": 100.0
+      },
+      "direction_breakdown": {
+        "expert_omega_lt_neg0.05": {
+          "count": 22,
+          "angular_mae": 0.12938169974156402,
+          "mean_pred_omega": -1.2009483158419079,
+          "class_agreement_rate": 0.9545454545454546
+        },
+        "expert_omega_near_zero": {
+          "count": 39,
+          "angular_mae": 0.05002641902329066,
+          "mean_pred_omega": 0.012023510888983041,
+          "class_agreement_rate": 0.6153846153846154
+        },
+        "expert_omega_gt_pos0.05": {
+          "count": 33,
+          "angular_mae": 0.09852660007097504,
+          "mean_pred_omega": 1.2770562421417597,
+          "class_agreement_rate": 1.0
+        }
+      }
+    }
+  ],
+  "selection": {
+    "verdict": "LOSS WEIGHTING SELECTED",
+    "selected_variant": "C",
+    "reason": "lowest median |pred omega| on near-zero-expert-omega frames (0.0372) among eligible candidates ['C'] (ties broken by higher stop_accuracy)",
+    "rejected": {
+      "B": "turn_agreement=0.7872340425531915 worse than control=0.8191489361702128",
+      "D": "linear_mae=0.02726583717579141 regresses vs control=0.019586416989307295"
+    },
+    "eligible_variants": [
+      "C"
+    ]
+  }
+}

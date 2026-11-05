@@ -1,0 +1,24 @@
+{
+  "num_frames": 524,
+  "mae_linear_velocity": 0.06058610159590954,
+  "mae_angular_velocity": 0.04174390767224645,
+  "turn_direction_agreement": 0.7080152671755725,
+  "motion_category_agreement": 0.851145038167939,
+  "stop_accuracy": 0.0,
+  "mean_action_magnitude_error": 0.05692863487630027,
+  "mean_action_smoothness": 0.07084645646725084,
+  "median_inference_latency_ms": 41.28630459308624,
+  "finite_action_rate": 1.0,
+  "failure_counts": {
+    "WRONG_TURN_DIRECTION": 152,
+    "OVERSHOOT": 18,
+    "FAIL_TO_STOP": 13,
+    "OSCILLATION": 0,
+    "COLLISION": 0,
+    "TARGET_LOST": 0,
+    "STUCK": 0,
+    "LANGUAGE_CONFUSION": 0,
+    "OTHER": 0
+  },
+  "errors": []
+}

@@ -1,0 +1,241 @@
+{
+  "num_frames": 1153,
+  "thresholds": {
+    "stop_threshold_mps": 0.05,
+    "stop_threshold_radps": 0.05,
+    "turn_deadband_radps": 0.05
+  },
+  "angular_convention": {
+    "positive_is": "left_turn",
+    "negative_is": "right_turn"
+  },
+  "expert_angular_distribution": {
+    "counts": {
+      "right_turn": 390,
+      "straight": 427,
+      "left_turn": 336
+    },
+    "pct": {
+      "right_turn": 33.82480485689506,
+      "straight": 37.0338248048569,
+      "left_turn": 29.14137033824805
+    },
+    "stats": {
+      "count": 1153,
+      "mean": 0.03598730272172441,
+      "median": 0.0,
+      "std": 0.9491279329340667,
+      "min": -2.5,
+      "max": 2.5,
+      "p25": -0.3820154368877411,
+      "p75": 0.4676279127597809,
+      "p95": 2.0795191764831507
+    }
+  },
+  "predicted_angular_distribution": {
+    "counts": {
+      "right_turn": 529,
+      "straight": 67,
+      "left_turn": 557
+    },
+    "pct": {
+      "right_turn": 45.88031222896791,
+      "straight": 5.810928013876843,
+      "left_turn": 48.30875975715525
+    },
+    "stats": {
+      "count": 1153,
+      "mean": 0.06500694858546774,
+      "median": 0.02101733162999153,
+      "std": 0.7893068179009106,
+      "min": -2.620206117630005,
+      "max": 2.889129161834717,
+      "p25": -0.40528637170791626,
+      "p75": 0.5007311105728149,
+      "p95": 1.5832353591918924
+    }
+  },
+  "angular_confusion_matrix": {
+    "right_turn": {
+      "right_turn": 245,
+      "straight": 22,
+      "left_turn": 123
+    },
+    "straight": {
+      "right_turn": 175,
+      "straight": 27,
+      "left_turn": 225
+    },
+    "left_turn": {
+      "right_turn": 109,
+      "straight": 18,
+      "left_turn": 209
+    }
+  },
+  "angular_classification_metrics": {
+    "total": 1153,
+    "accuracy": 0.417172593235039,
+    "per_class": {
+      "right_turn": {
+        "precision": 0.46313799621928164,
+        "recall": 0.6282051282051282,
+        "f1": 0.5331882480957563,
+        "support": 390
+      },
+      "straight": {
+        "precision": 0.40298507462686567,
+        "recall": 0.06323185011709602,
+        "f1": 0.10931174089068826,
+        "support": 427
+      },
+      "left_turn": {
+        "precision": 0.3752244165170557,
+        "recall": 0.6220238095238095,
+        "f1": 0.46808510638297873,
+        "support": 336
+      }
+    },
+    "macro_f1": 0.3701950317898077,
+    "balanced_accuracy": 0.43782026261534457
+  },
+  "linear_confusion_matrix": {
+    "reverse": {
+      "reverse": 614,
+      "stop": 19,
+      "forward": 12
+    },
+    "stop": {
+      "reverse": 196,
+      "stop": 137,
+      "forward": 138
+    },
+    "forward": {
+      "reverse": 18,
+      "stop": 7,
+      "forward": 12
+    }
+  },
+  "linear_classification_metrics": {
+    "total": 1153,
+    "accuracy": 0.6617519514310495,
+    "per_class": {
+      "reverse": {
+        "precision": 0.7415458937198067,
+        "recall": 0.951937984496124,
+        "f1": 0.8336727766463001,
+        "support": 645
+      },
+      "stop": {
+        "precision": 0.8404907975460123,
+        "recall": 0.2908704883227176,
+        "f1": 0.4321766561514196,
+        "support": 471
+      },
+      "forward": {
+        "precision": 0.07407407407407407,
+        "recall": 0.32432432432432434,
+        "f1": 0.12060301507537688,
+        "support": 37
+      }
+    },
+    "macro_f1": 0.46215081595769886,
+    "balanced_accuracy": 0.522377599047722
+  },
+  "expert_linear_distribution": {
+    "counts": {
+      "reverse": 645,
+      "stop": 471,
+      "forward": 37
+    }
+  },
+  "predicted_linear_distribution": {
+    "counts": {
+      "reverse": 828,
+      "stop": 163,
+      "forward": 162
+    }
+  },
+  "correlation": {
+    "linear": 0.7075214107612459,
+    "angular": 0.2670462037150654
+  },
+  "error_metrics": {
+    "mae_linear": 0.15713332605264282,
+    "mae_angular": 0.767185525727359,
+    "rmse_linear": 0.21571971925675568,
+    "rmse_angular": 1.0604594367900182
+  },
+  "magnitude_calibration": {
+    "linear": {
+      "expert_abs_mean": 0.28362824029080386,
+      "pred_abs_mean": 0.30066445412991466,
+      "mae": 0.15713332605264282,
+      "pred_over_expert_ratio": 1.060065294702825
+    },
+    "angular": {
+      "expert_abs_mean": 0.6259396219888987,
+      "pred_abs_mean": 0.5973233799643957,
+      "mae": 0.767185525727359,
+      "pred_over_expert_ratio": 0.9542827438634159
+    }
+  },
+  "bias": {
+    "linear": 0.0027704102576630316,
+    "angular": 0.02901964586374333
+  },
+  "stop_motion_confusion": {
+    "expert_stop_predicted_stop": 7,
+    "expert_stop_predicted_moving": 248,
+    "expert_moving_predicted_stop": 9,
+    "expert_moving_predicted_moving": 889,
+    "precision": 0.4375,
+    "recall": 0.027450980392156862,
+    "f1": 0.051660516605166046
+  },
+  "failure_category_counts": {
+    "WRONG_TURN_DIRECTION": 433,
+    "FAIL_TO_STOP": 248,
+    "OVERSHOOT": 55
+  },
+  "failure_category_analysis": {
+    "WRONG_TURN_DIRECTION": {
+      "count": 433,
+      "expert_angular_distribution": {
+        "right_turn": 145,
+        "straight": 161,
+        "left_turn": 127
+      },
+      "predicted_angular_distribution": {
+        "right_turn": 187,
+        "straight": 40,
+        "left_turn": 206
+      },
+      "average_expert_omega": 0.028460497624298888,
+      "average_predicted_omega": 0.1008901495839239
+    },
+    "FAIL_TO_STOP": {
+      "count": 248,
+      "average_predicted_linear_velocity": -0.11847797510845046,
+      "average_predicted_angular_velocity": 0.1573720720592856,
+      "average_predicted_action_magnitude": 0.5817060728087515
+    },
+    "OVERSHOOT": {
+      "count": 55,
+      "expert_mean_abs_linear": 0.13770052333870395,
+      "predicted_mean_abs_linear": 0.3927371789108623,
+      "expert_mean_abs_angular": 1.2689548850736834,
+      "predicted_mean_abs_angular": 0.659274727173827
+    }
+  },
+  "normalization_metadata": {
+    "found": true,
+    "source_file": "outputs\\vla\\training\\full_episode_v1_chunk10_2500\\checkpoint\\policy_preprocessor_step_5_normalizer_processor.safetensors",
+    "action_buffers": {},
+    "dataset_names_found": [],
+    "warning": "normalizer file exists but has no '*.buffer.action.*' entries"
+  },
+  "diagnostic_conclusions": [
+    "ANGULAR OUTPUT COLLAPSE (indicator): predicted straight rate is 6% while expert straight rate is 37% (> 20pp difference)",
+    "STOP COLLAPSE (indicator): expert stop rate is 22%, predicted stop rate is 1% (> 20pp difference)"
+  ]
+}

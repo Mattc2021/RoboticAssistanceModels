@@ -1,0 +1,84 @@
+{
+  "angular_confusion_matrix": {
+    "classes": [
+      "left",
+      "straight",
+      "right"
+    ],
+    "counts": {
+      "left": {
+        "left": 30,
+        "straight": 3,
+        "right": 10
+      },
+      "straight": {
+        "left": 35,
+        "straight": 20,
+        "right": 19
+      },
+      "right": {
+        "left": 8,
+        "straight": 6,
+        "right": 42
+      }
+    },
+    "row_normalized_percentages": {
+      "left": {
+        "left": 69.76744186046511,
+        "straight": 6.976744186046512,
+        "right": 23.25581395348837
+      },
+      "straight": {
+        "left": 47.2972972972973,
+        "straight": 27.027027027027028,
+        "right": 25.675675675675674
+      },
+      "right": {
+        "left": 14.285714285714285,
+        "straight": 10.714285714285714,
+        "right": 75.0
+      }
+    }
+  },
+  "motion_confusion_matrix": {
+    "classes": [
+      "forward",
+      "stop",
+      "reverse"
+    ],
+    "counts": {
+      "forward": {
+        "forward": 0,
+        "stop": 0,
+        "reverse": 0
+      },
+      "stop": {
+        "forward": 0,
+        "stop": 52,
+        "reverse": 18
+      },
+      "reverse": {
+        "forward": 1,
+        "stop": 5,
+        "reverse": 97
+      }
+    },
+    "row_normalized_percentages": {
+      "forward": {
+        "forward": null,
+        "stop": null,
+        "reverse": null
+      },
+      "stop": {
+        "forward": 0.0,
+        "stop": 74.28571428571429,
+        "reverse": 25.71428571428571
+      },
+      "reverse": {
+        "forward": 0.9708737864077669,
+        "stop": 4.854368932038835,
+        "reverse": 94.1747572815534
+      }
+    }
+  }
+}
