@@ -1,0 +1,9 @@
+{
+  "dataset": "refcoco+",
+  "split": "val",
+  "num_samples": 50,
+  "num_unique_images": 8,
+  "avg_expression_length_words": 3.3,
+  "min_expression_length_words": 1,
+  "max_expression_length_words": 12
+}

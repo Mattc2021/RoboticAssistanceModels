@@ -224,7 +224,7 @@ outputs/grounding
 outputs/live_grounding
 outputs/live_tracking
 outputs/refcoco_samples
-outputs/vla/smoke_tests
+outputs/vla/
 
 # Day 5: promoted/aggregated datasets are generated artifacts, reproducible
 # by re-running scripts/promote_session.py / aggregate_failures.py against
