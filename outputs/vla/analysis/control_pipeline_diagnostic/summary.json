@@ -1,0 +1,433 @@
+{
+  "part_a": {
+    "overall": {
+      "command_count": 9031,
+      "reverse_pct": 69.51611117262762,
+      "stop_pct": 26.110065330528183,
+      "forward_pct": 4.373823496844204
+    },
+    "pooled_wheel_statistics": {
+      "straight_driving_pairs_pooled": 561,
+      "pooled_corr_linear_vs_left_wheel": 0.5259851053734488,
+      "pooled_corr_linear_vs_right_wheel": -0.5790042050707546,
+      "pooled_fraction_left_right_opposite_raw_sign_straight_driving": 0.9893048128342246,
+      "turn_in_place_pairs_pooled": 500,
+      "pooled_corr_angular_vs_left_wheel": -0.6179251246080866,
+      "pooled_corr_angular_vs_right_wheel": -0.3863831788556376
+    },
+    "linear_sign_verdict": {
+      "verdict": "INCONCLUSIVE",
+      "reverse_pct": 69.51611117262762,
+      "stop_pct": 26.110065330528183,
+      "forward_pct": 4.373823496844204,
+      "suspicious_episode_count": 6,
+      "suspicious_episode_ids": [
+        "session_20261021_173121_ep004",
+        "session_20261021_173121_ep006",
+        "session_20261021_173121_ep009",
+        "session_20261021_173121_ep010",
+        "session_20261021_173121_ep011",
+        "session_20261021_173121_ep013"
+      ],
+      "mean_corr_linear_vs_left_wheel": 0.6182826310269528,
+      "mean_corr_linear_vs_right_wheel": -0.6785612531900566,
+      "reasoning": [
+        "No independent ground truth for the rover's absolute physical forward/reverse direction exists in this repository (no video, GPS, or confirmed ODrive sign) -- see docs/teleop_collection.md and the TODO(HARDWARE) note above apply_diagnostic_sign_candidate in ros2_sources.py. The odrive_driver/ODrive wiring stage is not implemented in this codebase at all, so it cannot be code-traced.",
+        "Dataset-wide: 69.5% reverse / 26.1% stop / 4.4% forward across 9031 commands -- the inverse of what a rover primarily driven toward targets would be expected to produce.",
+        "6 episode(s) are >=90% reverse-classified despite an instruction with no reverse/retreat language: session_20261021_173121_ep004, session_20261021_173121_ep006, session_20261021_173121_ep009, session_20261021_173121_ep010, session_20261021_173121_ep011, session_20261021_173121_ep013",
+        "Pooled (dataset-wide, not per-episode-averaged) correlation on 561 straight-driving command/telemetry pairs: corr(linear_velocity_mps, left_velocity_turns_s)=0.526, corr(linear_velocity_mps, right_velocity_turns_s)=-0.579.",
+        "During straight driving, left_velocity_turns_s and right_velocity_turns_s have OPPOSITE raw sign 98.9% of the time -- the expected signature of two differential-drive motors mounted as mirror images reporting raw per-motor rotation with no orientation correction applied (this matches the pre-existing DEFAULT_SIGN_CANDIDATE=(left=-1,right=+1) placeholder already present in ros2_sources.py from an earlier session). This explains why the two wheel correlations above have opposite sign -- it is a property of the raw ODrive telemetry's motor mounting, not evidence of an inconsistent command<->wheel mapping. Each wheel's OWN correlation magnitude being large and consistently-signed (not near zero, not flipping) shows the command DOES drive the wheels in a stable, monotonic way -- i.e. whatever the sign convention turns out to be, it looks like a single consistent global flip, not a broken/random mapping, which a bench test should resolve cleanly.",
+        "VERDICT RATIONALE: the combination of (a) dataset-wide reverse-dominant distribution, (b) multiple whole episodes with ordinary forward-approach instructions classified almost entirely reverse, and (c) no contrary evidence available in-repo, is consistent with (but does not prove) a sign convention mismatch between this schema's documented assumption (positive=forward, from src/vla/schemas.py, inherited from simulation) and this rover's actual teleop_twist_joy/joystick configuration or drivetrain. Remains INCONCLUSIVE on the absolute direction without a bench test."
+      ]
+    },
+    "angular_sign_verdict": {
+      "verdict": "INCONCLUSIVE",
+      "mean_corr_angular_vs_wheel_diff": 0.048145541451163294,
+      "turn_in_place_pairs": 500,
+      "reasoning": [
+        "Assumed convention (src/vla/schemas.py, inherited from simulation): positive angular_velocity_radps = counterclockwise = left turn, negative = clockwise = right turn.",
+        "Turn-in-place command/telemetry pairs available for correlation: 500 (frames with |linear_velocity_mps| < 0.05 and |angular_velocity_radps| > 0.05).",
+        "Mean corr(angular_velocity_radps, right_velocity_turns_s - left_velocity_turns_s) = 0.048 across episodes with turn-in-place data -- this tests only INTERNAL consistency between the commanded Twist and the ODrive differential response, not the absolute physical left/right mapping, since the ODrive's own left/right sign convention is unconfirmed (same caveat as the linear case).",
+        "Pooled (dataset-wide) corr(angular_velocity_radps, left_velocity_turns_s)=-0.618, corr(angular_velocity_radps, right_velocity_turns_s)=-0.386, pooled over 500 turn-in-place pairs. Unlike the straight-driving case, these are NOT clean opposite-sign-equal-magnitude pairs, which is consistent with real teleop 'turn in place' commands rarely being pure rotation (operators usually turn while still moving a little, so the |linear|<0.05 filter likely admits a noisier, partially-contaminated sample) -- this analysis is accordingly noisier than the linear case.",
+        "No independent ground truth for physical left/right exists in this repository -- same limitation as the linear case. Internal command<->telemetry consistency alone cannot confirm or refute the assumed convention."
+      ]
+    },
+    "note": "This script finds no independent ground truth for the rover's physical left/right or forward/reverse direction anywhere in this repository (no video, no GPS/visual odometry, no confirmed ODrive encoder sign) -- see docs/teleop_collection.md's explicit list of unconfirmed hardware questions. Verdicts below are therefore evidence-based flags for a targeted bench test, not a proof of which physical direction is correct.",
+    "episode_count": 32
+  },
+  "part_b": {
+    "checkpoint": ".\\outputs\\vla\\training\\full_episode_v1_stratified_2500\\checkpoint",
+    "dataset_root": ".\\datasets\\custom\\vla\\lerobot\\full_episode_v1_success",
+    "checkpoint_load_time_s": 35.54587531089783,
+    "chunk_config": {
+      "chunk_size": 50,
+      "n_action_steps": 50,
+      "n_obs_steps": 1,
+      "max_action_dim": 32,
+      "action_delta_indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49
+      ],
+      "fps": 10
+    },
+    "sample_inspection": {
+      "frame_absolute_index": 0,
+      "episode_index": 0,
+      "frame_index": 0,
+      "action_shape": [
+        50,
+        2
+      ],
+      "action_values": [
+        [
+          -0.43326956033706665,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          -0.6380000114440918,
+          -0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "padding_mask_keys_present": [
+        "action_is_pad",
+        "observation.images.front_is_pad",
+        "observation.state_is_pad"
+      ],
+      "action_is_pad_values": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "action_is_pad_valid_count": 50
+    },
+    "padding_key_check": {
+      "lerobot_version": "0.4.4",
+      "dataset_produces_key_format": "f'{key}_is_pad'",
+      "dataset_produces_key_for_action": "action_is_pad",
+      "model_forward_source_line": "actions_is_pad = batch.get(\"actions_id_pad\")",
+      "model_looks_up_key": "actions_id_pad",
+      "mismatch_confirmed": true
+    },
+    "padding_overall": {
+      "total_samples": 1420,
+      "chunk_size": 50,
+      "mean_valid_future_actions": 28.95,
+      "median_valid_future_actions": 29.0,
+      "p10_valid_future_actions": 6.0,
+      "p25_valid_future_actions": 15.0,
+      "p75_valid_future_actions": 45.0,
+      "p90_valid_future_actions": 50.0,
+      "pct_samples_eq_50": 20.492957746478872,
+      "pct_samples_ge_25": 57.74647887323944,
+      "pct_samples_ge_10": 84.15492957746478,
+      "pct_samples_lt_10": 15.845070422535212,
+      "pct_samples_supporting_horizon_50": 20.492957746478872,
+      "pct_samples_supporting_horizon_20": 66.54929577464789,
+      "pct_samples_supporting_horizon_10": 84.15492957746478,
+      "pct_samples_supporting_horizon_5": 92.95774647887323
+    },
+    "stochasticity_random_noise_avg_std_v": 0.3266539369037358,
+    "stochasticity_random_noise_avg_std_omega": 0.9296435895745868,
+    "stochasticity_fixed_noise_avg_std_v": 0.0,
+    "stochasticity_fixed_noise_avg_std_omega": 0.0
+  },
+  "verdicts": {
+    "LINEAR_SIGN": "INCONCLUSIVE",
+    "ANGULAR_SIGN": "INCONCLUSIVE",
+    "ACTION_PADDING": "MASK MISMATCH",
+    "INFERENCE_STOCHASTICITY": "HIGH",
+    "CURRENT_CHUNK_HORIZON": "50 actions / 5.0s"
+  },
+  "recommendations": [
+    "Run a short, deliberate bench test: push the joystick forward-only for 5s with the rover on blocks (wheels off the ground), watch wheel rotation direction directly, and compare the simultaneously recorded linear_velocity_mps sign against the observed physical direction.",
+    "The actions_id_pad/action_is_pad key mismatch is a real lerobot==0.4.4 upstream defect (not rover-specific) that lets clamped/repeated end-of-episode actions contribute to the training loss with full weight for every padded chunk position. Consider patching only the local lerobot install (or filing upstream) rather than changing chunk_size, since smaller chunk_size would reduce padding exposure but also reduce the prediction horizon.",
+    "Angular prediction variance across repeated samples is non-trivial; if this checkpoint is ever used for closed-loop control, consider averaging multiple samples or using a fixed seed per control step rather than relying on a single draw."
+  ]
+}

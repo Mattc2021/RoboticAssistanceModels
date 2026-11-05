@@ -1,0 +1,71 @@
+{
+  "memorization_verdict": {
+    "verdict": "MEMORIZATION TEST FAILED",
+    "passed": false,
+    "checks": {
+      "linear_mae_below_target": true,
+      "angular_mae_below_target": true,
+      "turn_agreement_above_target": false,
+      "stop_accuracy_above_target": false,
+      "angular_correlation_strongly_positive": true
+    },
+    "values": {
+      "linear_mae": 0.041855514210529944,
+      "angular_mae": 0.2158920983684824,
+      "turn_agreement": 0.648936170212766,
+      "stop_accuracy": 0.1891891891891892,
+      "angular_correlation": 0.9713364954180065
+    },
+    "targets": {
+      "linear_mae_target": 0.1,
+      "angular_mae_target": 0.3,
+      "turn_agreement_target": 0.8,
+      "stop_accuracy_target": 0.7,
+      "strong_positive_correlation_target": 0.5
+    },
+    "linear_correlation": 0.9738654211644878
+  },
+  "action_dim_loss_trend": {
+    "available": true,
+    "num_steps": 3000,
+    "total_loss_first_decile_mean": 0.5074407048026721,
+    "total_loss_last_decile_mean": 0.8479345538218817,
+    "total_loss_decreased": false,
+    "linear_loss_first_decile_mean": 0.7487095584596197,
+    "linear_loss_last_decile_mean": 0.1142106427066028,
+    "linear_loss_decreased": true,
+    "angular_loss_first_decile_mean": 1.450003575483958,
+    "angular_loss_last_decile_mean": 0.2175166659678022,
+    "angular_loss_decreased": true
+  },
+  "stop_behavior_breakdown": {
+    "expert_stop_frame_count": 37,
+    "predicted_stop_count": 33,
+    "predicted_reverse_count": 2,
+    "predicted_forward_count": 2,
+    "predicted_abs_linear_velocity_stats": {
+      "count": 37,
+      "mean": 0.036280478174621995,
+      "median": 0.0188789963722229,
+      "std": 0.066602975596896,
+      "min": 0.0006043016910552979,
+      "max": 0.4165004789829254,
+      "p25": 0.011813163757324219,
+      "p75": 0.035756587982177734,
+      "p95": 0.07455742061138138
+    },
+    "predicted_abs_angular_velocity_stats": {
+      "count": 37,
+      "mean": 0.20530276743040696,
+      "median": 0.12747982144355774,
+      "std": 0.2528012486665256,
+      "min": 0.003178723156452179,
+      "max": 1.5034834146499634,
+      "p25": 0.09616527706384659,
+      "p75": 0.2537284791469574,
+      "p95": 0.4886669397354122
+    }
+  },
+  "training_dir": "outputs\\vla\\training\\memorization_overfit_v3_masked_smolvla_opt",
+  "evaluation_dir": "outputs\\vla\\evaluation\\memorization_overfit_v3_masked_smolvla_opt"
+}

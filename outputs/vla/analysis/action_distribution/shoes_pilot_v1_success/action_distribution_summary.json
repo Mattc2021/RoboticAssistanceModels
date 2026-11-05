@@ -1,0 +1,220 @@
+{
+  "schema_version": "3.0",
+  "action_fields": [
+    "linear_velocity_mps",
+    "angular_velocity_radps"
+  ],
+  "angular_convention": {
+    "positive_is": "left_turn",
+    "negative_is": "right_turn",
+    "sources": [
+      "src/vla/schemas.py (module docstring)",
+      "docs/vla.md",
+      "docs/teleop_collection.md"
+    ]
+  },
+  "thresholds": {
+    "stop_threshold_mps": 0.05,
+    "turn_deadband_radps": 0.05,
+    "moderate_imbalance_ratio": 2.0,
+    "strong_imbalance_ratio": 4.0
+  },
+  "overall": {
+    "frame_count": 314,
+    "linear": {
+      "reverse_count": 271,
+      "stop_count": 38,
+      "forward_count": 5,
+      "reverse_pct": 86.30573248407643,
+      "stop_pct": 12.101910828025478,
+      "forward_pct": 1.5923566878980893,
+      "count": 314,
+      "mean": -0.48694375444168025,
+      "median": -0.6197999119758606,
+      "std": 0.22917516780905176,
+      "min": -0.6380000114440918,
+      "max": 0.12804926931858063,
+      "p25": -0.6380000114440918,
+      "p75": -0.4507574364542961,
+      "p95": 0.0
+    },
+    "angular": {
+      "negative_turn_count": 99,
+      "straight_count": 124,
+      "positive_turn_count": 91,
+      "right_turn_count": 99,
+      "left_turn_count": 91,
+      "negative_turn_pct": 31.528662420382165,
+      "straight_pct": 39.49044585987261,
+      "positive_turn_pct": 28.980891719745223,
+      "count": 314,
+      "mean": 0.09876303289050034,
+      "median": 0.0,
+      "std": 1.1049986524967197,
+      "min": -2.5,
+      "max": 2.5,
+      "p25": -0.10887478291988373,
+      "p75": 0.46503784507513046,
+      "p95": 2.252739739418026
+    }
+  },
+  "by_split": {
+    "train": {
+      "frame_count": 210,
+      "linear": {
+        "reverse_count": 182,
+        "stop_count": 24,
+        "forward_count": 4,
+        "reverse_pct": 86.66666666666667,
+        "stop_pct": 11.428571428571429,
+        "forward_pct": 1.9047619047619047,
+        "count": 210,
+        "mean": -0.47814405794211084,
+        "median": -0.6197999119758606,
+        "std": 0.2320862302611168,
+        "min": -0.6380000114440918,
+        "max": 0.12804926931858063,
+        "p25": -0.6380000114440918,
+        "p75": -0.3840186819434166,
+        "p95": 0.0
+      },
+      "angular": {
+        "negative_turn_count": 75,
+        "straight_count": 73,
+        "positive_turn_count": 62,
+        "right_turn_count": 75,
+        "left_turn_count": 62,
+        "negative_turn_pct": 35.714285714285715,
+        "straight_pct": 34.76190476190476,
+        "positive_turn_pct": 29.523809523809526,
+        "count": 210,
+        "mean": 0.14205408294330396,
+        "median": -0.0,
+        "std": 1.1996723339725328,
+        "min": -2.5,
+        "max": 2.5,
+        "p25": -0.10887478291988373,
+        "p75": 0.6386319398880005,
+        "p95": 2.4718828320503223
+      }
+    },
+    "validation": {
+      "frame_count": 56,
+      "linear": {
+        "reverse_count": 51,
+        "stop_count": 5,
+        "forward_count": 0,
+        "reverse_pct": 91.07142857142857,
+        "stop_pct": 8.928571428571429,
+        "forward_pct": 0.0,
+        "count": 56,
+        "mean": -0.5505676737520844,
+        "median": -0.6380000114440918,
+        "std": 0.18070949094004032,
+        "min": -0.6380000114440918,
+        "max": 0.0,
+        "p25": -0.6380000114440918,
+        "p75": -0.5575957894325256,
+        "p95": -0.001839222852140665
+      },
+      "angular": {
+        "negative_turn_count": 17,
+        "straight_count": 26,
+        "positive_turn_count": 13,
+        "right_turn_count": 17,
+        "left_turn_count": 13,
+        "negative_turn_pct": 30.357142857142858,
+        "straight_pct": 46.42857142857143,
+        "positive_turn_pct": 23.214285714285715,
+        "count": 56,
+        "mean": -0.29182019914566937,
+        "median": -0.0,
+        "std": 0.7534908870542739,
+        "min": -1.7215371131896973,
+        "max": 0.8457362055778503,
+        "p25": -0.8940638303756714,
+        "p75": 0.0,
+        "p95": 0.6568426489830017
+      }
+    },
+    "test": {
+      "frame_count": 48,
+      "linear": {
+        "reverse_count": 38,
+        "stop_count": 9,
+        "forward_count": 1,
+        "reverse_pct": 79.16666666666667,
+        "stop_pct": 18.75,
+        "forward_pct": 2.0833333333333335,
+        "count": 48,
+        "mean": -0.45121452076515806,
+        "median": -0.5760520696640015,
+        "std": 0.251962063117037,
+        "min": -0.6380000114440918,
+        "max": 0.08668916672468185,
+        "p25": -0.6380000114440918,
+        "p75": -0.419363297522068,
+        "p95": 0.0
+      },
+      "angular": {
+        "negative_turn_count": 7,
+        "straight_count": 25,
+        "positive_turn_count": 16,
+        "right_turn_count": 7,
+        "left_turn_count": 16,
+        "negative_turn_pct": 14.583333333333334,
+        "straight_pct": 52.083333333333336,
+        "positive_turn_pct": 33.333333333333336,
+        "count": 48,
+        "mean": 0.3650451262850159,
+        "median": -0.0,
+        "std": 0.8783503117401683,
+        "min": -1.2457695007324219,
+        "max": 2.5,
+        "p25": 0.0,
+        "p75": 1.100907027721405,
+        "p95": 1.8770329415798188
+      }
+    }
+  },
+  "imbalance_warnings_by_split": {
+    "train": [
+      "stop percentage: 11.4%"
+    ],
+    "validation": [
+      "stop percentage: 8.9%"
+    ],
+    "test": [
+      "MODERATE angular imbalance: left_turn=16 vs. right_turn=7 (ratio=2.29x > 2.0x)",
+      "stop percentage: 18.8%"
+    ]
+  },
+  "train_vs_test_pct_point_diff": {
+    "reverse_pct_point_diff": 7.5,
+    "stop_pct_point_diff": 7.321428571428571,
+    "forward_pct_point_diff": 0.17857142857142883,
+    "negative_turn_pct_point_diff": 21.13095238095238,
+    "straight_pct_point_diff": 17.321428571428577,
+    "positive_turn_pct_point_diff": 3.80952380952381
+  },
+  "dataset_metadata": {
+    "schema_version": "3.0",
+    "action_schema": "PHYSICAL_TWIST_ACTION_SCHEMA_3_0",
+    "source_episode_count": 7,
+    "rejected_episode_count": 0,
+    "camera_configuration": [
+      "front_left"
+    ],
+    "state_fields": [
+      "left_velocity_turns_s",
+      "right_velocity_turns_s"
+    ],
+    "action_fields": [
+      "linear_velocity_mps",
+      "angular_velocity_radps"
+    ],
+    "fps": 10,
+    "use_videos": false,
+    "source_commit": "9c7846fa5bbe68caa314d8f952984c06847d765e"
+  }
+}

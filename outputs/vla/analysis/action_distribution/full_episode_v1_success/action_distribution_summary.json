@@ -1,0 +1,220 @@
+{
+  "schema_version": "3.0",
+  "action_fields": [
+    "linear_velocity_mps",
+    "angular_velocity_radps"
+  ],
+  "angular_convention": {
+    "positive_is": "left_turn",
+    "negative_is": "right_turn",
+    "sources": [
+      "src/vla/schemas.py (module docstring)",
+      "docs/vla.md",
+      "docs/teleop_collection.md"
+    ]
+  },
+  "thresholds": {
+    "stop_threshold_mps": 0.05,
+    "turn_deadband_radps": 0.05,
+    "moderate_imbalance_ratio": 2.0,
+    "strong_imbalance_ratio": 4.0
+  },
+  "overall": {
+    "frame_count": 1420,
+    "linear": {
+      "reverse_count": 802,
+      "stop_count": 580,
+      "forward_count": 38,
+      "reverse_pct": 56.478873239436616,
+      "stop_pct": 40.84507042253521,
+      "forward_pct": 2.676056338028169,
+      "count": 1420,
+      "mean": -0.26856154789689035,
+      "median": -0.22628462314605713,
+      "std": 0.28711896187420466,
+      "min": -0.6380000114440918,
+      "max": 0.6380000114440918,
+      "p25": -0.5809146612882614,
+      "p75": 0.0,
+      "p95": 0.013704375363886356
+    },
+    "angular": {
+      "negative_turn_count": 475,
+      "straight_count": 539,
+      "positive_turn_count": 406,
+      "right_turn_count": 475,
+      "left_turn_count": 406,
+      "negative_turn_pct": 33.45070422535211,
+      "straight_pct": 37.95774647887324,
+      "positive_turn_pct": 28.591549295774648,
+      "count": 1420,
+      "mean": 0.010876368125408731,
+      "median": 0.0,
+      "std": 0.9616235091578592,
+      "min": -2.5,
+      "max": 2.5,
+      "p25": -0.4711013659834862,
+      "p75": 0.312264584004879,
+      "p95": 1.9904534101486206
+    }
+  },
+  "by_split": {
+    "train": {
+      "frame_count": 1065,
+      "linear": {
+        "reverse_count": 650,
+        "stop_count": 397,
+        "forward_count": 18,
+        "reverse_pct": 61.032863849765256,
+        "stop_pct": 37.27699530516432,
+        "forward_pct": 1.6901408450704225,
+        "count": 1065,
+        "mean": -0.3049444918226704,
+        "median": -0.3329846262931824,
+        "std": 0.2843927756857489,
+        "min": -0.6380000114440918,
+        "max": 0.6380000114440918,
+        "p25": -0.618262767791748,
+        "p75": 0.0,
+        "p95": 0.013704375363886356
+      },
+      "angular": {
+        "negative_turn_count": 313,
+        "straight_count": 415,
+        "positive_turn_count": 337,
+        "right_turn_count": 313,
+        "left_turn_count": 337,
+        "negative_turn_pct": 29.389671361502348,
+        "straight_pct": 38.967136150234744,
+        "positive_turn_pct": 31.643192488262912,
+        "count": 1065,
+        "mean": 0.023788739328967853,
+        "median": -0.0,
+        "std": 0.9686588304800084,
+        "min": -2.5,
+        "max": 2.5,
+        "p25": -0.1822798252105713,
+        "p75": 0.5535615682601929,
+        "p95": 1.9480004787445064
+      }
+    },
+    "validation": {
+      "frame_count": 103,
+      "linear": {
+        "reverse_count": 70,
+        "stop_count": 22,
+        "forward_count": 11,
+        "reverse_pct": 67.96116504854369,
+        "stop_pct": 21.359223300970875,
+        "forward_pct": 10.679611650485437,
+        "count": 103,
+        "mean": -0.3446025989217304,
+        "median": -0.5335749387741089,
+        "std": 0.32345756027979233,
+        "min": -0.6380000114440918,
+        "max": 0.3693847954273224,
+        "p25": -0.6336754560470581,
+        "p75": 0.0,
+        "p95": 0.27207176983356474
+      },
+      "angular": {
+        "negative_turn_count": 32,
+        "straight_count": 37,
+        "positive_turn_count": 34,
+        "right_turn_count": 32,
+        "left_turn_count": 34,
+        "negative_turn_pct": 31.067961165048544,
+        "straight_pct": 35.922330097087375,
+        "positive_turn_pct": 33.00970873786408,
+        "count": 103,
+        "mean": 0.32372126123840805,
+        "median": 0.0,
+        "std": 1.2063266719802574,
+        "min": -1.8354191780090332,
+        "max": 2.5,
+        "p25": -0.6099405288696289,
+        "p75": 1.1801145672798157,
+        "p95": 2.4945950031280515
+      }
+    },
+    "test": {
+      "frame_count": 252,
+      "linear": {
+        "reverse_count": 82,
+        "stop_count": 161,
+        "forward_count": 9,
+        "reverse_pct": 32.53968253968254,
+        "stop_pct": 63.888888888888886,
+        "forward_pct": 3.5714285714285716,
+        "count": 252,
+        "mean": -0.08372002592659555,
+        "median": 0.0,
+        "std": 0.19449718075952227,
+        "min": -0.5266679525375366,
+        "max": 0.6380000114440918,
+        "p25": -0.21103590726852417,
+        "p75": 0.0,
+        "p95": 0.007022813428193331
+      },
+      "angular": {
+        "negative_turn_count": 130,
+        "straight_count": 87,
+        "positive_turn_count": 35,
+        "right_turn_count": 130,
+        "left_turn_count": 35,
+        "negative_turn_pct": 51.58730158730159,
+        "straight_pct": 34.523809523809526,
+        "positive_turn_pct": 13.88888888888889,
+        "count": 252,
+        "mean": -0.17156291490010472,
+        "median": -0.18276169896125793,
+        "std": 0.7592775659527208,
+        "min": -2.5,
+        "max": 2.4655463695526123,
+        "p25": -0.6840683221817017,
+        "p75": 0.0,
+        "p95": 1.5600178241729696
+      }
+    }
+  },
+  "imbalance_warnings_by_split": {
+    "train": [
+      "stop percentage: 37.3%"
+    ],
+    "validation": [
+      "stop percentage: 21.4%"
+    ],
+    "test": [
+      "MODERATE angular imbalance: left_turn=35 vs. right_turn=130 (ratio=3.71x > 2.0x)",
+      "stop percentage: 63.9%"
+    ]
+  },
+  "train_vs_test_pct_point_diff": {
+    "reverse_pct_point_diff": 28.49318131008272,
+    "stop_pct_point_diff": 26.611893583724566,
+    "forward_pct_point_diff": 1.8812877263581491,
+    "negative_turn_pct_point_diff": 22.19763022579924,
+    "straight_pct_point_diff": 4.443326626425218,
+    "positive_turn_pct_point_diff": 17.754303599374023
+  },
+  "dataset_metadata": {
+    "schema_version": "3.0",
+    "action_schema": "PHYSICAL_TWIST_ACTION_SCHEMA_3_0",
+    "source_episode_count": 25,
+    "rejected_episode_count": 0,
+    "camera_configuration": [
+      "front_left"
+    ],
+    "state_fields": [
+      "left_velocity_turns_s",
+      "right_velocity_turns_s"
+    ],
+    "action_fields": [
+      "linear_velocity_mps",
+      "angular_velocity_radps"
+    ],
+    "fps": 10,
+    "use_videos": false,
+    "source_commit": "05899cf2aa9cd3afe00fe7a3e0e7fac68e255d24"
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "verdict": {
+    "verdict": "OVERTRAINING / OPTIMIZATION DEGRADATION",
+    "basis": "degradation_criteria",
+    "checks": {
+      "angular_mae_degraded_from_best": true,
+      "omega_correlation_degraded_from_best": false
+    },
+    "best_angular_mae_seen": 0.049260928132075894,
+    "best_omega_correlation_seen": 0.9978507389880054,
+    "recommendation": "Back off training steps/learning rate; the longer run is actively hurting fit."
+  },
+  "checkpoints": [
+    {
+      "step": 12500,
+      "eval_dir": "outputs\\vla\\evaluation\\memorization_overfit_v5_20k_step12500",
+      "linear_mae": 0.017436280150580755,
+      "angular_mae": 0.07985672021799899,
+      "turn_agreement": 0.6914893617021277,
+      "motion_agreement": 0.9787234042553191,
+      "stop_accuracy": 0.24324324324324326,
+      "linear_correlation": 0.9968083152408985,
+      "omega_correlation": 0.9963094766196458,
+      "wrong_turn_count": 1,
+      "fail_to_stop_count": 28,
+      "median_inference_latency_ms": 39.72557187080383,
+      "angular_near_zero_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": 0.07370481200707264,
+        "median_pred_omega": 0.07207176834344864,
+        "mean_abs_pred_omega": 0.08290283458355145,
+        "median_abs_pred_omega": 0.07207176834344864,
+        "pct_abs_pred_omega_le_0.05": 25.64102564102564,
+        "pct_abs_pred_omega_le_0.10": 66.66666666666666,
+        "pct_abs_pred_omega_le_0.15": 92.3076923076923,
+        "pct_abs_pred_omega_le_0.20": 94.87179487179486
+      },
+      "stop_vs_straight_breakdown": {
+        "full_expert_stop": {
+          "count": 37,
+          "mean_abs_pred_omega": 0.08483917991051802,
+          "median_abs_pred_omega": 0.07520601153373718
+        },
+        "straight_while_moving": {
+          "count": 2,
+          "mean_abs_pred_omega": 0.047080446034669876,
+          "median_abs_pred_omega": 0.047080446034669876
+        }
+      },
+      "mean_abs_pred_omega_on_zero_omega": 0.08290283458355145,
+      "median_abs_pred_omega_on_zero_omega": 0.07207176834344864
+    },
+    {
+      "step": 15000,
+      "eval_dir": "outputs\\vla\\evaluation\\memorization_overfit_v5_20k_step15000",
+      "linear_mae": 0.018956243563344344,
+      "angular_mae": 0.06686668077166727,
+      "turn_agreement": 0.8191489361702128,
+      "motion_agreement": 0.9574468085106383,
+      "stop_accuracy": 0.5405405405405406,
+      "linear_correlation": 0.9968883527204218,
+      "omega_correlation": 0.9970197746486965,
+      "wrong_turn_count": 1,
+      "fail_to_stop_count": 17,
+      "median_inference_latency_ms": 47.22321033477783,
+      "angular_near_zero_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": -0.015643719894190628,
+        "median_pred_omega": -0.02031821757555008,
+        "mean_abs_pred_omega": 0.05015760858376057,
+        "median_abs_pred_omega": 0.04516297206282616,
+        "pct_abs_pred_omega_le_0.05": 56.41025641025641,
+        "pct_abs_pred_omega_le_0.10": 84.61538461538461,
+        "pct_abs_pred_omega_le_0.15": 100.0,
+        "pct_abs_pred_omega_le_0.20": 100.0
+      },
+      "stop_vs_straight_breakdown": {
+        "full_expert_stop": {
+          "count": 37,
+          "mean_abs_pred_omega": 0.05016307711500574,
+          "median_abs_pred_omega": 0.03878848999738693
+        },
+        "straight_while_moving": {
+          "count": 2,
+          "mean_abs_pred_omega": 0.05005644075572491,
+          "median_abs_pred_omega": 0.05005644075572491
+        }
+      },
+      "mean_abs_pred_omega_on_zero_omega": 0.05015760858376057,
+      "median_abs_pred_omega_on_zero_omega": 0.04516297206282616
+    },
+    {
+      "step": 17500,
+      "eval_dir": "outputs\\vla\\evaluation\\memorization_overfit_v5_20k_step17500",
+      "linear_mae": 0.013350199112926233,
+      "angular_mae": 0.049260928132075894,
+      "turn_agreement": 0.9787234042553191,
+      "motion_agreement": 0.9787234042553191,
+      "stop_accuracy": 0.9459459459459459,
+      "linear_correlation": 0.9979454920274708,
+      "omega_correlation": 0.9977451722632718,
+      "wrong_turn_count": 0,
+      "fail_to_stop_count": 2,
+      "median_inference_latency_ms": 43.368324637413025,
+      "angular_near_zero_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": -0.005042666390251655,
+        "median_pred_omega": -0.0004140743985772133,
+        "mean_abs_pred_omega": 0.024170302368031863,
+        "median_abs_pred_omega": 0.019953135401010513,
+        "pct_abs_pred_omega_le_0.05": 94.87179487179486,
+        "pct_abs_pred_omega_le_0.10": 100.0,
+        "pct_abs_pred_omega_le_0.15": 100.0,
+        "pct_abs_pred_omega_le_0.20": 100.0
+      },
+      "stop_vs_straight_breakdown": {
+        "full_expert_stop": {
+          "count": 37,
+          "mean_abs_pred_omega": 0.024135963097718115,
+          "median_abs_pred_omega": 0.019953135401010513
+        },
+        "straight_while_moving": {
+          "count": 2,
+          "mean_abs_pred_omega": 0.024805578868836164,
+          "median_abs_pred_omega": 0.024805578868836164
+        }
+      },
+      "mean_abs_pred_omega_on_zero_omega": 0.024170302368031863,
+      "median_abs_pred_omega_on_zero_omega": 0.019953135401010513
+    },
+    {
+      "step": 20000,
+      "eval_dir": "outputs\\vla\\evaluation\\memorization_overfit_v5_20k_step20000",
+      "linear_mae": 0.012048532202978558,
+      "angular_mae": 0.06312293705946588,
+      "turn_agreement": 0.7446808510638298,
+      "motion_agreement": 0.9787234042553191,
+      "stop_accuracy": 0.40540540540540543,
+      "linear_correlation": 0.9981527656812669,
+      "omega_correlation": 0.9978507389880054,
+      "wrong_turn_count": 2,
+      "fail_to_stop_count": 22,
+      "median_inference_latency_ms": 45.396268367767334,
+      "angular_near_zero_diagnostic": {
+        "count": 39,
+        "mean_pred_omega": -0.0463187237485097,
+        "median_pred_omega": -0.05457603931427002,
+        "mean_abs_pred_omega": 0.06053105885019669,
+        "median_abs_pred_omega": 0.055348172783851624,
+        "pct_abs_pred_omega_le_0.05": 38.46153846153847,
+        "pct_abs_pred_omega_le_0.10": 92.3076923076923,
+        "pct_abs_pred_omega_le_0.15": 97.43589743589743,
+        "pct_abs_pred_omega_le_0.20": 100.0
+      },
+      "stop_vs_straight_breakdown": {
+        "full_expert_stop": {
+          "count": 37,
+          "mean_abs_pred_omega": 0.05938804381199785,
+          "median_abs_pred_omega": 0.05527298152446747
+        },
+        "straight_while_moving": {
+          "count": 2,
+          "mean_abs_pred_omega": 0.08167683705687523,
+          "median_abs_pred_omega": 0.08167683705687523
+        }
+      },
+      "mean_abs_pred_omega_on_zero_omega": 0.06053105885019669,
+      "median_abs_pred_omega_on_zero_omega": 0.055348172783851624
+    }
+  ]
+}

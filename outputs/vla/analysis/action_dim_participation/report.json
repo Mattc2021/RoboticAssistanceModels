@@ -1,0 +1,78 @@
+{
+  "checkpoint": "outputs\\vla\\training\\memorization_overfit_v1\\checkpoint",
+  "dataset_root": "datasets\\custom\\vla\\lerobot\\full_episode_v1_success",
+  "repo_id": "rover/full_episode_v1_success",
+  "episode_indices": [
+    11,
+    17
+  ],
+  "shapes": {
+    "action_feature_shape": [
+      2
+    ],
+    "max_action_dim": 32,
+    "batch_action_shape": [
+      4,
+      10,
+      2
+    ],
+    "prepared_action_shape": [
+      4,
+      10,
+      32
+    ],
+    "raw_loss_tensor_shape": [
+      4,
+      10,
+      32
+    ]
+  },
+  "per_dimension_loss_means": [
+    0.3615868091583252,
+    1.8138256072998047,
+    0.013604025356471539,
+    0.02050916478037834,
+    0.008214727975428104,
+    0.009351001121103764,
+    0.002082067308947444,
+    0.0031755794771015644,
+    0.0014252223772928119,
+    0.0010409854585304856,
+    0.0027063738089054823,
+    0.001640471862629056,
+    0.0036160850431770086,
+    0.002881985856220126,
+    0.001352889696136117,
+    0.002393437083810568,
+    0.0029135022778064013,
+    0.002914599608629942,
+    0.0026402215007692575,
+    0.0015983037883415818,
+    0.001404228969477117,
+    0.001578618655912578,
+    0.001160727464593947,
+    0.0015930704539641738,
+    0.00273758452385664,
+    0.0016694702208042145,
+    0.002134860260412097,
+    0.003417964791879058,
+    0.001794605515897274,
+    0.003237631870433688,
+    0.001141150132752955,
+    0.002473506610840559
+  ],
+  "participation": {
+    "verdict": "PADDED ACTION DIMS CONTRIBUTE TO LOSS",
+    "real_action_dim": 2,
+    "num_padded_dims": 30,
+    "real_dims_loss_sum": 2.17541241645813,
+    "padded_dims_loss_sum": 0.1084040638525039,
+    "real_dims_fraction_of_total": 0.9525338113692221,
+    "padded_dims_fraction_of_total": 0.04746618863077794
+  },
+  "gradient_test": {
+    "real_dims_grad_norm": 9.205301284790039,
+    "padded_dims_grad_norm": 0.3115142285823822,
+    "padded_dim_gradients_reach_action_out_proj": true
+  }
+}

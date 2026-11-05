@@ -1,0 +1,20 @@
+# TEMPORARY, diagnostic-only split manifest for the memorization/overfit test
+# (see outputs/vla/analysis/memorization_test/report.json). NOT a replacement for
+# datasets/custom/vla/splits/full_episode_v1_stratified.yaml, which is untouched.
+#
+# Episodes chosen from the already-written per-episode action-distribution breakdown
+# (outputs/vla/analysis/action_distribution/full_episode_v1_success/action_distribution_by_episode.csv)
+# for having a reasonable mix of left turns, right turns, straight segments, and stops
+# (both episodes have non-trivial reverse/stop/forward AND negative/straight/positive-turn
+# counts -- not dominated by a single class the way most other episodes in this dataset are):
+#
+#   session_20261025_153222_ep006 (dataset episode_index=11): reverse=19 stop=24 forward=3,
+#       negative_turn=11 straight_turn=18 positive_turn=17
+#   session_20261025_153222_ep012 (dataset episode_index=17): reverse=24 stop=23 forward=1,
+#       negative_turn=11 straight_turn=21 positive_turn=16
+#
+# Both episodes are also used for evaluation (--eval-split train on this same manifest) --
+# memorization is deliberately tested on exactly the data trained on.
+train:
+- session_20261025_153222_ep006
+- session_20261025_153222_ep012

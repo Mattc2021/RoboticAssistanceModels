@@ -2770,3 +2770,20 @@ Several apparently “model quality” failures were ultimately traced to integr
 Correcting these issues progressively transformed the result from essentially unusable steering behavior to a model capable of strongly fitting the continuous angular relationship.
 
 The remaining work is therefore no longer centered on proving that SmolVLA can learn rover steering. The current engineering question is whether the policy can achieve sufficient precision around zero angular velocity to support reliable straight motion and stopping before the corrected training recipe is scaled back up to the full rover dataset.
+
+
+Jetson dry-run command
+
+python scripts/run_rover_vla.py \
+    --checkpoint outputs/vla/training/<run>/checkpoint_step_17500 \
+    --instruction "find the red shoe" \
+    --max-linear-velocity 0.3 --max-angular-velocity 0.8 \
+    --dry-run
+
+supervised-live command
+
+python scripts/run_rover_vla.py \
+    --checkpoint outputs/vla/training/<run>/checkpoint_step_17500 \
+    --instruction "find the red shoe" \
+    --max-linear-velocity 0.3 --max-angular-velocity 0.8 \
+    --require-deadman --deadman-button-index 5

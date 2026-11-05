@@ -1,0 +1,225 @@
+{
+  "comparison_table": [
+    {
+      "metric": "linear_mae",
+      "train": 0.15713332605264282,
+      "test": 0.1548676565080892
+    },
+    {
+      "metric": "angular_mae",
+      "train": 0.767185525727359,
+      "test": 0.898108331195881
+    },
+    {
+      "metric": "turn_agreement",
+      "train": 0.417172593235039,
+      "test": 0.3236994219653179
+    },
+    {
+      "metric": "motion_agreement",
+      "train": 0.6617519514310495,
+      "test": 0.6936416184971098
+    },
+    {
+      "metric": "stop_accuracy",
+      "train": 0.027450980392156862,
+      "test": 0.047619047619047616
+    },
+    {
+      "metric": "reverse_accuracy",
+      "train": 0.951937984496124,
+      "test": 0.9514563106796117
+    },
+    {
+      "metric": "wrong_turn_count",
+      "train": 433,
+      "test": 78
+    },
+    {
+      "metric": "wrong_turn_rate",
+      "train": 0.375542064180399,
+      "test": 0.4508670520231214
+    },
+    {
+      "metric": "fail_to_stop_count",
+      "train": 248,
+      "test": 40
+    },
+    {
+      "metric": "fail_to_stop_rate",
+      "train": 0.21509106678230702,
+      "test": 0.23121387283236994
+    }
+  ],
+  "distributions": {
+    "train": {
+      "expert_angular_distribution": {
+        "counts": {
+          "right_turn": 390,
+          "straight": 427,
+          "left_turn": 336
+        },
+        "stats": {
+          "count": 1153,
+          "mean": 0.03598730272172441,
+          "median": 0.0,
+          "std": 0.9491279329340667,
+          "min": -2.5,
+          "max": 2.5,
+          "p25": -0.3820154368877411,
+          "p75": 0.4676279127597809,
+          "p95": 2.0795191764831507
+        }
+      },
+      "predicted_angular_distribution": {
+        "counts": {
+          "right_turn": 529,
+          "straight": 67,
+          "left_turn": 557
+        },
+        "stats": {
+          "count": 1153,
+          "mean": 0.06500694858546774,
+          "median": 0.02101733162999153,
+          "std": 0.7893068179009106,
+          "min": -2.620206117630005,
+          "max": 2.889129161834717,
+          "p25": -0.40528637170791626,
+          "p75": 0.5007311105728149,
+          "p95": 1.5832353591918924
+        }
+      },
+      "expert_linear_distribution": {
+        "counts": {
+          "reverse": 645,
+          "stop": 471,
+          "forward": 37
+        },
+        "stats": {
+          "count": 1153,
+          "mean": -0.26342902731557083,
+          "median": -0.21730753779411316,
+          "std": 0.29093224048738603,
+          "min": -0.6380000114440918,
+          "max": 0.6380000114440918,
+          "p25": -0.581739604473114,
+          "p75": 0.0,
+          "p95": 0.013704375363886356
+        }
+      },
+      "predicted_linear_distribution": {
+        "counts": {
+          "reverse": 828,
+          "stop": 163,
+          "forward": 162
+        },
+        "stats": {
+          "count": 1153,
+          "mean": -0.2606586170579078,
+          "median": -0.2526113986968994,
+          "std": 0.2710802255904755,
+          "min": -0.9893657565116882,
+          "max": 0.36981725692749023,
+          "p25": -0.49384045600891113,
+          "p75": -0.028340622782707214,
+          "p95": 0.13517903685569743
+        }
+      },
+      "correlation": {
+        "linear": 0.7075214107612461,
+        "angular": 0.2670462037150655
+      }
+    },
+    "test": {
+      "expert_angular_distribution": {
+        "counts": {
+          "right_turn": 56,
+          "straight": 74,
+          "left_turn": 43
+        },
+        "stats": {
+          "count": 173,
+          "mean": -0.10825749511986626,
+          "median": 0.0,
+          "std": 1.0544525992702642,
+          "min": -2.5,
+          "max": 2.2152140140533447,
+          "p25": -0.6831046342849731,
+          "p75": 0.0033449893817305565,
+          "p95": 1.9417683124542235
+        }
+      },
+      "predicted_angular_distribution": {
+        "counts": {
+          "right_turn": 67,
+          "straight": 9,
+          "left_turn": 97
+        },
+        "stats": {
+          "count": 173,
+          "mean": 0.18954769723827955,
+          "median": 0.12540757656097412,
+          "std": 0.6114323029973544,
+          "min": -1.1027836799621582,
+          "max": 1.9438831806182861,
+          "p25": -0.2096397429704666,
+          "p75": 0.5780768990516663,
+          "p95": 1.2792371034622199
+        }
+      },
+      "expert_linear_distribution": {
+        "counts": {
+          "reverse": 103,
+          "stop": 70,
+          "forward": 0
+        },
+        "stats": {
+          "count": 173,
+          "mean": -0.2855698631429033,
+          "median": -0.3256267309188843,
+          "std": 0.2603235139884457,
+          "min": -0.6380000114440918,
+          "max": 0.01618434116244316,
+          "p25": -0.5402565598487854,
+          "p75": 0.0,
+          "p95": 0.0047846952453255865
+        }
+      },
+      "predicted_linear_distribution": {
+        "counts": {
+          "reverse": 131,
+          "stop": 25,
+          "forward": 17
+        },
+        "stats": {
+          "count": 173,
+          "mean": -0.2562132238308129,
+          "median": -0.27317214012145996,
+          "std": 0.22757622473803482,
+          "min": -0.8334763646125793,
+          "max": 0.22465810179710388,
+          "p25": -0.442033588886261,
+          "p75": -0.06138288974761963,
+          "p95": 0.09207184910774233
+        }
+      },
+      "correlation": {
+        "linear": 0.680109386630919,
+        "angular": -0.002938405519568806
+      }
+    }
+  },
+  "classification": {
+    "train_good": false,
+    "test_good": false,
+    "category": "A",
+    "interpretation": "TRAIN BAD + TEST BAD -> fitting/training/action-representation problem",
+    "heuristic_thresholds": {
+      "turn_agreement": 0.5,
+      "motion_agreement": 0.5,
+      "stop_accuracy": 0.3
+    }
+  },
+  "train_evaluation_dir": "outputs\\vla\\evaluation\\full_episode_v1_chunk10_2500_train_fixed",
+  "test_evaluation_dir": "outputs\\vla\\evaluation\\full_episode_v1_chunk10_2500_fixed"
+}

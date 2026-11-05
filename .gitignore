@@ -219,7 +219,12 @@ __marimo__/
 
 # Seeing-Eye Rover dataset infra: large/generated data, not checked in
 datasets/*
-outputs/
+outputs/eda
+outputs/grounding
+outputs/live_grounding
+outputs/live_tracking
+outputs/refcoco_samples
+outputs/vla/smoke_tests
 
 # Day 5: promoted/aggregated datasets are generated artifacts, reproducible
 # by re-running scripts/promote_session.py / aggregate_failures.py against

@@ -1,0 +1,6 @@
+command_bucket,n,mean_linear_velocity_mps,mean_left_velocity_turns_s,mean_right_velocity_turns_s,physical_interpretation
+strong_positive (linear > 0.3),73,0.5819577612966708,5.215997920869148,-4.90977692095027,UNKNOWN -- no independent ground truth for physical direction in this repo
+weak_positive (0.05 to 0.3),80,0.1640805073780939,-2.6197438106057236,0.6544116479693912,UNKNOWN -- no independent ground truth for physical direction in this repo
+near_zero (|linear| <= 0.05),1309,-9.130400552207942e-05,-2.1499042314789603,1.9653649204506662,UNKNOWN -- no independent ground truth for physical direction in this repo
+weak_negative (-0.3 to -0.05),417,-0.19220084845490878,-5.898711808990661,6.146182367663018,UNKNOWN -- no independent ground truth for physical direction in this repo
+strong_negative (linear < -0.3),1909,-0.5481807516154161,-10.15074043622218,9.84906562759637,UNKNOWN -- no independent ground truth for physical direction in this repo
