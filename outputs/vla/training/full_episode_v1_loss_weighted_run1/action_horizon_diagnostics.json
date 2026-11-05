@@ -1,0 +1,10 @@
+{
+  "chunk_size": 10,
+  "total_samples": 1153,
+  "mean_valid_actions": 9.2194275802255,
+  "median_valid_actions": 10,
+  "pct_all_valid": 84.38855160450997,
+  "pct_ge_5_valid": 93.06157849089333,
+  "pct_lt_5_valid": 6.938421509106678,
+  "pct_only_1_valid": 1.7346053772766694
+}

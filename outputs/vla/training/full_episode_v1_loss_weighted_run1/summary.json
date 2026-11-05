@@ -1,0 +1,48 @@
+{
+  "steps": 20000,
+  "train_episode_count": 20,
+  "train_frame_count": 1153,
+  "initial_loss": 2.7849748134613037,
+  "final_loss": 0.051463332027196884,
+  "median_loss_last_10pct": 0.12727295607328415,
+  "median_step_latency_ms": 216.34137630462646,
+  "median_batch_latency_ms": 5.007028579711914,
+  "median_total_step_latency_ms": 226.1483669281006,
+  "peak_gpu_memory_mb": 2291.220703125,
+  "duration_s": 17628.0377972126,
+  "checkpoint_dir": "outputs\\vla\\training\\full_episode_v1_loss_weighted_run1\\checkpoint",
+  "intermediate_checkpoint_dirs": {
+    "5000": "outputs\\vla\\training\\full_episode_v1_loss_weighted_run1\\checkpoint_step_5000",
+    "10000": "outputs\\vla\\training\\full_episode_v1_loss_weighted_run1\\checkpoint_step_10000",
+    "15000": "outputs\\vla\\training\\full_episode_v1_loss_weighted_run1\\checkpoint_step_15000",
+    "17500": "outputs\\vla\\training\\full_episode_v1_loss_weighted_run1\\checkpoint_step_17500",
+    "20000": "outputs\\vla\\training\\full_episode_v1_loss_weighted_run1\\checkpoint_step_20000"
+  },
+  "resume_mode": "fresh",
+  "start_step": 0,
+  "dataset_repo_id": "rover/full_episode_v1_success",
+  "dataset_metadata": {
+    "schema_version": "3.0",
+    "action_schema": "PHYSICAL_TWIST_ACTION_SCHEMA_3_0",
+    "source_episode_count": 25,
+    "rejected_episode_count": 0,
+    "camera_configuration": [
+      "front_left"
+    ],
+    "state_fields": [
+      "left_velocity_turns_s",
+      "right_velocity_turns_s"
+    ],
+    "action_fields": [
+      "linear_velocity_mps",
+      "angular_velocity_radps"
+    ],
+    "fps": 10,
+    "use_videos": false,
+    "source_commit": "05899cf2aa9cd3afe00fe7a3e0e7fac68e255d24"
+  },
+  "seed": 42,
+  "chunk_size": 10,
+  "n_action_steps": 10,
+  "errors": []
+}

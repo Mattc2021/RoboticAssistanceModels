@@ -1,0 +1,14 @@
+{
+  "python_version": "3.11.1 (tags/v3.11.1:a7a450f, Dec  6 2022, 19:58:39) [MSC v.1934 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.26200-SP0",
+  "torch_version": "2.10.0+cu130",
+  "torch_cuda_version": "13.0",
+  "cuda_available": true,
+  "gpu_name": "NVIDIA GeForce RTX 3090 Ti",
+  "gpu_total_memory_mb": 24563.5,
+  "lerobot_version": "0.4.4",
+  "transformers_version": "4.57.6",
+  "huggingface_hub_version": "0.35.3",
+  "smolvla_checkpoint": "lerobot/smolvla_base",
+  "git_commit": "7a81af4da3dd56ae1b3a38a200a60b1c70fcef8d"
+}
