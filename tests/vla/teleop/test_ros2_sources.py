@@ -498,4 +498,150 @@ def test_odrive_telemetry_reset_with_nothing_cached_yet_allows_the_first_real_sa
     for f in ODRIVE_FIELD_NAMES:
         bridge.push(keys[f], timestamp_s=1.0, value=SimpleNamespace(data=1.0), received_at_s=1.0)
     assert source.read() is not None
+
+
+# --- VlaSafetyNode, against a fake rclpy + geometry_msgs module tree ---------
+#
+# VlaSafetyNode had NO test coverage anywhere in this repo (not even the
+# real-hardware-only tests in test_ros2_hardware_integration.py), which is
+# exactly how a real Jetson runtime failure --
+# "module 'geometry_msgs' has no attribute 'Twist'" -- shipped undetected:
+# `import geometry_msgs.msg` followed by `self._geometry_msgs = geometry_msgs`
+# binds the TOP-LEVEL geometry_msgs package (which has no Twist attribute of
+# its own), not the geometry_msgs.msg submodule where Twist actually lives.
+# `self._node.create_publisher(geometry_msgs.msg.Twist, ...)` right next to it
+# uses the correct dotted path and always worked, which is why this bug only
+# ever surfaced on the first real publish call, not at construction time.
+#
+# The fakes below install a minimal rclpy + geometry_msgs/sensor_msgs/std_msgs
+# module tree into sys.modules (removed again by monkeypatch after the test)
+# so VlaSafetyNode can be constructed and exercised with NO real ROS2
+# installation. Critically, the fake top-level geometry_msgs module
+# deliberately has no `Twist` attribute of its own (only geometry_msgs.msg
+# does) -- this is what makes these tests fail against the buggy code with
+# the exact same AttributeError seen on the Jetson, and pass once fixed.
+
+
+class _FakeRclpyNode:
+    def __init__(self, name):
+        self.name = name
+        self.publishers = []
+
+    def create_publisher(self, msg_type, topic, qos):
+        publisher = _FakeRclpyPublisher(msg_type, topic, qos)
+        self.publishers.append(publisher)
+        return publisher
+
+
+class _FakeRclpyPublisher:
+    def __init__(self, msg_type, topic, qos):
+        self.msg_type = msg_type
+        self.topic = topic
+        self.qos = qos
+        self.published = []
+
+    def publish(self, msg):
+        self.published.append(msg)
+
+
+class _FakeTwist:
+    def __init__(self):
+        self.linear = SimpleNamespace(x=0.0, y=0.0, z=0.0)
+        self.angular = SimpleNamespace(x=0.0, y=0.0, z=0.0)
+
+
+def _install_fake_ros2_modules(monkeypatch):
+    import sys
+    import types
+
+    fake_rclpy_node_module = types.ModuleType("rclpy.node")
+    fake_rclpy_node_module.Node = _FakeRclpyNode
+
+    fake_rclpy = types.ModuleType("rclpy")
+    fake_rclpy.ok = lambda: True
+    fake_rclpy.init = lambda args=None: None
+    fake_rclpy.shutdown = lambda: None
+    fake_rclpy.node = fake_rclpy_node_module
+
+    fake_geometry_msgs_msg = types.ModuleType("geometry_msgs.msg")
+    fake_geometry_msgs_msg.Twist = _FakeTwist
+    fake_geometry_msgs = types.ModuleType("geometry_msgs")
+    fake_geometry_msgs.msg = fake_geometry_msgs_msg
+    # Deliberately NOT setting fake_geometry_msgs.Twist -- see module docstring above.
+
+    fake_sensor_msgs_msg = types.ModuleType("sensor_msgs.msg")
+    fake_sensor_msgs_msg.Image = type("Image", (), {})
+    fake_sensor_msgs_msg.Joy = type("Joy", (), {})
+    fake_sensor_msgs = types.ModuleType("sensor_msgs")
+    fake_sensor_msgs.msg = fake_sensor_msgs_msg
+
+    fake_std_msgs_msg = types.ModuleType("std_msgs.msg")
+    fake_std_msgs = types.ModuleType("std_msgs")
+    fake_std_msgs.msg = fake_std_msgs_msg
+
+    for name, module in {
+        "rclpy": fake_rclpy, "rclpy.node": fake_rclpy_node_module,
+        "geometry_msgs": fake_geometry_msgs, "geometry_msgs.msg": fake_geometry_msgs_msg,
+        "sensor_msgs": fake_sensor_msgs, "sensor_msgs.msg": fake_sensor_msgs_msg,
+        "std_msgs": fake_std_msgs, "std_msgs.msg": fake_std_msgs_msg,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
+
+def _make_safety_node():
+    from vla.deployment import SafetyWrapperConfig
+    from vla.teleop.ros2_sources import VlaSafetyNode
+
+    config = SafetyWrapperConfig(max_linear_velocity=1.0, max_angular_velocity=1.0, command_timeout_s=0.5)
+    return VlaSafetyNode(config)
+
+
+def test_vla_safety_node_constructs_without_real_rclpy(monkeypatch):
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    assert len(node._node.publishers) == 1
+    assert node._node.publishers[0].topic == "/cmd_vel_vla"
+
+
+def test_vla_safety_node_publish_model_output_publishes_a_real_twist(monkeypatch):
+    # This is the exact call path that raised "module 'geometry_msgs' has no
+    # attribute 'Twist'" on the Jetson -- against the buggy code, this test
+    # fails with that same AttributeError; it passes once self._geometry_msgs
+    # is fixed to point at geometry_msgs.msg instead of the top-level package.
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received(timestamp=100.0)
+    node.note_state_received(timestamp=100.0)
+    node.set_deadman(True)
+
+    result = node.publish_model_output(0.3, 0.5, now=100.0)
+
+    assert result.reason == "ok"
+    published = node._publisher.published
+    assert len(published) == 1
+    assert isinstance(published[0], _FakeTwist)
+    assert published[0].linear.x == pytest.approx(0.3)
+    assert published[0].angular.z == pytest.approx(0.5)
+
+
+def test_vla_safety_node_emergency_stop_publishes_a_zero_twist(monkeypatch):
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+
+    result = node.publish_emergency_stop()
+
+    assert result.reason == "emergency_stop"
+    published = node._publisher.published
+    assert len(published) == 1
+    assert isinstance(published[0], _FakeTwist)
+    assert published[0].linear.x == 0.0
+    assert published[0].angular.z == 0.0
+
+
+def test_vla_safety_node_never_publishes_to_cmd_vel_or_cmd_vel_joy(monkeypatch):
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    topics = {p.topic for p in node._node.publishers}
+    assert topics == {"/cmd_vel_vla"}
+    assert "/cmd_vel" not in topics and "/cmd_vel_joy" not in topics
     assert all_generations_advanced((1, 1, 1), (1, 1, 1)) is False

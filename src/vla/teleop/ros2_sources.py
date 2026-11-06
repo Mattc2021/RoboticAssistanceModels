@@ -800,7 +800,11 @@ class VlaSafetyNode:
         _require_message_modules()
         import geometry_msgs.msg
 
-        self._geometry_msgs = geometry_msgs
+        # `import geometry_msgs.msg` binds the local name `geometry_msgs` to the
+        # TOP-LEVEL package, not the .msg submodule -- Twist lives at
+        # geometry_msgs.msg.Twist, never geometry_msgs.Twist. Store the submodule
+        # itself so _publish_twist()'s self._geometry_msgs.Twist() resolves.
+        self._geometry_msgs = geometry_msgs.msg
         self.config = config
         self._node = Node(node_name)
         self._publisher = self._node.create_publisher(geometry_msgs.msg.Twist, CMD_VEL_VLA_TOPIC, 10)
