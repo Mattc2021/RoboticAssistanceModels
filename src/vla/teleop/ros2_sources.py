@@ -816,12 +816,17 @@ class VlaSafetyNode:
     def note_camera_received(self, *, timestamp: Optional[float] = None) -> None:
         import time
 
-        self._camera_timestamp = timestamp if timestamp is not None else time.time()
+        # Fallback must match the clock domain this value is actually compared against:
+        # the caller normally passes the camera sample's own timestamp_s, which comes from
+        # Ros2TeleopBridge's receipt callback (time.monotonic(), never wall-clock) -- see
+        # that callback's own docstring. time.time() here would silently reintroduce the
+        # epoch-vs-monotonic clock-domain bug this fallback exists to avoid.
+        self._camera_timestamp = timestamp if timestamp is not None else time.monotonic()
 
     def note_state_received(self, *, timestamp: Optional[float] = None) -> None:
         import time
 
-        self._state_timestamp = timestamp if timestamp is not None else time.time()
+        self._state_timestamp = timestamp if timestamp is not None else time.monotonic()
 
     def set_deadman(self, enabled: bool) -> None:
         self._deadman_enabled = enabled
@@ -837,7 +842,10 @@ class VlaSafetyNode:
 
         from vla.deployment import WatchdogInputs, compute_safe_twist
 
-        now = now if now is not None else time.time()
+        # Same clock-domain requirement as note_camera_received/note_state_received above:
+        # this `now` is compared directly against self._camera_timestamp/self._state_timestamp
+        # (time.monotonic()-based), so the fallback must be time.monotonic(), never time.time().
+        now = now if now is not None else time.monotonic()
         watchdog = WatchdogInputs(
             camera_timestamp=self._camera_timestamp,
             state_timestamp=self._state_timestamp,

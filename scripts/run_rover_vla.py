@@ -230,7 +230,8 @@ CSV_FIELDS = (
 def run_control_step(
     *, step_index: int, camera_source, state_source, policy, preprocessor, postprocessor, device,
     instruction: str, state_field_order: tuple[str, ...], safety, deadman_enabled: bool, dry_run: bool,
-    noise_mode: str, noise_seed: int, last_frame, last_state, now_fn: Callable[[], float] = time.time,
+    noise_mode: str, noise_seed: int, last_frame, last_state,
+    now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
 ) -> tuple[StepLog, object, object]:
     """One observe -> infer -> execute-first-action iteration (Part 8).
 
@@ -244,6 +245,17 @@ def run_control_step(
     timestamp untouched, so a camera/state source that stops publishing is
     caught by the EXISTING staleness logic in vla.deployment.compute_safe_twist
     rather than a second, parallel staleness check here.
+
+    Two separate clocks, on purpose: `now_fn` (default `time.monotonic`) is
+    the ONLY clock compared against camera/state timestamps -- those come
+    from vla.teleop.ros2_sources.Ros2TeleopBridge's receipt callback, which
+    stamps every sample with `time.monotonic()`, never wall-clock time.
+    Comparing a `time.time()` "now" against a `time.monotonic()` sample
+    timestamp produces a meaningless ~epoch-sized age (this was a real,
+    previously shipped bug -- see CLAUDE.md). `wall_time_fn` (default
+    `time.time`) is used ONLY for StepLog.timestamp, the human-readable/
+    CSV-logged field -- it never participates in any age or watchdog
+    comparison.
     """
     import torch
 
@@ -258,6 +270,7 @@ def run_control_step(
 
     safety.set_deadman(deadman_enabled)
     now = now_fn()
+    wall_timestamp = wall_time_fn()
 
     if last_frame is None or last_state is None:
         # Never received a first sample at all -- there is nothing to build a real batch
@@ -266,7 +279,7 @@ def run_control_step(
         result = safety.publish_emergency_stop()
         return (
             StepLog(
-                step=step_index, timestamp=now, instruction=instruction,
+                step=step_index, timestamp=wall_timestamp, instruction=instruction,
                 raw_v=None, raw_omega=None,
                 safe_v=result.linear_velocity, safe_omega=result.angular_velocity,
                 safety_reason=result.reason, inference_latency_ms=None,
@@ -301,7 +314,7 @@ def run_control_step(
 
     return (
         StepLog(
-            step=step_index, timestamp=now, instruction=instruction,
+            step=step_index, timestamp=wall_timestamp, instruction=instruction,
             raw_v=raw_v, raw_omega=raw_omega,
             safe_v=result.linear_velocity, safe_omega=result.angular_velocity,
             safety_reason=result.reason, inference_latency_ms=latency_ms,
@@ -459,12 +472,20 @@ def run_loop(
     instruction_holder: InstructionHolder, state_field_order: tuple[str, ...], safety,
     deadman_source: Optional[Callable[[], bool]], dry_run: bool, noise_mode: str, noise_seed: int,
     rate_hz: float, max_steps: Optional[int], console_log_interval: int, csv_writer=None,
-    now_fn: Callable[[], float] = time.time, sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Runs control iterations until max_steps (or forever) or an
     exception/KeyboardInterrupt. Part 13: the `finally` block unconditionally
     publishes an emergency stop on EVERY exit path -- normal completion,
-    Ctrl-C, or any exception -- independent of why the loop ended."""
+    Ctrl-C, or any exception -- independent of why the loop ended.
+
+    `now_fn` (default `time.monotonic`) drives both the rate-limiting sleep
+    below AND is passed straight through to run_control_step, where it is
+    compared against camera/state timestamps that are themselves
+    `time.monotonic()`-stamped -- see run_control_step's docstring for why
+    this must not be `time.time`. `wall_time_fn` is passed through
+    separately, for StepLog.timestamp only."""
     step = 0
     last_frame = None
     last_state = None
@@ -478,7 +499,7 @@ def run_loop(
                 policy=policy, preprocessor=preprocessor, postprocessor=postprocessor, device=device,
                 instruction=instruction_holder.get(), state_field_order=state_field_order,
                 safety=safety, deadman_enabled=deadman_enabled, dry_run=dry_run,
-                noise_mode=noise_mode, noise_seed=noise_seed,
+                noise_mode=noise_mode, noise_seed=noise_seed, wall_time_fn=wall_time_fn,
                 last_frame=last_frame, last_state=last_state, now_fn=now_fn,
             )
             if csv_writer is not None:

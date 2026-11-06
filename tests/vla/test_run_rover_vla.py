@@ -513,3 +513,109 @@ def test_write_csv_row_matches_declared_fields(tmp_path):
         assert reader.fieldnames == list(rrv.CSV_FIELDS)
         rows = list(reader)
     assert len(rows) == 1
+
+
+# =============================================================================
+# clock-domain regression (real Jetson bug: camera/state timestamps are
+# time.monotonic()-based from Ros2TeleopBridge, but `now_fn` previously
+# defaulted to time.time() -- comparing the two produced ~epoch-sized
+# camera_age_s/state_age_s and, outside --dry-run, would make
+# compute_safe_twist() classify every fresh sample as permanently stale.
+# =============================================================================
+
+
+def test_run_control_step_default_now_fn_is_monotonic_not_wall_clock():
+    import time as time_module
+
+    assert rrv.run_control_step.__kwdefaults__["now_fn"] is time_module.monotonic
+
+
+def test_run_loop_default_now_fn_is_monotonic_not_wall_clock():
+    import time as time_module
+
+    assert rrv.run_loop.__kwdefaults__["now_fn"] is time_module.monotonic
+
+
+def test_camera_and_state_age_are_small_and_correct_under_monotonic_like_timestamps():
+    # The exact shape of the real bug report: timestamps close together on a
+    # monotonic-style clock, not epoch time.
+    log, _, _ = _run_step(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.075)]),
+        state_source=ReplayStateSource(samples=[_state(1000.090)]),
+        now_fn=lambda: 1000.100,
+    )
+    assert log.camera_age_s == pytest.approx(0.025, abs=1e-9)
+    assert log.state_age_s == pytest.approx(0.010, abs=1e-9)
+
+
+def test_fresh_monotonic_camera_and_state_pass_the_stale_watchdog():
+    safety = FakeSafetyNode(SAFETY_CONFIG)  # command_timeout_s=0.5
+    log, _, _ = _run_step(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.075)]),
+        state_source=ReplayStateSource(samples=[_state(1000.090)]),
+        now_fn=lambda: 1000.100,
+        safety=safety,
+    )
+    assert log.safety_reason == "ok"
+
+
+def test_camera_timestamp_older_than_command_timeout_is_stale_under_monotonic_clock():
+    safety = FakeSafetyNode(SAFETY_CONFIG)  # command_timeout_s=0.5
+    log, _, _ = _run_step(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.0)]),
+        state_source=ReplayStateSource(samples=[_state(1000.090)]),
+        now_fn=lambda: 1001.0,  # 1s after the camera frame -- past the 0.5s timeout
+        safety=safety,
+    )
+    assert log.safety_reason == "stale_data"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_step_log_timestamp_is_wall_clock_not_monotonic():
+    # StepLog.timestamp is the human-readable/CSV-logged field -- it must come from
+    # wall_time_fn, never from the monotonic now_fn used for age/watchdog math.
+    log, _, _ = _run_step(now_fn=lambda: 5.0, wall_time_fn=lambda: 1_700_000_000.0)
+    assert log.timestamp == 1_700_000_000.0
+    assert log.camera_age_s is not None and log.camera_age_s < 1000  # driven by now_fn, not wall_time_fn
+
+
+def test_dry_run_still_logs_raw_prediction_and_forces_zero_under_monotonic_clock():
+    # Part 15/Part 6 item 6: dry-run behavior must be unchanged by the clock-domain fix.
+    def huge_chunk(batch, noise):
+        import torch
+
+        return torch.full((1, 10, 2), 999.0)
+
+    log, _, _ = _run_step(
+        policy=FakePolicy(chunk_fn=huge_chunk),
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.075)]),
+        state_source=ReplayStateSource(samples=[_state(1000.090)]),
+        now_fn=lambda: 1000.100,
+        dry_run=True,
+    )
+    assert log.raw_v == pytest.approx(999.0)
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+    assert log.safety_reason == "emergency_stop"
+
+
+def test_run_loop_emergency_stop_on_exception_still_holds_with_monotonic_default():
+    # Re-confirms item 7 (Ctrl-C/exception -> emergency stop) specifically against the
+    # NEW real default now_fn (time.monotonic), not just an injected fake clock.
+    import torch
+
+    class ExplodingPolicy(FakePolicy):
+        def predict_action_chunk(self, batch, noise=None):
+            raise RuntimeError("model exploded")
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    with pytest.raises(RuntimeError, match="model exploded"):
+        rrv.run_loop(
+            camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 5),
+            state_source=ReplayStateSource(samples=[_state(0.0)] * 5),
+            policy=ExplodingPolicy(), preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+            device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+            state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+            noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=None, console_log_interval=0,
+            sleep_fn=lambda s: None,  # now_fn/wall_time_fn left at their real defaults on purpose
+        )
+    assert safety.published[-1].reason == "emergency_stop"

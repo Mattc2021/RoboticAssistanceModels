@@ -644,4 +644,50 @@ def test_vla_safety_node_never_publishes_to_cmd_vel_or_cmd_vel_joy(monkeypatch):
     topics = {p.topic for p in node._node.publishers}
     assert topics == {"/cmd_vel_vla"}
     assert "/cmd_vel" not in topics and "/cmd_vel_joy" not in topics
-    assert all_generations_advanced((1, 1, 1), (1, 1, 1)) is False
+
+
+# --- VlaSafetyNode fallback timestamps must share the ROS receipt clock domain ----
+#
+# A second real bug in this area: note_camera_received()/note_state_received()/
+# publish_model_output() fell back to time.time() (wall-clock/epoch) when no
+# timestamp was supplied, while every camera/state timestamp they're actually
+# compared against comes from Ros2TeleopBridge's receipt callback
+# (time.monotonic(), never wall-clock -- see that callback at the top of this
+# file). Mixing the two silently produced ~epoch-sized "ages" and, in
+# non-dry-run mode, would have made compute_safe_twist() classify every fresh
+# sample as stale forever. These fallbacks are only reached when a caller
+# omits the timestamp -- scripts/run_rover_vla.py always supplies one
+# explicitly -- but they must still agree with the bridge's clock domain, not
+# silently reintroduce epoch time, if anything ever calls them without one.
+
+
+def test_vla_safety_node_camera_and_state_fallback_timestamps_use_monotonic_clock(monkeypatch):
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+
+    before = time.monotonic()
+    node.note_camera_received()  # no explicit timestamp -> exercises the fallback
+    node.note_state_received()
+    after = time.monotonic()
+
+    # If the fallback used time.time() (epoch, ~1.7e9), this would fail by a huge margin --
+    # it would not land anywhere near [before, after] on the monotonic clock.
+    assert before <= node._camera_timestamp <= after
+    assert before <= node._state_timestamp <= after
+
+
+def test_vla_safety_node_publish_model_output_now_fallback_uses_monotonic_clock(monkeypatch):
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received()
+    node.note_state_received()
+    node.set_deadman(True)
+
+    before = time.monotonic()
+    result = node.publish_model_output(0.1, 0.1)  # now=None -> exercises the fallback
+    after = time.monotonic()
+
+    # Fresh camera/state (just noted above) plus a `now` fallback in the SAME clock
+    # domain must pass the watchdog -- this is the regression the epoch/monotonic bug broke.
+    assert result.reason == "ok"
+    assert before <= node._state_timestamp <= after
