@@ -31,6 +31,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
+from vla.inference import inference_context
+from vla.lerobot_adapter import STATE_KEY
+
 # --- shared benchmark phases --------------------------------------------------
 
 # "model_loading" is its own phase, distinct from "baseline" (idle, before
@@ -375,6 +378,56 @@ def capture_cuda_memory(device) -> dict:
 # --- shared inference-timing helpers (platform-independent) ------------------
 
 
+def _feature_width(feature) -> Optional[int]:
+    shape = getattr(feature, "shape", None)
+    if shape is None:
+        return None
+    try:
+        return int(shape[0])
+    except (IndexError, TypeError, ValueError):
+        return None
+
+
+def validate_checkpoint_sample_compatibility(policy_config, sample: dict) -> None:
+    """Fails clearly BEFORE any preprocessing/normalization, rather than
+    letting a mismatch surface later as a confusing tensor-size exception
+    deep inside the policy's own normalization step. This is a real,
+    previously-hit problem: the Jetson benchmark's default dataset
+    (lerobot/svla_so100_pickplace, a 6-DOF arm) provides a 6-D
+    observation.state, but the rover checkpoint expects 2-D -- and must
+    never silently fall back to treating an incompatible sample as if it
+    were the rover's own.
+
+    Checks the checkpoint's own declared `input_features` (real,
+    introspectable config.json metadata, never an assumption) against the
+    sample actually being benchmarked: state feature width, and (if
+    possible) that every image feature key the checkpoint expects is
+    present in the sample."""
+    input_features = getattr(policy_config, "input_features", {}) or {}
+
+    state_feature = input_features.get(STATE_KEY)
+    if state_feature is not None and STATE_KEY in sample:
+        expected_width = _feature_width(state_feature)
+        actual_width = _feature_width(sample[STATE_KEY]) if hasattr(sample[STATE_KEY], "shape") else (
+            len(sample[STATE_KEY]) if hasattr(sample[STATE_KEY], "__len__") else None
+        )
+        if expected_width is not None and actual_width is not None and expected_width != actual_width:
+            raise ValueError(
+                f"Checkpoint expects {STATE_KEY} width {expected_width}\n"
+                f"Benchmark sample provides width {actual_width}\n"
+                "Refusing incompatible benchmark input"
+            )
+
+    expected_image_keys = [k for k in input_features if k.startswith("observation.images.")]
+    missing_image_keys = [k for k in expected_image_keys if k not in sample]
+    if missing_image_keys:
+        raise ValueError(
+            f"Checkpoint expects image feature(s) {missing_image_keys}, not present in the benchmark "
+            f"sample (sample keys: {sorted(sample)}).\n"
+            "Refusing incompatible benchmark input"
+        )
+
+
 def prepare_batch(sample: dict, device, preprocessor) -> dict:
     """Builds the one fixed batch reused for every timed call, identically
     on both platforms. Runs once, outside any timed section (Task 9/10) --
@@ -396,11 +449,17 @@ def is_finite_tensor(tensor) -> bool:
 
 def run_timed_calls(
     call_fn: Callable[[], object], iterations: int, device, phase: str, monitor,
+    precision: str = "fp32",
 ) -> tuple[list[float], list[tuple], list[bool]]:
     """`iterations` timed calls to call_fn(), CUDA-synchronized immediately
     before and after each one (Task 9/12). Returns (latencies_ms, shapes,
     finite_flags); never includes warmup calls, which the caller must run
-    separately before calling this."""
+    separately before calling this.
+
+    `precision` ("fp32" default, or "fp16") wraps each timed call in
+    vla.inference.inference_context -- fp32 is a true no-op, so every
+    pre-existing caller (scripts/benchmark_smolvla_windows.py) is
+    byte-for-byte unaffected by this parameter's addition."""
     import torch
 
     monitor.set_phase(phase)
@@ -412,7 +471,8 @@ def run_timed_calls(
             torch.cuda.synchronize(device)
         start = time.perf_counter()
         with torch.inference_mode():
-            output = call_fn()
+            with inference_context(device, precision):
+                output = call_fn()
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         latencies_ms.append((time.perf_counter() - start) * 1000.0)
@@ -896,12 +956,14 @@ def format_jetson_terminal_report(summary: dict) -> str:
     lines.append("=" * 60)
 
     platform_info = summary.get("platform") or {}
+    inference_info = summary.get("inference") or {}
     lines.append("")
     lines.append("PLATFORM")
     lines.append(f"Device:                  {_fmt(platform_info.get('gpu_name'))}")
     lines.append(f"JetPack/L4T:             {_fmt(platform_info.get('jetpack_l4t_version'))}")
     lines.append(f"Power mode:              {_fmt(platform_info.get('nvpmodel_mode'))}")
     lines.append(f"Total RAM:               {_fmt(platform_info.get('total_ram_mb'))} MB")
+    lines.append(f"Precision:               {_fmt(inference_info.get('precision'))}")
 
     sa = summary.get("select_action")
     if sa:
@@ -961,6 +1023,20 @@ def format_jetson_terminal_report(summary: dict) -> str:
     lines.append("TEMPERATURE")
     lines.append(f"CPU mean/peak:           {_fmt(cpu_temp.get('mean'))} / {_fmt(cpu_temp.get('peak'))} C")
     lines.append(f"GPU mean/peak:           {_fmt(gpu_temp.get('mean'))} / {_fmt(gpu_temp.get('peak'))} C")
+
+    comparison = summary.get("precision_comparison")
+    if comparison:
+        lines.append("")
+        lines.append("FP32-vs-FP16 COMPARISON (differences only -- no pass/fail threshold)")
+        lines.append(f"Comparisons:             {comparison.get('num_comparisons')}")
+        lines.append(f"Mean/max abs action diff:  {_fmt(comparison.get('mean_abs_action_diff'))} / {_fmt(comparison.get('max_abs_action_diff'))}")
+        lines.append(f"Mean/max abs linear diff:  {_fmt(comparison.get('mean_abs_linear_diff'))} / {_fmt(comparison.get('max_abs_linear_diff'))}")
+        lines.append(f"Mean/max abs angular diff: {_fmt(comparison.get('mean_abs_angular_diff'))} / {_fmt(comparison.get('max_abs_angular_diff'))}")
+        lines.append(f"Finite output agreement:   {_fmt(comparison.get('finite_output_agreement_rate'))}")
+        lines.append(f"Linear sign agreement:     {_fmt(comparison.get('linear_sign_agreement_rate'))}")
+        lines.append(f"Angular sign agreement:    {_fmt(comparison.get('angular_sign_agreement_rate'))}")
+        lines.append(f"Stop/move agreement:       {_fmt(comparison.get('stop_move_agreement_rate'))}")
+
     lines.append("")
     return "\n".join(lines)
 

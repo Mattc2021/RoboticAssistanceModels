@@ -34,6 +34,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -67,11 +68,20 @@ from vla.benchmark import (
     summarize_jetson_gpu_phase,
     summarize_jetson_power_phase,
     summarize_jetson_temperature_phase,
+    validate_checkpoint_sample_compatibility,
     validate_counts,
     write_csv_rows,
 )
 from vla.config import load_vla_config, select_device
 from vla.environment import _current_git_commit
+from vla.evaluation import generate_fixed_noise
+from vla.inference import (
+    SUPPORTED_PRECISIONS,
+    aggregate_precision_comparisons,
+    build_inference_metadata,
+    compare_precision_actions,
+    inference_context,
+)
 from vla.policy import reload_policy_for_inference
 
 
@@ -92,6 +102,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--label", default=None, help="Free-form run label, e.g. rover_finetuned_orin -- stored in summary.json, no effect on behavior")
     parser.add_argument("--output", type=Path, default=ROOT / "outputs" / "vla" / "benchmarks" / "smolvla_jetson")
     parser.add_argument("--tegrastats-path", default=None, help="Explicit tegrastats binary path, overriding discovery")
+    parser.add_argument("--precision", choices=list(SUPPORTED_PRECISIONS), default="fp32",
+                       help="Inference precision for select_action/predict_action_chunk. fp32 (default) is a "
+                            "true no-op; fp16 wraps each call in CUDA autocast -- the checkpoint's own weights "
+                            "and the training/dataset/action schema are never touched by this flag.")
+    parser.add_argument("--compare-to-fp32", action="store_true",
+                       help="Additionally run an FP32-vs-FP16 output-equivalence comparison on the SAME "
+                            "checkpoint/sample/fixed-noise and record the differences in summary.json. "
+                            "Reports differences only -- no pass/fail threshold is applied.")
+    parser.add_argument("--compare-iterations", type=int, default=5,
+                       help="Number of FP32-vs-FP16 comparison calls when --compare-to-fp32 is set")
+    parser.add_argument("--noise-seed", type=int, default=42,
+                       help="Base seed for the fixed noise used by --compare-to-fp32 (Part 5: FP32 and FP16 "
+                            "must receive identical initial noise for a meaningful comparison)")
     return parser.parse_args()
 
 
@@ -129,6 +152,7 @@ def main() -> int:
     print("=" * 70)
     print(f"Checkpoint:      {args.checkpoint}")
     print(f"Mode:            {args.mode}")
+    print(f"Precision:       {args.precision}")
     print(f"Device:          {device}")
     print(f"tegrastats:      {tegrastats_path}")
     print(f"nvpmodel mode:   {nvpmodel_mode or 'unknown (nvpmodel not available)'}")
@@ -202,6 +226,11 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         print(f"Sample index {args.sample_index} out of range for dataset length {len(dataset)}")
         return 2
     sample = dataset[args.sample_index]
+    try:
+        validate_checkpoint_sample_compatibility(policy.config, sample)
+    except ValueError as exc:
+        print(f"\nCOMPATIBILITY ERROR: {exc}")
+        return 2
     batch = prepare_batch(sample, device, preprocessor)
 
     summary_sections: dict = {}
@@ -221,8 +250,9 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
     if args.mode in ("select_action", "both"):
         set_phase("select_action_warmup")
         with torch.inference_mode():
-            for _ in range(args.warmup):
-                policy.select_action(batch)
+            with inference_context(device, args.precision):
+                for _ in range(args.warmup):
+                    policy.select_action(batch)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         reset_cuda_peak_stats(device)
@@ -230,6 +260,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         print(f"\nRunning {args.iterations} timed select_action() calls...")
         sa_latencies, sa_shapes, sa_finite = run_timed_calls(
             lambda: policy.select_action(batch), args.iterations, device, "select_action", phase_monitor,
+            precision=args.precision,
         )
         sa_cuda_memory = capture_cuda_memory(device)
         sa_spikes = classify_spikes(sa_latencies, args.chunk_spike_threshold_ms)
@@ -253,8 +284,9 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
     if args.mode in ("predict_action_chunk", "both"):
         set_phase("predict_action_chunk_warmup")
         with torch.inference_mode():
-            for _ in range(args.warmup):
-                policy.predict_action_chunk(batch)
+            with inference_context(device, args.precision):
+                for _ in range(args.warmup):
+                    policy.predict_action_chunk(batch)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         reset_cuda_peak_stats(device)
@@ -262,6 +294,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         print(f"\nRunning {args.iterations} timed predict_action_chunk() calls...")
         pac_latencies, pac_shapes, pac_finite = run_timed_calls(
             lambda: policy.predict_action_chunk(batch), args.iterations, device, "predict_action_chunk", phase_monitor,
+            precision=args.precision,
         )
         pac_cuda_memory = capture_cuda_memory(device)
         write_csv_rows(
@@ -281,6 +314,35 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
             pac_latencies, None, pac_shapes, pac_finite, extra={"cuda_memory": pac_cuda_memory},
         )
         print(f"  predict_action_chunk median={summary_sections['predict_action_chunk']['latency_ms']['median']:.2f}ms")
+
+    # --- Optional Phase: FP32-vs-FP16 output-equivalence comparison (Part 4/5) ---
+    # Always exercises BOTH precisions on the SAME checkpoint/sample, regardless of
+    # --precision, since the point is to measure the gap, not to repeat the main run.
+    precision_comparison_summary: Optional[dict] = None
+    if args.compare_to_fp32:
+        set_phase("precision_comparison")
+        print(f"\nRunning {args.compare_iterations} FP32-vs-FP16 comparison calls "
+              f"(noise seed base={args.noise_seed})...")
+        comparison_records = []
+        for i in range(args.compare_iterations):
+            seed = args.noise_seed + i
+            noise = generate_fixed_noise(1, policy.config.chunk_size, policy.config.max_action_dim, device, seed)
+            with torch.inference_mode():
+                with inference_context(device, "fp32"):
+                    fp32_chunk = policy.predict_action_chunk(batch, noise=noise)
+            with torch.inference_mode():
+                with inference_context(device, "fp16"):
+                    fp16_chunk = policy.predict_action_chunk(batch, noise=noise)
+            # Compared in raw model-space (before postprocessor/unnormalization) -- a fixed
+            # linear unnormalization would not change which precision mode diverges from the
+            # other, and this avoids assuming postprocessor() accepts an unbatched slice.
+            fp32_action = fp32_chunk[:, 0, :].detach().cpu().numpy()[0].tolist()
+            fp16_action = fp16_chunk[:, 0, :].detach().cpu().numpy()[0].tolist()
+            comparison_records.append(compare_precision_actions(fp32_action, fp16_action))
+        precision_comparison_summary = aggregate_precision_comparisons(comparison_records)
+        print(f"  mean_abs_action_diff={precision_comparison_summary['mean_abs_action_diff']} "
+              f"max_abs_action_diff={precision_comparison_summary['max_abs_action_diff']} "
+              f"finite_output_agreement_rate={precision_comparison_summary['finite_output_agreement_rate']}")
 
     set_phase("done")
     time.sleep(args.monitor_interval_ms / 1000.0 * 1.1)  # let one more background sample land
@@ -307,6 +369,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
 
     summary = {
         "label": args.label,
+        "inference": build_inference_metadata(args.precision),
         "platform": {
             "platform": platform.platform(),
             "architecture": platform.machine(),
@@ -372,6 +435,8 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         },
         **summary_sections,
     }
+    if precision_comparison_summary is not None:
+        summary["precision_comparison"] = precision_comparison_summary
 
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     (output_dir / "benchmark_config.yaml").write_text(

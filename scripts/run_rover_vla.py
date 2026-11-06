@@ -21,6 +21,10 @@ Reuses, rather than reimplements:
                              VlaSafetyNode, JoyMapping, joy_to_fields}
     vla.deployment.SafetyWrapperConfig         -- the safety decision logic
     vla.evaluation.generate_fixed_noise        -- reproducible noise
+    vla.inference.inference_context            -- optional FP16 autocast around
+                                                   predict_action_chunk() only --
+                                                   never policy.half(), never a
+                                                   second FP16 implementation
     vla.recipe.load_training_recipe            -- chunk_size/n_action_steps/
                                                    inference_num_steps + the
                                                    input/output contract path
@@ -68,6 +72,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from vla.config import load_vla_config  # noqa: E402
 from vla.deployment import SafetyWrapperConfig  # noqa: E402
 from vla.evaluation import generate_fixed_noise  # noqa: E402
+from vla.inference import SUPPORTED_PRECISIONS, inference_context  # noqa: E402
 from vla.lerobot_adapter import IMAGE_KEY, STATE_KEY  # noqa: E402
 from vla.policy import reload_policy_for_inference  # noqa: E402
 from vla.recipe import DEFAULT_RECIPE_PATH, TrainingRecipe, load_training_recipe  # noqa: E402
@@ -102,6 +107,8 @@ def validate_args(args: argparse.Namespace) -> list[str]:
         errors.append(f"--rate-hz must be > 0, got {args.rate_hz}")
     if args.max_steps is not None and args.max_steps < 0:
         errors.append(f"--max-steps must be >= 0, got {args.max_steps}")
+    if args.precision == "fp16" and args.device != "cuda":
+        errors.append("--precision fp16 requires --device cuda (fp16 autocast is not supported on CPU)")
     return errors
 
 
@@ -236,6 +243,7 @@ def run_control_step(
     instruction: str, state_field_order: tuple[str, ...], safety, deadman_enabled: bool, dry_run: bool,
     noise_mode: str, noise_seed: int, last_frame, last_state,
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
+    precision: str = "fp32",
 ) -> tuple[StepLog, object, object]:
     """One observe -> infer -> execute-first-action iteration (Part 8).
 
@@ -269,6 +277,13 @@ def run_control_step(
     would let a frame that was fresh when inference STARTED still be
     published as "fresh" after inference spent seconds running -- exactly
     the gap the stale-data watchdog exists to catch.
+
+    `precision` ("fp32" default, or "fp16") wraps ONLY the
+    predict_action_chunk() call in vla.inference.inference_context --
+    fp32 is a true no-op, and fp16 never mutates the policy's own
+    parameter dtype (no policy.half()), so the SAME checkpoint weights run
+    under either mode. Does not change the post-inference-timing fix
+    above in any way: `now_fn()` is still called after this block.
     """
     import torch
 
@@ -312,7 +327,8 @@ def run_control_step(
 
     t0 = time.perf_counter()
     with torch.no_grad():
-        chunk = policy.predict_action_chunk(gpu_batch, noise=noise)
+        with inference_context(device, precision):
+            chunk = policy.predict_action_chunk(gpu_batch, noise=noise)
     latency_ms = (time.perf_counter() - t0) * 1000
 
     first_action = select_first_action(chunk)
@@ -384,11 +400,13 @@ def build_startup_banner(
     *, checkpoint, device_name: str, chunk_size: int, n_action_steps: int, num_steps: int,
     camera_topic: str, state_fields: tuple[str, ...], instruction: str, require_deadman: bool,
     max_linear_velocity: float, max_angular_velocity: float, command_timeout_s: float, dry_run: bool,
+    precision: str = "fp32",
 ) -> str:
     lines = [
         "VLA CHECKPOINT",
         f"  checkpoint: {checkpoint}",
         f"  device: {device_name}",
+        f"  precision: {precision}",
         f"  chunk_size: {chunk_size}",
         f"  n_action_steps: {n_action_steps}",
         f"  inference num_steps: {num_steps}",
@@ -496,7 +514,7 @@ def run_loop(
     deadman_source: Optional[Callable[[], bool]], dry_run: bool, noise_mode: str, noise_seed: int,
     rate_hz: float, max_steps: Optional[int], console_log_interval: int, csv_writer=None,
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
-    sleep_fn: Callable[[float], None] = time.sleep,
+    sleep_fn: Callable[[float], None] = time.sleep, precision: str = "fp32",
 ) -> int:
     """Runs control iterations until max_steps (or forever) or an
     exception/KeyboardInterrupt. Part 13: the `finally` block unconditionally
@@ -523,7 +541,7 @@ def run_loop(
                 instruction=instruction_holder.get(), state_field_order=state_field_order,
                 safety=safety, deadman_enabled=deadman_enabled, dry_run=dry_run,
                 noise_mode=noise_mode, noise_seed=noise_seed, wall_time_fn=wall_time_fn,
-                last_frame=last_frame, last_state=last_state, now_fn=now_fn,
+                last_frame=last_frame, last_state=last_state, now_fn=now_fn, precision=precision,
             )
             if csv_writer is not None:
                 write_csv_row(csv_writer, log)
@@ -565,6 +583,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
                             "(placeholder default, same caveat as configs/vla.physical_rover.yaml's action bounds)")
     parser.add_argument("--rate-hz", type=float, default=10.0)
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+    parser.add_argument("--precision", choices=list(SUPPORTED_PRECISIONS), default="fp32",
+                       help="Inference precision for predict_action_chunk(). fp32 (default) is a true "
+                            "no-op; fp16 wraps the call in CUDA autocast and requires --device cuda. "
+                            "Does not change the checkpoint, training, schema, safety, or /cmd_vel_vla "
+                            "behavior -- for dry-run evaluation first, same as any new deployment change.")
     parser.add_argument("--require-deadman", action="store_true")
     parser.add_argument("--deadman-joy-topic", default="/joy")
     parser.add_argument("--deadman-button-index", type=int, default=None,
@@ -653,7 +676,7 @@ def main() -> int:
         camera_topic=args.camera_topic, state_fields=tuple(contract.state_fields), instruction=args.instruction,
         require_deadman=args.require_deadman, max_linear_velocity=args.max_linear_velocity,
         max_angular_velocity=args.max_angular_velocity, command_timeout_s=args.command_timeout,
-        dry_run=args.dry_run,
+        dry_run=args.dry_run, precision=args.precision,
     ))
 
     try:
@@ -739,6 +762,7 @@ def main() -> int:
             safety=safety, deadman_source=deadman_source, dry_run=args.dry_run,
             noise_mode=args.noise_mode, noise_seed=args.noise_seed, rate_hz=args.rate_hz,
             max_steps=args.max_steps, console_log_interval=args.console_log_interval, csv_writer=csv_writer,
+            precision=args.precision,
         )
     except KeyboardInterrupt:
         print("\nKeyboardInterrupt -- stopping (zero Twist already published).")

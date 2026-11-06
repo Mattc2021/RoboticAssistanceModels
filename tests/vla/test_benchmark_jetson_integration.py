@@ -83,9 +83,66 @@ def test_benchmark_runs_both_modes_end_to_end_on_real_jetson_hardware(tmp_path):
 
     summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
     assert summary["label"] == "pytest_jetson_integration"
+    assert summary["inference"]["precision"] == "fp32"
     assert summary["select_action"]["num_calls"] == 5
     assert summary["predict_action_chunk"]["num_calls"] == 5
     assert len(summary["predict_action_chunk"]["output_shape"]) == 3
     # a real tegrastats process must have produced at least some GPU/power samples
     assert any(phase_stats["sample_count"] > 0 for phase_stats in summary["gpu"]["by_phase"].values())
     assert "note" in summary["memory"]  # the unified-memory caveat is always present
+
+
+def test_benchmark_runs_fp16_with_fp32_comparison_on_real_jetson_hardware(tmp_path):
+    """Real FP16 autocast + --compare-to-fp32 end-to-end on actual Jetson CUDA
+    hardware. FP16 is NOT made mandatory here -- this test skips (rather than
+    fails) on any machine without a CUDA device, same honest-skip convention
+    as the base test above skipping without tegrastats."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from vla.benchmark import TegrastatsNotFoundError, require_tegrastats_binary
+
+    try:
+        require_tegrastats_binary()
+    except TegrastatsNotFoundError as exc:
+        pytest.skip(f"not running on a Jetson with tegrastats: {exc}")
+
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device available -- fp16 autocast requires CUDA")
+
+    checkpoint = _find_a_local_checkpoint()
+    if checkpoint is None:
+        pytest.skip("no local SmolVLA checkpoint found under outputs/vla/{smoke_tests,training} -- "
+                    "run scripts/vla_smoke_test.py --run once first")
+
+    module = _load_script()
+    output_dir = tmp_path / "jetson_bench_fp16_out"
+
+    old_argv = sys.argv
+    try:
+        sys.argv = [
+            "benchmark_smolvla_jetson.py",
+            "--checkpoint", str(checkpoint),
+            "--mode", "predict_action_chunk",
+            "--iterations", "5",
+            "--warmup", "2",
+            "--baseline-seconds", "0.5",
+            "--loaded-idle-seconds", "0.5",
+            "--monitor-interval-ms", "200",
+            "--label", "pytest_jetson_fp16_integration",
+            "--output", str(output_dir),
+            "--precision", "fp16",
+            "--compare-to-fp32",
+            "--compare-iterations", "3",
+        ]
+        exit_code = module.main()
+    finally:
+        sys.argv = old_argv
+
+    assert exit_code == 0
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["inference"]["precision"] == "fp16"
+    assert summary["predict_action_chunk"]["num_calls"] == 5
+    comparison = summary["precision_comparison"]
+    assert comparison["num_comparisons"] == 3
+    # differences only -- no pass/fail threshold is asserted here, same as the task spec

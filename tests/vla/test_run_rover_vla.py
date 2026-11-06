@@ -226,6 +226,92 @@ def test_validate_args_rejects_non_positive_rate_hz():
 
 
 # =============================================================================
+# FP16 precision CLI (required tests 6/7) + validate_args rejection
+# =============================================================================
+
+
+def test_precision_cli_defaults_to_fp32():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+    ])
+    assert args.precision == "fp32"
+
+
+def test_precision_cli_accepts_fp16():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--precision", "fp16",
+    ])
+    assert args.precision == "fp16"
+
+
+def test_precision_cli_rejects_unsupported_value():
+    with pytest.raises(SystemExit):
+        rrv.parse_args([
+            "--checkpoint", "x", "--instruction", "go",
+            "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--precision", "int8",
+        ])
+
+
+def test_validate_args_rejects_fp16_precision_without_cuda_device():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+        "--precision", "fp16", "--device", "cpu",
+    ])
+    errors = rrv.validate_args(args)
+    assert any("fp16" in e and "cuda" in e for e in errors)
+
+
+def test_validate_args_allows_fp16_precision_with_cuda_device():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+        "--precision", "fp16", "--device", "cuda",
+    ])
+    assert rrv.validate_args(args) == []
+
+
+def test_run_control_step_threads_precision_into_inference_context(monkeypatch):
+    calls = []
+
+    def fake_inference_context(device, precision):
+        from contextlib import nullcontext
+
+        calls.append(precision)
+        return nullcontext()
+
+    monkeypatch.setattr(rrv, "inference_context", fake_inference_context)
+    _run_step(precision="fp16")
+    assert calls == ["fp16"]
+
+
+def test_run_control_step_default_precision_is_fp32(monkeypatch):
+    calls = []
+
+    def fake_inference_context(device, precision):
+        from contextlib import nullcontext
+
+        calls.append(precision)
+        return nullcontext()
+
+    monkeypatch.setattr(rrv, "inference_context", fake_inference_context)
+    _run_step()  # no precision override
+    assert calls == ["fp32"]
+
+
+def test_build_startup_banner_prints_precision():
+    banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cuda", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera/left/image_raw", state_fields=("left_velocity_turns_s",),
+        instruction="go", require_deadman=False, max_linear_velocity=0.3, max_angular_velocity=0.8,
+        command_timeout_s=0.5, dry_run=False, precision="fp16",
+    )
+    assert "precision: fp16" in banner
+
+
+# =============================================================================
 # checkpoint/recipe horizon + contract mismatch rejection
 # =============================================================================
 

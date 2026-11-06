@@ -999,3 +999,94 @@ were verified for real against an actual trained checkpoint (see the
 "real discrepancy" note above); the ROS2 sources, safety-node construction,
 and the full `main()` wiring have only been verified by unit tests against
 fakes, consistent with every other ROS2-dependent module in this project.
+
+## Jetson precision benchmark (FP16 autocast)
+
+Added FP16 as an optional deployment/benchmark inference mode on top of
+the EXISTING trained rover checkpoint
+(`outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000`)
+-- no retraining, no new weights, no action/state schema change, no
+TensorRT/ONNX. FP16 is applied purely via `torch.autocast(device_type="cuda",
+dtype=torch.float16)` around one `select_action()`/`predict_action_chunk()`
+call at a time (`src/vla/inference.py`'s `inference_context`); the policy's
+own parameter dtype is never mutated (`policy.half()` is deliberately not
+used), so FP32 and FP16 runs execute the identical checkpoint weights.
+
+**FP32 baseline** (measured before this work, Orin Nano,
+`predict_action_chunk`, 50 iterations): median ~1400.8 ms, p95 ~1511.9 ms,
+output shape `[1, 10, 2]`, finite output rate 1.0. **FP16 has not yet been
+measured on real Jetson hardware as of this change** -- do not assume it is
+faster, and do not assume output-equivalence with FP32, until the commands
+below are actually run on the Orin Nano. `inference_context` and the
+comparison helpers are unit-tested (CPU-only, no CUDA required) in
+`tests/vla/test_inference.py`; the real-hardware path is
+`tests/vla/test_benchmark_jetson_integration.py::test_benchmark_runs_fp16_with_fp32_comparison_on_real_jetson_hardware`
+(marked `jetson_hardware`, skips cleanly without a CUDA device).
+
+**Usage**:
+```bash
+# FP32 baseline (unchanged default)
+python scripts/benchmark_smolvla_jetson.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --mode predict_action_chunk --iterations 50 --warmup 5 \
+  --precision fp32 --label cycle1_step20000_orin_fp32 \
+  --output outputs/vla/benchmarks/cycle1_step20000_orin_fp32
+
+# FP16 autocast
+python scripts/benchmark_smolvla_jetson.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --mode predict_action_chunk --iterations 50 --warmup 5 \
+  --precision fp16 --label cycle1_step20000_orin_fp16 \
+  --output outputs/vla/benchmarks/cycle1_step20000_orin_fp16
+
+# FP32-vs-FP16 output-equivalence comparison (same checkpoint, same sample, identical
+# fixed noise per Part 5 -- seed defaults to 42, --noise-seed overrides)
+python scripts/benchmark_smolvla_jetson.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --mode predict_action_chunk --iterations 50 --warmup 5 \
+  --precision fp16 --compare-to-fp32 --compare-iterations 5 \
+  --label cycle1_step20000_orin_fp16_compare \
+  --output outputs/vla/benchmarks/cycle1_step20000_orin_fp16_compare
+
+# FP16 dry-run on the live rover runner
+python scripts/run_rover_vla.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --recipe configs/vla/physical_rover_continuous.yaml \
+  --instruction "find the red shoe" --camera-topic /camera/left/image_raw \
+  --max-linear-velocity <VALIDATED_LOW_LINEAR_LIMIT> --max-angular-velocity <VALIDATED_LOW_ANGULAR_LIMIT> \
+  --command-timeout 0.5 --rate-hz 10 --device cuda \
+  --precision fp16 --noise-mode fixed --noise-seed 42 --dry-run
+```
+
+**`--compare-to-fp32`** reports differences only (`mean_abs_action_diff`,
+`max_abs_action_diff`, separate linear/angular diffs, finite-output
+agreement, linear/angular sign agreement, and stop/move agreement using the
+project's existing deadband convention from `vla.evaluation._is_stop`/
+`_angular_class`) -- it does not invent a pass/fail threshold, since none
+exists in this repo yet for FP16 output drift.
+
+**Dataset/sample compatibility (Part 8)**: the benchmark's default dataset
+(`lerobot/svla_so100_pickplace`, a 6-DOF arm) previously caused a
+`observation.state` width mismatch (6 vs. the rover checkpoint's 2) that
+only surfaced as a confusing tensor-size exception deep inside
+normalization. `src/vla/benchmark.py`'s
+`validate_checkpoint_sample_compatibility()` now checks the checkpoint's
+own declared `input_features` against the sample's actual state width and
+image keys BEFORE `prepare_batch()`/preprocessing runs, and fails with
+`"Checkpoint expects observation.state width 2 / Benchmark sample provides
+width 6 / Refusing incompatible benchmark input"` rather than falling back
+to anything.
+
+**Live runner safety (Part 7)**: `--precision fp16` on
+`scripts/run_rover_vla.py` wraps only the `predict_action_chunk()` call;
+deadman, command-timeout, velocity limits, twist_mux wiring, and
+`/cmd_vel_vla`-only publishing are all unchanged by this flag, and
+`--device cpu` combined with `--precision fp16` is rejected at startup
+(`validate_args`) rather than silently doing something unsupported. FP16
+on the live runner is intended for `--dry-run` evaluation first, same as
+any other new deployment-path change in this project.
+
+**No new dependencies**: FP16 uses the existing PyTorch stack
+(`torch.autocast`) only -- no `torch-tensorrt`, `tensorrt`, `onnxruntime`,
+or `onnx` were added, and the Jetson CUDA installation/site-packages were
+not touched.

@@ -36,6 +36,7 @@ from vla.benchmark import (
     query_nvidia_smi,
     read_nvpmodel_mode,
     require_tegrastats_binary,
+    run_timed_calls,
     samples_for_phase,
     samples_for_phases,
     summarize_cpu_phase,
@@ -45,6 +46,7 @@ from vla.benchmark import (
     summarize_jetson_power_phase,
     summarize_jetson_ram_phase,
     summarize_jetson_temperature_phase,
+    validate_checkpoint_sample_compatibility,
     validate_counts,
     write_csv_rows,
 )
@@ -880,3 +882,84 @@ def test_jetson_sample_fields_cover_the_required_task6_columns():
         "power_vdd_in_mw", "power_vdd_in_average_mw", "emc_util_percent",
     }
     assert required.issubset(set(JETSON_SAMPLE_FIELDS))
+
+
+# =============================================================================
+# FP16 benchmark support: run_timed_calls precision wiring + checkpoint/sample
+# compatibility check (required test 11, 12-ish: no CUDA/Jetson/checkpoint needed)
+# =============================================================================
+
+
+class _FakePolicyConfigForCompat:
+    def __init__(self, input_features):
+        self.input_features = input_features
+
+
+class _FakeFeature:
+    def __init__(self, shape):
+        self.shape = shape
+
+
+def test_validate_checkpoint_sample_compatibility_accepts_matching_state_width():
+    config = _FakePolicyConfigForCompat({"observation.state": _FakeFeature((2,))})
+    validate_checkpoint_sample_compatibility(config, {"observation.state": [0.1, -0.2]})
+
+
+def test_validate_checkpoint_sample_compatibility_rejects_mismatched_state_width():
+    # The real previously-hit bug: a 6-DOF SO100 arm sample against a 2-D rover checkpoint.
+    config = _FakePolicyConfigForCompat({"observation.state": _FakeFeature((2,))})
+    sample = {"observation.state": [0.0] * 6}
+    with pytest.raises(ValueError) as excinfo:
+        validate_checkpoint_sample_compatibility(config, sample)
+    message = str(excinfo.value)
+    assert "width 2" in message
+    assert "width 6" in message
+    assert "Refusing incompatible benchmark input" in message
+
+
+def test_validate_checkpoint_sample_compatibility_rejects_missing_image_key():
+    config = _FakePolicyConfigForCompat({
+        "observation.state": _FakeFeature((2,)),
+        "observation.images.front": _FakeFeature((3, 128, 128)),
+    })
+    sample = {"observation.state": [0.1, -0.2]}  # no "observation.images.front" at all
+    with pytest.raises(ValueError, match="Refusing incompatible benchmark input"):
+        validate_checkpoint_sample_compatibility(config, sample)
+
+
+def test_validate_checkpoint_sample_compatibility_with_tensor_like_state():
+    # A real torch tensor (or anything with .shape) must be read via .shape, not len().
+    class _FakeTensor:
+        def __init__(self, shape):
+            self.shape = shape
+
+    config = _FakePolicyConfigForCompat({"observation.state": _FakeFeature((2,))})
+    with pytest.raises(ValueError, match="width 2"):
+        validate_checkpoint_sample_compatibility(config, {"observation.state": _FakeTensor((6,))})
+
+
+def test_run_timed_calls_default_precision_is_fp32_and_unchanged_behavior():
+    import torch
+
+    latencies, shapes, finite = run_timed_calls(
+        lambda: torch.zeros((1, 2)), 3, torch.device("cpu"), "predict_action_chunk",
+        monitor=_NullMonitor(),
+    )
+    assert len(latencies) == 3
+    assert shapes == [(1, 2)] * 3
+    assert finite == [True, True, True]
+
+
+def test_run_timed_calls_fp16_on_cpu_raises_clearly():
+    import torch
+
+    with pytest.raises(ValueError, match="fp16 requires a CUDA device"):
+        run_timed_calls(
+            lambda: torch.zeros((1, 2)), 2, torch.device("cpu"), "predict_action_chunk",
+            monitor=_NullMonitor(), precision="fp16",
+        )
+
+
+class _NullMonitor:
+    def set_phase(self, phase: str) -> None:
+        pass
