@@ -217,13 +217,17 @@ class StepLog:
     right_velocity_turns_s: Optional[float]
     camera_age_s: Optional[float]
     state_age_s: Optional[float]
+    # Diagnostic only (Part 3) -- age of the OLDEST required input (camera or state) as of
+    # the post-inference safety decision point. Never used as a separate safety rule; the
+    # camera/state watchdog in vla.deployment.compute_safe_twist already covers staleness.
+    observation_to_command_age_s: Optional[float]
     deadman_enabled: bool
 
 
 CSV_FIELDS = (
     "timestamp", "instruction", "raw_v", "raw_omega", "safe_v", "safe_omega", "safety_reason",
     "inference_latency_ms", "left_velocity_turns_s", "right_velocity_turns_s",
-    "camera_age_s", "state_age_s", "deadman_enabled",
+    "camera_age_s", "state_age_s", "observation_to_command_age_s", "deadman_enabled",
 )
 
 
@@ -256,6 +260,15 @@ def run_control_step(
     `time.time`) is used ONLY for StepLog.timestamp, the human-readable/
     CSV-logged field -- it never participates in any age or watchdog
     comparison.
+
+    `now_fn()` is called for the watchdog/safety-relevant `now` AFTER
+    inference (predict_action_chunk + postprocessing), not before (a second
+    real, previously shipped bug -- see CLAUDE.md): capturing `now` before a
+    multi-second inference call and then reusing it for both the logged
+    camera/state age AND the `now` passed to `safety.publish_model_output()`
+    would let a frame that was fresh when inference STARTED still be
+    published as "fresh" after inference spent seconds running -- exactly
+    the gap the stale-data watchdog exists to catch.
     """
     import torch
 
@@ -269,7 +282,6 @@ def run_control_step(
         safety.note_state_received(timestamp=state.timestamp_s)
 
     safety.set_deadman(deadman_enabled)
-    now = now_fn()
     wall_timestamp = wall_time_fn()
 
     if last_frame is None or last_state is None:
@@ -284,7 +296,8 @@ def run_control_step(
                 safe_v=result.linear_velocity, safe_omega=result.angular_velocity,
                 safety_reason=result.reason, inference_latency_ms=None,
                 left_velocity_turns_s=None, right_velocity_turns_s=None,
-                camera_age_s=None, state_age_s=None, deadman_enabled=deadman_enabled,
+                camera_age_s=None, state_age_s=None, observation_to_command_age_s=None,
+                deadman_enabled=deadman_enabled,
             ),
             last_frame, last_state,
         )
@@ -297,15 +310,23 @@ def run_control_step(
     if noise_mode == "fixed":
         noise = generate_fixed_noise(1, policy.config.chunk_size, policy.config.max_action_dim, device, noise_seed)
 
-    t0 = time.time()
+    t0 = time.perf_counter()
     with torch.no_grad():
         chunk = policy.predict_action_chunk(gpu_batch, noise=noise)
-    latency_ms = (time.time() - t0) * 1000
+    latency_ms = (time.perf_counter() - t0) * 1000
 
     first_action = select_first_action(chunk)
     if postprocessor is not None:
         first_action = postprocessor(first_action)
     raw_v, raw_omega = extract_action_scalars(first_action)
+
+    # POST-INFERENCE timestamp: freshness/the safety decision must be evaluated at the
+    # actual command-publication point, AFTER inference has already spent however long it
+    # takes -- never the pre-inference timestamp captured before predict_action_chunk().
+    now = now_fn()
+    camera_age_s = now - last_frame.timestamp_s
+    state_age_s = now - last_state.timestamp_s
+    observation_to_command_age_s = now - min(last_frame.timestamp_s, last_state.timestamp_s)
 
     # Part 15: dry-run still runs the full pipeline (observe/infer/safety-decision) for
     # logging, but the PUBLISHED command is always the unconditional emergency-stop zero,
@@ -319,7 +340,8 @@ def run_control_step(
             safe_v=result.linear_velocity, safe_omega=result.angular_velocity,
             safety_reason=result.reason, inference_latency_ms=latency_ms,
             left_velocity_turns_s=state_values[0], right_velocity_turns_s=state_values[1],
-            camera_age_s=(now - last_frame.timestamp_s), state_age_s=(now - last_state.timestamp_s),
+            camera_age_s=camera_age_s, state_age_s=state_age_s,
+            observation_to_command_age_s=observation_to_command_age_s,
             deadman_enabled=deadman_enabled,
         ),
         last_frame, last_state,
@@ -400,7 +422,8 @@ def format_console_line(log: StepLog) -> str:
         f"[{log.step}] t={log.timestamp:.3f} instr={log.instruction!r} "
         f"raw=({_fmt(log.raw_v)},{_fmt(log.raw_omega)}) safe=({log.safe_v:.3f},{log.safe_omega:.3f}) "
         f"reason={log.safety_reason} latency={_fmt(log.inference_latency_ms)}ms "
-        f"cam_age={_fmt(log.camera_age_s)} state_age={_fmt(log.state_age_s)} deadman={log.deadman_enabled}"
+        f"cam_age={_fmt(log.camera_age_s)} state_age={_fmt(log.state_age_s)} "
+        f"obs_to_cmd_age={_fmt(log.observation_to_command_age_s)} deadman={log.deadman_enabled}"
     )
 
 

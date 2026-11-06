@@ -99,6 +99,7 @@ class FakeSafetyNode:
         self.state_timestamp = None
         self.deadman = False
         self.published = []
+        self.last_now = None  # the raw `now` publish_model_output was called with, for direct assertion
 
     def note_camera_received(self, *, timestamp=None):
         self.camera_timestamp = timestamp if timestamp is not None else time.time()
@@ -111,6 +112,7 @@ class FakeSafetyNode:
 
     def publish_model_output(self, v, omega, *, now=None):
         now = now if now is not None else time.time()
+        self.last_now = now
         watchdog = WatchdogInputs(
             camera_timestamp=self.camera_timestamp, state_timestamp=self.state_timestamp,
             model_output_timestamp=now, deadman_enabled=self.deadman,
@@ -617,5 +619,170 @@ def test_run_loop_emergency_stop_on_exception_still_holds_with_monotonic_default
             state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
             noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=None, console_log_interval=0,
             sleep_fn=lambda s: None,  # now_fn/wall_time_fn left at their real defaults on purpose
+        )
+    assert safety.published[-1].reason == "emergency_stop"
+
+
+# =============================================================================
+# post-inference freshness regression (real Jetson bug: `now` for the
+# watchdog/safety decision was captured BEFORE policy.predict_action_chunk(),
+# then reused after a multi-second inference call -- a frame fresh at
+# inference START could still be published as "fresh" after inference spent
+# seconds running. `now_fn` must now be called AFTER inference/postprocessing.
+# =============================================================================
+
+
+class _FakeClock:
+    """A controllable monotonic-like clock: `now_fn` reads `.value`;
+    `.advance(dt)` simulates time passing (e.g. inside a slow fake
+    inference call) -- lets a test prove `now_fn()` is called at the right
+    MOMENT, not just that the age arithmetic is correct given a fixed value."""
+
+    def __init__(self, start: float):
+        self.value = start
+
+    def now(self) -> float:
+        return self.value
+
+    def advance(self, dt: float) -> None:
+        self.value += dt
+
+
+def _slow_policy(clock: "_FakeClock", advance_s: float, action=(0.1, 0.1)) -> FakePolicy:
+    def chunk_fn(batch, noise):
+        import torch
+
+        clock.advance(advance_s)  # simulate real inference wall-clock time elapsing
+        chunk = torch.zeros((1, 10, 2))
+        chunk[:, 0, :] = torch.tensor(list(action))
+        return chunk
+
+    return FakePolicy(chunk_fn=chunk_fn)
+
+
+def test_post_inference_age_reflects_time_spent_in_inference():
+    # Required test 1: camera=1000.00, state=1000.02, inference ~2s starting ~1000.05.
+    clock = _FakeClock(start=1000.05)
+    log, _, _ = _run_step(
+        policy=_slow_policy(clock, advance_s=2.0),
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.00)]),
+        state_source=ReplayStateSource(samples=[_state(1000.02)]),
+        now_fn=clock.now,
+    )
+    # The OLD bug would have reported ~0.05/~0.03 (now_fn called before inference).
+    assert log.camera_age_s == pytest.approx(2.05, abs=1e-6)
+    assert log.state_age_s == pytest.approx(2.03, abs=1e-6)
+    assert log.observation_to_command_age_s == pytest.approx(2.05, abs=1e-6)
+
+
+def test_safety_now_is_post_inference_not_pre_inference():
+    # Required test 2: the `now` passed to safety.publish_model_output(...) must be the
+    # POST-inference value, not whatever now_fn() returned before inference started.
+    clock = _FakeClock(start=1000.05)
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    _run_step(
+        policy=_slow_policy(clock, advance_s=2.0),
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.00)]),
+        state_source=ReplayStateSource(samples=[_state(1000.02)]),
+        now_fn=clock.now,
+        safety=safety,
+    )
+    assert safety.last_now == pytest.approx(1002.05, abs=1e-6)
+
+
+def test_stale_command_rejected_when_inference_exceeds_command_timeout():
+    # Required test 3: command_timeout_s=0.5 (SAFETY_CONFIG), simulated 2s inference ->
+    # the real vla.deployment safety logic must reject the command as stale.
+    clock = _FakeClock(start=1000.05)
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    log, _, _ = _run_step(
+        policy=_slow_policy(clock, advance_s=2.0),
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.00)]),
+        state_source=ReplayStateSource(samples=[_state(1000.02)]),
+        now_fn=clock.now,
+        safety=safety,
+    )
+    assert log.safety_reason == "stale_data"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_fast_inference_still_passes_the_stale_watchdog():
+    # Required test 4: fast inference (e.g. GPU, not Jetson) -- post-inference ages are
+    # still comfortably fresh and must NOT be incorrectly rejected.
+    clock = _FakeClock(start=1000.00)
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    log, _, _ = _run_step(
+        policy=_slow_policy(clock, advance_s=0.03),  # camera_age ~0.08s, state_age ~0.05s after
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(999.95)]),
+        state_source=ReplayStateSource(samples=[_state(999.98)]),
+        now_fn=clock.now,
+        safety=safety,
+    )
+    assert log.camera_age_s == pytest.approx(0.08, abs=1e-6)
+    assert log.state_age_s == pytest.approx(0.05, abs=1e-6)
+    assert log.safety_reason == "ok"
+
+
+def test_dry_run_reports_post_inference_ages_while_still_forcing_zero():
+    # Required test 5: even in --dry-run, the logged ages must be the real post-inference
+    # values (this is how a slow Jetson is diagnosed) while the published command stays zero.
+    clock = _FakeClock(start=1000.05)
+    log, _, _ = _run_step(
+        policy=_slow_policy(clock, advance_s=2.0, action=(999.0, 999.0)),
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(1000.00)]),
+        state_source=ReplayStateSource(samples=[_state(1000.02)]),
+        now_fn=clock.now,
+        dry_run=True,
+    )
+    assert log.raw_v == pytest.approx(999.0)
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+    assert log.safety_reason == "emergency_stop"
+    assert log.camera_age_s == pytest.approx(2.05, abs=1e-6)
+    assert log.state_age_s == pytest.approx(2.03, abs=1e-6)
+    assert log.observation_to_command_age_s == pytest.approx(2.05, abs=1e-6)
+
+
+def test_observation_to_command_age_s_is_in_csv_fields_and_written(tmp_path):
+    # Required test 6.
+    assert "observation_to_command_age_s" in rrv.CSV_FIELDS
+    handle, writer = rrv.open_csv_logger(tmp_path / "log.csv")
+    log, _, _ = _run_step()
+    rrv.write_csv_row(writer, log)
+    handle.close()
+    import csv as csv_module
+
+    with (tmp_path / "log.csv").open(newline="", encoding="utf-8") as f:
+        reader = csv_module.DictReader(f)
+        rows = list(reader)
+    assert "observation_to_command_age_s" in reader.fieldnames
+    assert rows[0]["observation_to_command_age_s"] != ""
+
+
+def test_format_console_line_includes_observation_to_command_age():
+    # Required test 7.
+    log, _, _ = _run_step()
+    line = rrv.format_console_line(log)
+    assert "obs_to_cmd_age=" in line
+
+
+def test_run_loop_emergency_stop_on_exception_with_slow_fake_policy():
+    # Required test 8 (re-confirmed against this change specifically): Ctrl-C/exception
+    # shutdown must still publish an emergency stop even with the new post-inference timing.
+    import torch
+
+    class ExplodingSlowPolicy(FakePolicy):
+        def predict_action_chunk(self, batch, noise=None):
+            raise RuntimeError("model exploded mid-inference")
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    with pytest.raises(RuntimeError, match="model exploded mid-inference"):
+        rrv.run_loop(
+            camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 5),
+            state_source=ReplayStateSource(samples=[_state(0.0)] * 5),
+            policy=ExplodingSlowPolicy(), preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+            device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+            state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+            noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=None, console_log_interval=0,
+            now_fn=lambda: 0.0, sleep_fn=lambda s: None,
         )
     assert safety.published[-1].reason == "emergency_stop"
