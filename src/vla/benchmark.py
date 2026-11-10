@@ -481,6 +481,28 @@ def run_timed_calls(
     return latencies_ms, shapes, finite_flags
 
 
+def time_single_call(call_fn: Callable[[], object], device) -> tuple[object, float]:
+    """Times exactly ONE call, CUDA-synchronized immediately before and
+    after -- the same synchronization discipline as run_timed_calls, split
+    out so a single call can be measured on its own without an iteration
+    loop. Added for torch.compile support: the FIRST call to a
+    torch.compile-wrapped function may include real graph compilation, and
+    that cost must be measured separately from (and excluded from) the
+    steady-state latencies run_timed_calls collects -- see
+    vla.inference.compile_policy_for_inference."""
+    import torch
+
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    start = time.perf_counter()
+    with torch.inference_mode():
+        output = call_fn()
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+    return output, elapsed_ms
+
+
 # --- CSV writing --------------------------------------------------------------
 
 
@@ -964,6 +986,10 @@ def format_jetson_terminal_report(summary: dict) -> str:
     lines.append(f"Power mode:              {_fmt(platform_info.get('nvpmodel_mode'))}")
     lines.append(f"Total RAM:               {_fmt(platform_info.get('total_ram_mb'))} MB")
     lines.append(f"Precision:               {_fmt(inference_info.get('precision'))}")
+    if inference_info.get("compile_mode") is not None or inference_info.get("compiled"):
+        lines.append(f"torch.compile:           {'enabled' if inference_info.get('compiled') else 'FAILED'}")
+        lines.append(f"compile mode:            {_fmt(inference_info.get('compile_mode'))}")
+        lines.append(f"first compiled call:     {_fmt(inference_info.get('first_compiled_call_ms'))} ms")
 
     sa = summary.get("select_action")
     if sa:
@@ -1036,6 +1062,19 @@ def format_jetson_terminal_report(summary: dict) -> str:
         lines.append(f"Linear sign agreement:     {_fmt(comparison.get('linear_sign_agreement_rate'))}")
         lines.append(f"Angular sign agreement:    {_fmt(comparison.get('angular_sign_agreement_rate'))}")
         lines.append(f"Stop/move agreement:       {_fmt(comparison.get('stop_move_agreement_rate'))}")
+
+    compile_comparison = summary.get("compile_comparison")
+    if compile_comparison:
+        lines.append("")
+        lines.append("FP16-EAGER-vs-FP16-COMPILED COMPARISON (differences only -- no pass/fail threshold)")
+        lines.append(f"Comparisons:             {compile_comparison.get('num_comparisons')}")
+        lines.append(f"Mean/max abs action diff:  {_fmt(compile_comparison.get('mean_abs_action_diff'))} / {_fmt(compile_comparison.get('max_abs_action_diff'))}")
+        lines.append(f"Mean/max abs linear diff:  {_fmt(compile_comparison.get('mean_abs_linear_diff'))} / {_fmt(compile_comparison.get('max_abs_linear_diff'))}")
+        lines.append(f"Mean/max abs angular diff: {_fmt(compile_comparison.get('mean_abs_angular_diff'))} / {_fmt(compile_comparison.get('max_abs_angular_diff'))}")
+        lines.append(f"Finite output agreement:   {_fmt(compile_comparison.get('finite_output_agreement_rate'))}")
+        lines.append(f"Linear sign agreement:     {_fmt(compile_comparison.get('linear_sign_agreement_rate'))}")
+        lines.append(f"Angular sign agreement:    {_fmt(compile_comparison.get('angular_sign_agreement_rate'))}")
+        lines.append(f"Stop/move agreement:       {_fmt(compile_comparison.get('stop_move_agreement_rate'))}")
 
     lines.append("")
     return "\n".join(lines)

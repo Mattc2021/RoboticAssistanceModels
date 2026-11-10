@@ -312,6 +312,74 @@ def test_build_startup_banner_prints_precision():
 
 
 # =============================================================================
+# torch.compile CLI (Part 9/10) + validate_args rejection without --dry-run
+# =============================================================================
+
+
+def test_compile_cli_defaults_to_false():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+    ])
+    assert args.compile is False
+
+
+def test_compile_cli_accepts_flag():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile",
+    ])
+    assert args.compile is True
+
+
+def test_compile_mode_cli_defaults_to_reduce_overhead():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+    ])
+    assert args.compile_mode == "reduce-overhead"
+
+
+def test_validate_args_rejects_compile_without_dry_run():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile",
+    ])
+    errors = rrv.validate_args(args)
+    assert any("--compile" in e and "--dry-run" in e for e in errors)
+
+
+def test_validate_args_allows_compile_with_dry_run():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile", "--dry-run",
+    ])
+    assert rrv.validate_args(args) == []
+
+
+def test_build_startup_banner_prints_compile_disabled_by_default():
+    banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cuda", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera/left/image_raw", state_fields=("left_velocity_turns_s",),
+        instruction="go", require_deadman=False, max_linear_velocity=0.3, max_angular_velocity=0.8,
+        command_timeout_s=0.5, dry_run=False,
+    )
+    assert "torch.compile: disabled" in banner
+    assert "compile mode" not in banner
+
+
+def test_build_startup_banner_prints_compile_enabled_and_mode():
+    banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cuda", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera/left/image_raw", state_fields=("left_velocity_turns_s",),
+        instruction="go", require_deadman=False, max_linear_velocity=0.3, max_angular_velocity=0.8,
+        command_timeout_s=0.5, dry_run=True, compile_enabled=True, compile_mode="max-autotune",
+    )
+    assert "torch.compile: enabled" in banner
+    assert "compile mode: max-autotune" in banner
+
+
+# =============================================================================
 # checkpoint/recipe horizon + contract mismatch rejection
 # =============================================================================
 

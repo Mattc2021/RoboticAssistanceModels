@@ -146,3 +146,67 @@ def test_benchmark_runs_fp16_with_fp32_comparison_on_real_jetson_hardware(tmp_pa
     comparison = summary["precision_comparison"]
     assert comparison["num_comparisons"] == 3
     # differences only -- no pass/fail threshold is asserted here, same as the task spec
+
+
+def test_benchmark_runs_fp16_with_torch_compile_on_real_jetson_hardware(tmp_path):
+    """Real FP16 + torch.compile (predict_action_chunk mode) + --compare-to-eager
+    end-to-end on actual Jetson CUDA hardware. Not made part of ordinary pytest --
+    gated by the jetson_hardware marker exactly like the rest of this file, and
+    skips cleanly (rather than failing) without tegrastats/CUDA/a local checkpoint,
+    same honest-skip convention as the two tests above. This is the manually
+    runnable compiled-benchmark path (Part 14) -- compiled Jetson execution is
+    never exercised under a default `pytest` invocation."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from vla.benchmark import TegrastatsNotFoundError, require_tegrastats_binary
+
+    try:
+        require_tegrastats_binary()
+    except TegrastatsNotFoundError as exc:
+        pytest.skip(f"not running on a Jetson with tegrastats: {exc}")
+
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device available -- fp16 autocast/torch.compile requires CUDA")
+
+    checkpoint = _find_a_local_checkpoint()
+    if checkpoint is None:
+        pytest.skip("no local SmolVLA checkpoint found under outputs/vla/{smoke_tests,training} -- "
+                    "run scripts/vla_smoke_test.py --run once first")
+
+    module = _load_script()
+    output_dir = tmp_path / "jetson_bench_compile_out"
+
+    old_argv = sys.argv
+    try:
+        sys.argv = [
+            "benchmark_smolvla_jetson.py",
+            "--checkpoint", str(checkpoint),
+            "--mode", "predict_action_chunk",
+            "--iterations", "5",
+            "--warmup", "2",
+            "--baseline-seconds", "0.5",
+            "--loaded-idle-seconds", "0.5",
+            "--monitor-interval-ms", "200",
+            "--label", "pytest_jetson_compile_integration",
+            "--output", str(output_dir),
+            "--precision", "fp16",
+            "--compile",
+            "--compile-mode", "reduce-overhead",
+            "--compare-to-eager",
+            "--compare-iterations", "3",
+        ]
+        exit_code = module.main()
+    finally:
+        sys.argv = old_argv
+
+    assert exit_code == 0
+    summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    assert summary["inference"]["precision"] == "fp16"
+    assert summary["inference"]["compiled"] is True
+    assert summary["inference"]["compile_mode"] == "reduce-overhead"
+    assert summary["inference"]["first_compiled_call_ms"] is not None
+    assert summary["predict_action_chunk"]["num_calls"] == 5
+    compile_comparison = summary["compile_comparison"]
+    assert compile_comparison["num_comparisons"] == 3
+    # differences only -- no pass/fail threshold is asserted here, same as the task spec

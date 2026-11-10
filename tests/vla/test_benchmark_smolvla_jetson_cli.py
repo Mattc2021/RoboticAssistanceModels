@@ -83,3 +83,45 @@ def test_benchmark_cli_noise_seed_defaults_to_42():
 def test_benchmark_cli_compare_iterations_has_a_default():
     args = _parse([])
     assert args.compare_iterations > 0
+
+
+# =============================================================================
+# torch.compile CLI flags (Part 3)
+# =============================================================================
+
+
+def test_benchmark_cli_compile_defaults_to_false():
+    args = _parse([])
+    assert args.compile is False
+
+
+def test_benchmark_cli_accepts_compile_flag():
+    args = _parse(["--compile"])
+    assert args.compile is True
+
+
+def test_benchmark_cli_compile_mode_defaults_to_reduce_overhead():
+    args = _parse([])
+    assert args.compile_mode == "reduce-overhead"
+
+
+def test_benchmark_cli_accepts_compile_mode_choice():
+    args = _parse(["--compile-mode", "max-autotune"])
+    assert args.compile_mode == "max-autotune"
+
+
+def test_benchmark_cli_rejects_unsupported_compile_mode():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        _parse(["--compile-mode", "bogus"])
+
+
+def test_benchmark_cli_compare_to_eager_defaults_to_false():
+    args = _parse([])
+    assert args.compare_to_eager is False
+
+
+def test_benchmark_cli_accepts_compare_to_eager_flag():
+    args = _parse(["--compare-to-eager"])
+    assert args.compare_to_eager is True

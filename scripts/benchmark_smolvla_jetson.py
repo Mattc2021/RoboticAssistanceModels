@@ -68,6 +68,7 @@ from vla.benchmark import (
     summarize_jetson_gpu_phase,
     summarize_jetson_power_phase,
     summarize_jetson_temperature_phase,
+    time_single_call,
     validate_checkpoint_sample_compatibility,
     validate_counts,
     write_csv_rows,
@@ -76,10 +77,15 @@ from vla.config import load_vla_config, select_device
 from vla.environment import _current_git_commit
 from vla.evaluation import generate_fixed_noise
 from vla.inference import (
+    SUPPORTED_COMPILE_MODES,
     SUPPORTED_PRECISIONS,
+    aggregate_action_comparisons,
     aggregate_precision_comparisons,
     build_inference_metadata,
+    collect_dynamo_graph_break_diagnostics,
+    compare_action_pair,
     compare_precision_actions,
+    compile_policy_for_inference,
     inference_context,
 )
 from vla.policy import reload_policy_for_inference
@@ -113,8 +119,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--compare-iterations", type=int, default=5,
                        help="Number of FP32-vs-FP16 comparison calls when --compare-to-fp32 is set")
     parser.add_argument("--noise-seed", type=int, default=42,
-                       help="Base seed for the fixed noise used by --compare-to-fp32 (Part 5: FP32 and FP16 "
-                            "must receive identical initial noise for a meaningful comparison)")
+                       help="Base seed for the fixed noise used by --compare-to-fp32/--compare-to-eager "
+                            "(both compared modes must receive identical initial noise for a meaningful comparison)")
+    parser.add_argument("--compile", action="store_true",
+                       help="Wrap VLAFlowMatching.denoise_step (the per-ODE-step transformer forward used by "
+                            "predict_action_chunk()/select_action()) in torch.compile(...). Never calls "
+                            "policy.half() or recompiles/retrains anything -- same checkpoint weights, same "
+                            "chunk_size/n_action_steps/num_steps as eager. Disabled by default.")
+    parser.add_argument("--compile-mode", choices=list(SUPPORTED_COMPILE_MODES), default="reduce-overhead",
+                       help="torch.compile's own mode argument, only used when --compile is set")
+    parser.add_argument("--compare-to-eager", action="store_true",
+                       help="Additionally run an FP16-eager-vs-FP16-compiled output-equivalence comparison "
+                            "(requires --compile) on the SAME checkpoint/sample/fixed-noise, using a SEPARATE "
+                            "freshly-loaded policy instance per side so SmolVLA's internal action queue/cache "
+                            "state cannot leak between the two runs. Reports differences only -- no pass/fail "
+                            "threshold is applied.")
     return parser.parse_args()
 
 
@@ -125,6 +144,11 @@ def main() -> int:
         validate_counts(args.iterations, args.warmup)
     except ValueError as exc:
         print(f"Invalid arguments: {exc}")
+        return 2
+
+    if args.compare_to_eager and not args.compile:
+        print("Invalid arguments: --compare-to-eager requires --compile (there is nothing compiled to compare "
+              "eager inference against otherwise)")
         return 2
 
     if not args.checkpoint.is_dir():
@@ -153,6 +177,9 @@ def main() -> int:
     print(f"Checkpoint:      {args.checkpoint}")
     print(f"Mode:            {args.mode}")
     print(f"Precision:       {args.precision}")
+    print(f"torch.compile:   {'enabled' if args.compile else 'disabled'}")
+    if args.compile:
+        print(f"compile mode:    {args.compile_mode}")
     print(f"Device:          {device}")
     print(f"tegrastats:      {tegrastats_path}")
     print(f"nvpmodel mode:   {nvpmodel_mode or 'unknown (nvpmodel not available)'}")
@@ -232,6 +259,54 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         print(f"\nCOMPATIBILITY ERROR: {exc}")
         return 2
     batch = prepare_batch(sample, device, preprocessor)
+
+    # --- Optional torch.compile setup (Part 1/2/7/8) --------------------------
+    # Wraps VLAFlowMatching.denoise_step (see vla.inference.DENOISE_STEP_COMPILE_TARGET)
+    # in torch.compile BEFORE any warmup/timed call -- this only WRAPS the target; it
+    # never invokes it, so compile_setup_time_s below is just the (fast) wrap itself,
+    # never the real graph compilation cost (that happens on the first real call, timed
+    # separately immediately below).
+    compile_requested = args.compile
+    compiled_flag = False
+    compile_setup_time_s = None
+    first_compiled_call_ms = None
+    compile_target = None
+    compile_succeeded = None
+    graph_break_diagnostics = None
+
+    if compile_requested:
+        try:
+            compile_result = compile_policy_for_inference(policy, enabled=True, mode=args.compile_mode)
+        except ValueError as exc:
+            print(f"\nCOMPILE CONFIGURATION ERROR: {exc}")
+            return 2
+        policy = compile_result.policy
+        compiled_flag = compile_result.compiled
+        compile_setup_time_s = compile_result.compile_setup_time_s
+        compile_target = compile_result.compile_target
+        print(f"\ntorch.compile wrap time: {compile_setup_time_s:.6f}s (wrap only -- real graph "
+              "compilation, if any, happens on the first real call, measured next)")
+        print(f"Compile target: {compile_target}")
+
+        set_phase("compile_first_call")
+        print("Running the first compiled predict_action_chunk() call -- this call may include real "
+              "torch.compile graph compilation and is measured SEPARATELY, never included in the "
+              "steady-state benchmark latency below...")
+        try:
+            _, first_compiled_call_ms = time_single_call(lambda: policy.predict_action_chunk(batch), device)
+        except Exception as exc:  # noqa: BLE001 -- a compile failure must fail this run clearly, never
+            # silently fall back to eager while still labelling the result "compiled" (Part 8).
+            compile_succeeded = False
+            print(f"\nCOMPILE ERROR: the first compiled predict_action_chunk() call failed: {exc}")
+            print("Refusing to silently fall back to eager and report results as compiled -- failing "
+                  "this run clearly instead. Rerun without --compile for an eager-mode benchmark.")
+            return 3
+        compile_succeeded = True
+        graph_break_diagnostics = collect_dynamo_graph_break_diagnostics()
+        print(f"  first compiled call: {first_compiled_call_ms:.2f}ms")
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        reset_cuda_peak_stats(device)
 
     summary_sections: dict = {}
 
@@ -344,6 +419,56 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
               f"max_abs_action_diff={precision_comparison_summary['max_abs_action_diff']} "
               f"finite_output_agreement_rate={precision_comparison_summary['finite_output_agreement_rate']}")
 
+    # --- Optional Phase: FP16-eager-vs-FP16-compiled output-equivalence comparison (Part 5/6) ---
+    # Uses a SEPARATE, freshly-loaded policy instance per side (rather than toggling the SAME
+    # instance's denoise_step back and forth) specifically so SmolVLA's internal action queue/cache
+    # state (self._queues, populated by predict_action_chunk() on every call) cannot leak between the
+    # eager and compiled runs -- Part 6's requirement, satisfied without needing to assume anything
+    # about the queue's maxlen/behavior.
+    compile_comparison_summary: Optional[dict] = None
+    if args.compare_to_eager:
+        set_phase("compile_vs_eager_comparison")
+        print(f"\nRunning {args.compare_iterations} FP16-eager-vs-FP16-compiled comparison calls "
+              f"(noise seed base={args.noise_seed})...")
+        print("  Loading a second, separate policy instance from the same checkpoint for this "
+              "comparison -- avoids any risk of the action queue/cache leaking between runs.")
+        eager_policy, eager_preprocessor, _, _ = reload_policy_for_inference(args.checkpoint, device)
+        eager_policy.eval()
+        compiled_policy, compiled_preprocessor, _, _ = reload_policy_for_inference(args.checkpoint, device)
+        compiled_policy.eval()
+        try:
+            compile_result_2 = compile_policy_for_inference(compiled_policy, enabled=True, mode=args.compile_mode)
+        except ValueError as exc:
+            print(f"\nCOMPILE CONFIGURATION ERROR: {exc}")
+            return 2
+        compiled_policy = compile_result_2.policy
+
+        eager_batch = prepare_batch(sample, device, eager_preprocessor)
+        compiled_batch = prepare_batch(sample, device, compiled_preprocessor)
+
+        compile_comparison_records = []
+        for i in range(args.compare_iterations):
+            seed = args.noise_seed + i
+            noise = generate_fixed_noise(1, eager_policy.config.chunk_size, eager_policy.config.max_action_dim, device, seed)
+            with torch.inference_mode():
+                with inference_context(device, "fp16"):
+                    eager_chunk = eager_policy.predict_action_chunk(eager_batch, noise=noise)
+            try:
+                with torch.inference_mode():
+                    with inference_context(device, "fp16"):
+                        compiled_chunk = compiled_policy.predict_action_chunk(compiled_batch, noise=noise)
+            except Exception as exc:  # noqa: BLE001 -- same "fail clearly, never mislabel" rule as above.
+                print(f"\nCOMPILE ERROR during --compare-to-eager (iteration {i}): {exc}")
+                print("Refusing to silently fall back to eager and report results as compiled.")
+                return 3
+            eager_action = eager_chunk[:, 0, :].detach().cpu().numpy()[0].tolist()
+            compiled_action = compiled_chunk[:, 0, :].detach().cpu().numpy()[0].tolist()
+            compile_comparison_records.append(compare_action_pair(eager_action, compiled_action))
+        compile_comparison_summary = aggregate_action_comparisons(compile_comparison_records)
+        print(f"  mean_abs_action_diff={compile_comparison_summary['mean_abs_action_diff']} "
+              f"max_abs_action_diff={compile_comparison_summary['max_abs_action_diff']} "
+              f"finite_output_agreement_rate={compile_comparison_summary['finite_output_agreement_rate']}")
+
     set_phase("done")
     time.sleep(args.monitor_interval_ms / 1000.0 * 1.1)  # let one more background sample land
 
@@ -369,7 +494,17 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
 
     summary = {
         "label": args.label,
-        "inference": build_inference_metadata(args.precision),
+        "inference": build_inference_metadata(
+            args.precision,
+            compile_requested=compile_requested,
+            compiled=compiled_flag,
+            compile_mode=args.compile_mode if compile_requested else None,
+            compile_target=compile_target,
+            compile_setup_time_s=compile_setup_time_s,
+            first_compiled_call_ms=first_compiled_call_ms,
+            compile_succeeded=compile_succeeded,
+            graph_break_diagnostics=graph_break_diagnostics,
+        ),
         "platform": {
             "platform": platform.platform(),
             "architecture": platform.machine(),
@@ -437,6 +572,8 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
     }
     if precision_comparison_summary is not None:
         summary["precision_comparison"] = precision_comparison_summary
+    if compile_comparison_summary is not None:
+        summary["compile_comparison"] = compile_comparison_summary
 
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     (output_dir / "benchmark_config.yaml").write_text(

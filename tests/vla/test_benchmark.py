@@ -37,6 +37,7 @@ from vla.benchmark import (
     read_nvpmodel_mode,
     require_tegrastats_binary,
     run_timed_calls,
+    time_single_call,
     samples_for_phase,
     samples_for_phases,
     summarize_cpu_phase,
@@ -822,6 +823,36 @@ def test_format_jetson_terminal_report_handles_missing_sections_gracefully():
     assert "SELECT_ACTION" not in report
 
 
+def test_format_jetson_terminal_report_includes_compile_status_when_compiled():
+    summary = _jetson_summary_fixture()
+    summary["inference"] = {
+        "precision": "fp16", "compiled": True, "compile_mode": "reduce-overhead",
+        "first_compiled_call_ms": 812.5,
+    }
+    report = format_jetson_terminal_report(summary)
+    assert "torch.compile:" in report
+    assert "enabled" in report
+    assert "reduce-overhead" in report
+
+
+def test_format_jetson_terminal_report_omits_compile_status_when_not_requested():
+    report = format_jetson_terminal_report(_jetson_summary_fixture())
+    assert "torch.compile:" not in report
+
+
+def test_format_jetson_terminal_report_includes_compile_comparison_section():
+    summary = _jetson_summary_fixture()
+    summary["compile_comparison"] = {
+        "num_comparisons": 3, "mean_abs_action_diff": 0.001, "max_abs_action_diff": 0.002,
+        "mean_abs_linear_diff": 0.0005, "max_abs_linear_diff": 0.001,
+        "mean_abs_angular_diff": 0.0005, "max_abs_angular_diff": 0.001,
+        "finite_output_agreement_rate": 1.0, "linear_sign_agreement_rate": 1.0,
+        "angular_sign_agreement_rate": 1.0, "stop_move_agreement_rate": 1.0,
+    }
+    report = format_jetson_terminal_report(summary)
+    assert "FP16-EAGER-vs-FP16-COMPILED COMPARISON" in report
+
+
 # --- cross-platform comparison (Task 20) -------------------------------------
 
 
@@ -963,3 +994,28 @@ def test_run_timed_calls_fp16_on_cpu_raises_clearly():
 class _NullMonitor:
     def set_phase(self, phase: str) -> None:
         pass
+
+
+# =============================================================================
+# torch.compile support: time_single_call (used to isolate the first
+# compiled call's latency from steady-state run_timed_calls measurements).
+# =============================================================================
+
+
+def test_time_single_call_returns_output_and_elapsed_ms_on_cpu():
+    import torch
+
+    output, elapsed_ms = time_single_call(lambda: torch.zeros((1, 2)), torch.device("cpu"))
+    assert torch.equal(output, torch.zeros((1, 2)))
+    assert isinstance(elapsed_ms, float)
+    assert elapsed_ms >= 0.0
+
+
+def test_time_single_call_propagates_exceptions_from_the_call():
+    import torch
+
+    def _boom():
+        raise RuntimeError("compile failure")
+
+    with pytest.raises(RuntimeError, match="compile failure"):
+        time_single_call(_boom, torch.device("cpu"))

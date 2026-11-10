@@ -1077,6 +1077,123 @@ image keys BEFORE `prepare_batch()`/preprocessing runs, and fails with
 width 6 / Refusing incompatible benchmark input"` rather than falling back
 to anything.
 
+## Jetson torch.compile benchmark (optional, on top of FP16)
+
+Added an OPTIONAL `torch.compile` inference path on top of the existing
+FP16-eager stack above -- same checkpoint, same dataset/sample, same fixed
+noise, same benchmark infrastructure. `torch.compile` does not retrain,
+does not change the checkpoint, and does not change precision handling:
+`--compile`/`--compile-mode` and `--precision fp16` are independent flags
+that compose (compiling only ever changes HOW the existing FP16-autocast-
+wrapped forward pass executes, never what it computes).
+
+**Optimization progression**:
+
+| Mode | Median latency | vs. FP32 eager |
+|---|---:|---|
+| FP32 eager | ~1400.8 ms | baseline |
+| FP16 eager | ~1362.0 ms | ~2.8% faster |
+| FP16 + torch.compile | **TBD** | not yet measured |
+
+**Do not claim a speedup before it is measured, and do not claim
+output-equivalence before it is measured** -- `torch.compile` has not yet
+been run on real Jetson hardware as of this change. If it turns out slower,
+unsupported on this JetPack/PyTorch combination, or causes excessive graph
+breaks, that is still a valid, reportable benchmark result (see
+`scripts/benchmark_smolvla_jetson.py`'s `--compile` handling: a compile
+failure on the first real call exits with a clear error, code 3, rather
+than silently falling back to eager and mislabeling the result "compiled").
+
+**What is compiled, and why**: `SmolVLAPolicy.predict_action_chunk()`/
+`.select_action()` never call `forward()`/`__call__()` -- they call
+`VLAFlowMatching.sample_actions()`, which calls `VLAFlowMatching.denoise_step()`
+once per ODE integration step (`num_steps=10` per this project's frozen
+recipe) in a plain Python loop. Wrapping the whole policy via
+`torch.compile(policy, ...)` would therefore compile code this inference
+path never executes (torch.compile only instruments `forward()`), while
+still being able to report `"compiled": true` -- exactly the kind of
+silently-mislabeled result this change must not produce. Instead,
+`src/vla/inference.py`'s `compile_policy_for_inference()` wraps
+`policy.model.denoise_step` directly (`torch.compile(policy.model.denoise_step,
+mode=...)`, mode default `"reduce-overhead"`) and assigns the result back
+onto the model instance, so every internal `self.denoise_step(...)` call
+inside the untouched `sample_actions()` picks it up automatically. Never
+calls `policy.half()` or mutates any parameter's dtype.
+
+**First-call compilation is excluded from steady-state inference metrics**:
+`torch.compile(...)` itself only WRAPS the target (fast, no real compilation
+yet); the real graph compilation happens lazily on the function's first
+actual call. The benchmark script times that first `predict_action_chunk()`
+call separately via `vla.benchmark.time_single_call()` (CUDA-synchronized
+before/after, same discipline as `run_timed_calls`) and records it as
+`first_compiled_call_ms`, runs the normal `--warmup` iterations (untimed),
+resets CUDA peak stats, and only then runs the normal timed benchmark
+iterations via the existing `run_timed_calls()` -- so `predict_action_chunk`
+median/p95/p99 in `summary.json` never includes compilation cost.
+
+**Usage**:
+```bash
+# FP16 + torch.compile (reduce-overhead, the conservative default)
+python scripts/benchmark_smolvla_jetson.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --repo-id rover/approach_v1 \
+  --dataset-root datasets/custom/vla/lerobot/full_episode_v1_success \
+  --mode predict_action_chunk --iterations 50 --warmup 10 --monitor-interval-ms 500 \
+  --precision fp16 --compile --compile-mode reduce-overhead \
+  --compare-to-eager --compare-iterations 10 --noise-seed 42 \
+  --label cycle1_step20000_orin_fp16_compile \
+  --output outputs/vla/benchmarks/cycle1_step20000_orin_fp16_compile
+
+# FP16 + torch.compile dry-run on the live rover runner
+python scripts/run_rover_vla.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --recipe configs/vla/physical_rover_continuous.yaml \
+  --instruction "find the red shoe" --camera-topic /camera/left/image_raw \
+  --max-linear-velocity <VALIDATED_LOW_LINEAR_LIMIT> --max-angular-velocity <VALIDATED_LOW_ANGULAR_LIMIT> \
+  --command-timeout 0.5 --rate-hz 10 --device cuda \
+  --precision fp16 --compile --compile-mode reduce-overhead \
+  --noise-mode fixed --noise-seed 42 --dry-run
+```
+
+**`--compare-to-eager`** compares FP16-eager vs. FP16-compiled using the
+SAME checkpoint/sample/fixed-noise (`generate_fixed_noise`, default seed
+42), reusing the same generalized comparison math as `--compare-to-fp32`
+(`vla.inference.compare_action_pair`/`aggregate_action_comparisons` --
+mean/max abs action/linear/angular diff, finite/linear-sign/angular-sign/
+stop-move agreement; no invented pass/fail threshold). It loads a
+**second, separate policy instance** from the same checkpoint for the
+compiled side rather than toggling one instance's `denoise_step` back and
+forth, specifically so SmolVLA's internal action queue/cache state
+(`self._queues`, mutated by every `predict_action_chunk()` call) cannot
+leak between the eager and compiled runs -- at the cost of a second
+checkpoint load and GPU memory footprint, a deliberate, conservative
+tradeoff over trying to prove the queue is contamination-free under
+compilation.
+
+**Live-runner `--compile` is dry-run-only, by design, not an oversight**:
+`validate_args()` in `scripts/run_rover_vla.py` refuses `--compile` without
+`--dry-run`. The first compiled call's latency is unbounded (real graph
+compilation on whatever input shapes arrive first), and this runner has no
+mechanism to pre-warm compilation using REAL, non-fabricated camera/state
+observations before a non-dry-run control step could publish a live-motion
+command -- building one would mean touching the safety-critical control
+loop's sequencing, which this change deliberately did not risk. Dry-run's
+EXISTING unconditional zero-Twist publication (`run_control_step`'s
+`dry_run` branch, unchanged) already makes the first real (possibly
+compile-inclusive) inference call safe to trigger from a real observation,
+with zero changes to any safety logic: deadman, command-timeout, velocity
+limits, the post-inference freshness/stale-data watchdog, twist_mux
+assumptions, and `/cmd_vel_vla`-only publishing are all completely
+unaffected by `--compile`. The existing per-step `inference_latency_ms`
+log/CSV field already captures the first (possibly slower, compile-
+inclusive) control step's cost; no new live-runner-only compile metric was
+added since the benchmark script is the authoritative place for
+compile-timing metrics.
+
+No new dependency was added (`torch-tensorrt`/`tensorrt`/`onnx`/
+`onnxruntime` are not used) -- `torch.compile` is already part of the
+installed PyTorch stack. TensorRT support is still not started, as before.
+
 **Live runner safety (Part 7)**: `--precision fp16` on
 `scripts/run_rover_vla.py` wraps only the `predict_action_chunk()` call;
 deadman, command-timeout, velocity limits, twist_mux wiring, and

@@ -25,6 +25,11 @@ Reuses, rather than reimplements:
                                                    predict_action_chunk() only --
                                                    never policy.half(), never a
                                                    second FP16 implementation
+    vla.inference.compile_policy_for_inference -- optional torch.compile of
+                                                   VLAFlowMatching.denoise_step,
+                                                   the SAME helper the Jetson
+                                                   benchmark uses -- no second
+                                                   compilation implementation
     vla.recipe.load_training_recipe            -- chunk_size/n_action_steps/
                                                    inference_num_steps + the
                                                    input/output contract path
@@ -72,7 +77,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from vla.config import load_vla_config  # noqa: E402
 from vla.deployment import SafetyWrapperConfig  # noqa: E402
 from vla.evaluation import generate_fixed_noise  # noqa: E402
-from vla.inference import SUPPORTED_PRECISIONS, inference_context  # noqa: E402
+from vla.inference import SUPPORTED_COMPILE_MODES, SUPPORTED_PRECISIONS, compile_policy_for_inference, inference_context  # noqa: E402
 from vla.lerobot_adapter import IMAGE_KEY, STATE_KEY  # noqa: E402
 from vla.policy import reload_policy_for_inference  # noqa: E402
 from vla.recipe import DEFAULT_RECIPE_PATH, TrainingRecipe, load_training_recipe  # noqa: E402
@@ -109,6 +114,17 @@ def validate_args(args: argparse.Namespace) -> list[str]:
         errors.append(f"--max-steps must be >= 0, got {args.max_steps}")
     if args.precision == "fp16" and args.device != "cuda":
         errors.append("--precision fp16 requires --device cuda (fp16 autocast is not supported on CPU)")
+    if args.compile and not args.dry_run:
+        errors.append(
+            "--compile is only supported together with --dry-run for now. The first compiled call's "
+            "latency is unbounded (real torch.compile graph compilation on whatever input shapes arrive "
+            "first), and this runner has no safe way to pre-warm compilation using REAL (never "
+            "fabricated) camera/state observations before a non-dry-run control step could publish a "
+            "live-motion command. --dry-run's existing unconditional zero-Twist publication already "
+            "makes compile-triggering safe (see run_control_step's dry_run handling) without touching "
+            "any safety logic -- run with --dry-run first. Live (non-dry-run) --compile support is "
+            "deliberately deferred, not silently allowed."
+        )
     return errors
 
 
@@ -400,13 +416,15 @@ def build_startup_banner(
     *, checkpoint, device_name: str, chunk_size: int, n_action_steps: int, num_steps: int,
     camera_topic: str, state_fields: tuple[str, ...], instruction: str, require_deadman: bool,
     max_linear_velocity: float, max_angular_velocity: float, command_timeout_s: float, dry_run: bool,
-    precision: str = "fp32",
+    precision: str = "fp32", compile_enabled: bool = False, compile_mode: str = "reduce-overhead",
 ) -> str:
     lines = [
         "VLA CHECKPOINT",
         f"  checkpoint: {checkpoint}",
         f"  device: {device_name}",
         f"  precision: {precision}",
+        f"  torch.compile: {'enabled' if compile_enabled else 'disabled'}",
+        *([f"  compile mode: {compile_mode}"] if compile_enabled else []),
         f"  chunk_size: {chunk_size}",
         f"  n_action_steps: {n_action_steps}",
         f"  inference num_steps: {num_steps}",
@@ -588,6 +606,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                             "no-op; fp16 wraps the call in CUDA autocast and requires --device cuda. "
                             "Does not change the checkpoint, training, schema, safety, or /cmd_vel_vla "
                             "behavior -- for dry-run evaluation first, same as any new deployment change.")
+    parser.add_argument("--compile", action="store_true",
+                       help="Wrap VLAFlowMatching.denoise_step in torch.compile(...) -- the SAME helper "
+                            "scripts/benchmark_smolvla_jetson.py uses, never a second implementation. "
+                            "Only supported together with --dry-run (see validate_args): the first "
+                            "compiled call's latency is unbounded, and this runner has no safe real-"
+                            "observation pre-warmup path for non-dry-run motion-enabled control yet.")
+    parser.add_argument("--compile-mode", choices=list(SUPPORTED_COMPILE_MODES), default="reduce-overhead",
+                       help="torch.compile's own mode argument, only used when --compile is set")
     parser.add_argument("--require-deadman", action="store_true")
     parser.add_argument("--deadman-joy-topic", default="/joy")
     parser.add_argument("--deadman-button-index", type=int, default=None,
@@ -669,6 +695,21 @@ def main() -> int:
         print(f"ODE num_steps override: {policy.config.num_steps} -> {args.num_steps}")
         policy.config.num_steps = args.num_steps
 
+    if args.compile:
+        # Same helper as scripts/benchmark_smolvla_jetson.py -- never a second compilation
+        # implementation. validate_args() above already refused --compile without --dry-run, so
+        # reaching here means the eventual first compiled call can only happen under dry-run's
+        # existing unconditional zero-Twist publication (see run_control_step's dry_run handling).
+        try:
+            compile_result = compile_policy_for_inference(policy, enabled=True, mode=args.compile_mode)
+        except ValueError as exc:
+            print(f"Invalid --compile-mode: {exc}")
+            return 1
+        policy = compile_result.policy
+        print(f"torch.compile: wrapped {compile_result.compile_target} (mode={compile_result.mode}, "
+              f"wrap time={compile_result.compile_setup_time_s:.6f}s; real graph compilation, if any, "
+              "happens on the first real predict_action_chunk() call once live observations arrive)")
+
     print()
     print(build_startup_banner(
         checkpoint=args.checkpoint, device_name=args.device, chunk_size=policy.config.chunk_size,
@@ -676,7 +717,7 @@ def main() -> int:
         camera_topic=args.camera_topic, state_fields=tuple(contract.state_fields), instruction=args.instruction,
         require_deadman=args.require_deadman, max_linear_velocity=args.max_linear_velocity,
         max_angular_velocity=args.max_angular_velocity, command_timeout_s=args.command_timeout,
-        dry_run=args.dry_run, precision=args.precision,
+        dry_run=args.dry_run, precision=args.precision, compile_enabled=args.compile, compile_mode=args.compile_mode,
     ))
 
     try:
