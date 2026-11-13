@@ -131,6 +131,16 @@ class FakeSafetyNode:
         )
         return compute_safe_twist(v, omega, now=now, watchdog=watchdog, config=self.config)
 
+    def evaluate_model_health(self, v, omega, *, now=None):
+        # Deadman-INDEPENDENT health check -- same as evaluate_model_output but
+        # enforce_deadman=False, matching the real VlaSafetyNode.evaluate_model_health.
+        now = now if now is not None else time.time()
+        watchdog = WatchdogInputs(
+            camera_timestamp=self.camera_timestamp, state_timestamp=self.state_timestamp,
+            model_output_timestamp=now, deadman_enabled=self.deadman,
+        )
+        return compute_safe_twist(v, omega, now=now, watchdog=watchdog, config=self.config, enforce_deadman=False)
+
     def publish_emergency_stop(self):
         result = emergency_stop()
         self.published.append(result)
@@ -588,6 +598,109 @@ def test_waiting_for_inputs_control_state_before_first_observation():
     )
     assert log.control_state == rrv.CONTROL_STATE_WAITING_FOR_INPUTS
     assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_warmup_health_ignores_deadman_state_when_otherwise_healthy():
+    # Required tests 1/2: deadman state must NOT affect whether a warmup call is
+    # healthy -- the real bug being fixed here (a released deadman was previously
+    # incorrectly resetting the warmup counter).
+    for deadman in (True, False):
+        log, _, _ = _run_step(compile_enabled=True, dry_run=False, warmup_good_count=0, deadman_enabled=deadman)
+        assert log.warmup_good_count == 1, f"deadman={deadman} must not change warmup health"
+        assert log.control_state == rrv.CONTROL_STATE_COMPILE_WARMUP
+        assert log.safe_v == 0.0 and log.safe_omega == 0.0  # still forced zero pre-arming either way
+
+
+def test_warmup_counter_resets_on_stale_input_regardless_of_deadman():
+    # Required tests 3/4.
+    for deadman in (True, False):
+        log, _, _ = _run_step(
+            compile_enabled=True, dry_run=False, warmup_good_count=3, deadman_enabled=deadman,
+            now_fn=lambda: 101.0,
+        )
+        assert log.warmup_good_count == 0, f"deadman={deadman}: stale input must still reset the counter"
+
+
+def test_warmup_counter_resets_on_non_finite_output_regardless_of_deadman():
+    # Required test 5.
+    def nan_chunk(batch, noise):
+        import torch
+
+        return torch.full((1, 10, 2), float("nan"))
+
+    for deadman in (True, False):
+        log, _, _ = _run_step(
+            compile_enabled=True, dry_run=False, warmup_good_count=3, deadman_enabled=deadman,
+            policy=FakePolicy(chunk_fn=nan_chunk),
+        )
+        assert log.warmup_good_count == 0, f"deadman={deadman}: non-finite output must still reset the counter"
+
+
+def test_five_healthy_calls_with_deadman_released_throughout_still_arms():
+    # Required test 6: compile/runtime warmup must complete even if the operator never
+    # holds the deadman at all during warmup.
+    ages = [0.40, 0.42, 0.39, 0.44, 0.41]
+    warmup_good_count = 0
+    log = None
+    for age in ages:
+        log, _, _ = _run_step(
+            compile_enabled=True, dry_run=False, warmup_good_count=warmup_good_count,
+            deadman_enabled=False, now_fn=lambda age=age: 100.0 + age,
+        )
+        warmup_good_count = log.warmup_good_count
+    assert warmup_good_count == 5
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+
+
+def test_releasing_deadman_after_arming_does_not_reset_warmup_count():
+    # Required test 9.
+    log, _, _ = _run_step(
+        compile_enabled=True, dry_run=False, warmup_good_count=rrv.DEFAULT_COMPILE_WARMUP_CALLS,
+        deadman_enabled=False,
+    )
+    assert log.warmup_good_count == rrv.DEFAULT_COMPILE_WARMUP_CALLS
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+    # Output is still zero -- but via the deadman gate on the REAL publish path, not a
+    # de-armed/reset-to-warmup state.
+    assert log.safety_reason == "deadman_released"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_deadman_re_engaged_after_arming_resumes_model_output_immediately():
+    # Required test 10: once armed, re-engaging the deadman with fresh data resumes the
+    # real model-command path immediately -- no re-warmup required.
+    log, _, _ = _run_step(
+        compile_enabled=True, dry_run=False, warmup_good_count=rrv.DEFAULT_COMPILE_WARMUP_CALLS,
+        deadman_enabled=True,
+    )
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+    assert log.safety_reason == "ok"
+    assert log.warmup_good_count == rrv.DEFAULT_COMPILE_WARMUP_CALLS
+
+
+def test_publish_model_output_still_enforces_deadman_by_default():
+    # Required test 12: the real publication path's deadman enforcement is unaffected --
+    # only the side-effect-free warmup health check (evaluate_model_health) ignores it.
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    safety.note_camera_received(timestamp=100.0)
+    safety.note_state_received(timestamp=100.0)
+    safety.set_deadman(False)
+    result = safety.publish_model_output(0.5, 0.5, now=100.0)
+    assert result.reason == "deadman_released"
+    assert result.linear_velocity == 0.0 and result.angular_velocity == 0.0
+
+
+def test_velocity_clamp_behavior_unchanged():
+    # Required test 14: enforce_deadman's addition to compute_safe_twist must not affect
+    # clamp behavior at all.
+    result = compute_safe_twist(
+        5.0, -5.0, now=100.0,
+        watchdog=WatchdogInputs(camera_timestamp=100.0, state_timestamp=100.0, model_output_timestamp=100.0, deadman_enabled=True),
+        config=SAFETY_CONFIG,
+    )
+    assert result.reason == "ok"
+    assert result.linear_velocity == pytest.approx(SAFETY_CONFIG.max_linear_velocity)
+    assert result.angular_velocity == pytest.approx(-SAFETY_CONFIG.max_angular_velocity)
 
 
 def test_csv_includes_control_state_and_warmup_progress(tmp_path):

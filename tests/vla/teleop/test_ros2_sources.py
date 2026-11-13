@@ -673,6 +673,54 @@ def test_vla_safety_node_evaluate_model_output_matches_publish_model_output_deci
     assert len(node._publisher.published) == 1  # only the real publish call published anything
 
 
+def test_vla_safety_node_evaluate_model_health_ignores_released_deadman(monkeypatch):
+    # The actual bug fix: evaluate_model_health() must NOT reset/fail on a released
+    # deadman when the call is otherwise healthy (finite + fresh) -- only
+    # evaluate_model_output()/publish_model_output() enforce deadman.
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received(timestamp=100.0)
+    node.note_state_received(timestamp=100.0)
+    node.set_deadman(False)
+
+    health = node.evaluate_model_health(0.3, 0.5, now=100.0)
+    output_eval = node.evaluate_model_output(0.3, 0.5, now=100.0)
+
+    assert health.reason == "ok"
+    assert output_eval.reason == "deadman_released"
+    assert node._publisher.published == []  # neither call ever publishes
+
+
+def test_vla_safety_node_evaluate_model_health_still_catches_staleness_and_invalid_output(monkeypatch):
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received(timestamp=0.0)  # far in the past relative to now=100.0
+    node.note_state_received(timestamp=100.0)
+    node.set_deadman(False)
+
+    stale = node.evaluate_model_health(0.3, 0.5, now=100.0)
+    assert stale.reason == "stale_data"
+
+    node.note_camera_received(timestamp=100.0)
+    invalid = node.evaluate_model_health(float("nan"), 0.0, now=100.0)
+    assert invalid.reason == "invalid_output"
+
+
+def test_vla_safety_node_publish_model_output_still_enforces_deadman(monkeypatch):
+    # Confirms the fix did not weaken the REAL publish path -- deadman is unaffected.
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received(timestamp=100.0)
+    node.note_state_received(timestamp=100.0)
+    node.set_deadman(False)
+
+    result = node.publish_model_output(0.3, 0.5, now=100.0)
+    assert result.reason == "deadman_released"
+    published = node._publisher.published
+    assert len(published) == 1
+    assert published[0].linear.x == 0.0 and published[0].angular.z == 0.0
+
+
 def test_vla_safety_node_never_publishes_to_cmd_vel_or_cmd_vel_joy(monkeypatch):
     _install_fake_ros2_modules(monkeypatch)
     node = _make_safety_node()

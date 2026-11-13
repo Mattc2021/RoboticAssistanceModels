@@ -1292,3 +1292,35 @@ Not yet run on real Jetson hardware as of this change -- do not assume
 the arming sequence has been exercised physically until the wheels-up
 command above has actually been run on the rover, with the deadman held
 and a human ready to release it.
+
+### Bugfix: warmup health must not depend on deadman state
+
+A real early-wheels-up observation showed `warmup_good_count` resetting to
+0 whenever the operator released the deadman during warmup
+(`state=compile_warmup warmup=2/5 ... deadman=True` immediately followed
+by `warmup=0/5 ... deadman=False`), because the warmup health check
+originally called `VlaSafetyNode.evaluate_model_output()`, which enforces
+deadman via the same decision real motion publication uses. Compile/
+runtime health (is the model producing finite output on fresh inputs) and
+operator intent-to-move (deadman) are orthogonal -- an operator should be
+able to release the deadman mid-warmup (e.g. to reposition) without
+restarting compilation.
+
+Fixed with a new `enforce_deadman: bool = True` parameter on
+`vla.deployment.compute_safe_twist()` (default preserves every existing
+caller's behavior exactly) and a new `VlaSafetyNode.evaluate_model_health()`
+method (`src/vla/teleop/ros2_sources.py`) that calls the same decision
+with `enforce_deadman=False` -- side-effect-free, never publishes. The
+warmup health check in `scripts/run_rover_vla.py` now calls
+`evaluate_model_health()` instead of `evaluate_model_output()`.
+`publish_model_output()` (the real motion path) was deliberately left
+calling the shared helper with its default (`enforce_deadman=True`) --
+it was never given an easy flag to bypass deadman, by design, so the one
+real publication path cannot accidentally go deadman-free.
+
+Confirmed after the fix: warmup now reaches 5/5 and ARMED with the
+deadman held released throughout; releasing deadman after arming still
+does not reset the counter or de-arm; the real publish path still
+enforces deadman exactly as before (tested directly). `/cmd_vel_vla`
+remains the only topic either safety method ever touches --
+`evaluate_model_health`/`evaluate_model_output` never publish.

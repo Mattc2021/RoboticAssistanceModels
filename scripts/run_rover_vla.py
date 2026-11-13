@@ -30,13 +30,18 @@ Reuses, rather than reimplements:
                                                    the SAME helper the Jetson
                                                    benchmark uses -- no second
                                                    compilation implementation
-    VlaSafetyNode.evaluate_model_output        -- side-effect-free twin of
-                                                   publish_model_output, used
-                                                   ONLY to decide whether a
-                                                   compile-warmup call counts
+    VlaSafetyNode.evaluate_model_health        -- side-effect-free, DEADMAN-
+                                                   INDEPENDENT health check
+                                                   (finite + freshness only),
+                                                   used ONLY to decide whether
+                                                   a compile-warmup call counts
                                                    toward arming; never a
                                                    second/divergent freshness
-                                                   or deadman implementation
+                                                   implementation. Actual
+                                                   motion publication always
+                                                   goes through
+                                                   publish_model_output, which
+                                                   always enforces deadman.
     vla.deployment.REASON_OK                   -- the warmup health check
                                                    compares against this
                                                    constant, never a hardcoded
@@ -349,14 +354,23 @@ def run_control_step(
     the ACTUAL published command is always the unconditional
     `safety.publish_emergency_stop()` -- `safety.publish_model_output()` is never called
     pre-arming, so no real (even momentarily nonzero) command can reach /cmd_vel_vla.
-    Whether a call counts toward arming is decided by the SAME vla.deployment.
-    compute_safe_twist() decision the real publish would use, via the side-effect-free
-    `safety.evaluate_model_output()` (reason == REASON_OK), never a second, divergent
-    freshness/finite check -- an unhealthy call resets the counter to zero rather than
-    incrementing it. Once armed, subsequent calls defer fully to the existing, unmodified
-    `safety.publish_model_output()` (deadman/stale-data/finite/clamp all still apply every
-    step -- arming is never "permission to ignore a later stale input"). `dry_run` is an
-    orthogonal override on top of all of this: it always forces
+
+    Whether a call counts toward arming is decided by `safety.evaluate_model_health()`
+    (reason == REASON_OK) -- a DEADMAN-INDEPENDENT health check (finite output +
+    camera/state/model-output freshness only, via the SAME vla.deployment.
+    compute_safe_twist() decision the real publish would use, just with
+    enforce_deadman=False) -- NOT `safety.evaluate_model_output()`, which also enforces
+    deadman. Compile/runtime health and operator-intent-to-move (deadman) are orthogonal:
+    an operator releasing the deadman during warmup must never reset the warmup counter,
+    only a stale/non-finite call may. An unhealthy call resets the counter to zero rather
+    than incrementing it.
+
+    Once armed, subsequent calls defer fully to the existing, unmodified
+    `safety.publish_model_output()` (which DOES always enforce deadman, plus stale-data/
+    finite/clamp -- arming is never "permission to ignore a later stale input or a
+    released deadman"; releasing deadman after arming also never resets the warmup
+    counter or returns the state to compile_warmup -- compilation has already completed).
+    `dry_run` is an orthogonal override on top of all of this: it always forces
     `safety.publish_emergency_stop()` regardless of armed/warmup state, forever -- compiled
     dry-run can reach an internal "warmup complete" bookkeeping state for diagnostics, but
     never actually arms or publishes model output.
@@ -439,7 +453,13 @@ def run_control_step(
         # Compile-warmup/arming state machine (Part 1-8 of the compile-warmup task). Never
         # calls safety.publish_model_output() before armed -- that is the ONLY thing that
         # can put a real (even momentarily nonzero) command on /cmd_vel_vla.
-        evaluation = safety.evaluate_model_output(raw_v, raw_omega, now=now)
+        #
+        # evaluate_model_health() (NOT evaluate_model_output()) -- warmup health checks
+        # model/runtime health (finite output, camera/state/model-output freshness)
+        # INDEPENDENTLY of operator deadman state; a released deadman during warmup must
+        # not reset the counter. Actual motion publication below (publish_model_output)
+        # always enforces deadman regardless.
+        evaluation = safety.evaluate_model_health(raw_v, raw_omega, now=now)
         healthy = evaluation.reason == REASON_OK
         was_armed = warmup_good_count >= warmup_required_count
         new_warmup_good_count = warmup_good_count if was_armed else ((warmup_good_count + 1) if healthy else 0)

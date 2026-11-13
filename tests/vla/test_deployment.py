@@ -101,3 +101,41 @@ def test_emergency_stop_is_always_zero_and_unconditional():
     result = emergency_stop()
     assert result.reason == REASON_EMERGENCY_STOP
     assert (result.linear_velocity, result.angular_velocity) == (0.0, 0.0)
+
+
+# =============================================================================
+# enforce_deadman (added for the live runner's deadman-independent compile/
+# runtime warmup health check -- default True preserves every pre-existing
+# call's behavior unchanged).
+# =============================================================================
+
+
+def test_enforce_deadman_defaults_to_true_matching_prior_behavior():
+    watchdog = _fresh_watchdog(100.0, deadman=False)
+    result = compute_safe_twist(0.3, 0.3, now=100.0, watchdog=watchdog, config=CONFIG)
+    assert result.reason == REASON_DEADMAN_RELEASED
+
+
+def test_enforce_deadman_false_ignores_released_deadman_when_otherwise_healthy():
+    watchdog = _fresh_watchdog(100.0, deadman=False)
+    result = compute_safe_twist(0.3, 0.3, now=100.0, watchdog=watchdog, config=CONFIG, enforce_deadman=False)
+    assert result.reason == REASON_OK
+
+
+def test_enforce_deadman_false_still_reports_invalid_output():
+    watchdog = _fresh_watchdog(100.0, deadman=False)
+    result = compute_safe_twist(float("nan"), 0.0, now=100.0, watchdog=watchdog, config=CONFIG, enforce_deadman=False)
+    assert result.reason == REASON_INVALID_OUTPUT
+
+
+def test_enforce_deadman_false_still_reports_stale_data():
+    watchdog = WatchdogInputs(camera_timestamp=0.0, state_timestamp=100.0, model_output_timestamp=100.0, deadman_enabled=False)
+    result = compute_safe_twist(0.2, 0.2, now=100.0, watchdog=watchdog, config=CONFIG, enforce_deadman=False)
+    assert result.reason == REASON_STALE_DATA
+
+
+def test_enforce_deadman_true_with_deadman_held_is_unaffected():
+    watchdog = _fresh_watchdog(100.0, deadman=True)
+    result_default = compute_safe_twist(0.2, 0.2, now=100.0, watchdog=watchdog, config=CONFIG)
+    result_explicit = compute_safe_twist(0.2, 0.2, now=100.0, watchdog=watchdog, config=CONFIG, enforce_deadman=True)
+    assert result_default.reason == result_explicit.reason == REASON_OK

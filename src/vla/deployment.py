@@ -82,14 +82,23 @@ def _is_stale(timestamp: Optional[float], now: float, timeout_s: float) -> bool:
 def compute_safe_twist(
     linear_velocity: float, angular_velocity: float, *,
     now: float, watchdog: WatchdogInputs, config: SafetyWrapperConfig,
+    enforce_deadman: bool = True,
 ) -> SafeTwist:
     """A STOP (zero Twist) is always a valid, immediately-returnable result of this
     function for every failure reason below -- there is no "don't publish" state; the
-    caller always has something safe to publish (Part 10 requirement 6)."""
+    caller always has something safe to publish (Part 10 requirement 6).
+
+    `enforce_deadman` (default True, so every existing/real-publish caller is
+    byte-for-byte unaffected) lets a caller explicitly opt OUT of the deadman check --
+    added for the live runner's compile/runtime warmup health check, which must judge
+    model/runtime health (finite output, camera/state/model-output freshness)
+    independently of operator deadman state, while the real motion-publication path
+    (VlaSafetyNode.publish_model_output) always keeps enforce_deadman=True and must
+    never be given an easy way to bypass the deadman gate."""
     if not (math.isfinite(linear_velocity) and math.isfinite(angular_velocity)):
         return SafeTwist(0.0, 0.0, REASON_INVALID_OUTPUT)
 
-    if not watchdog.deadman_enabled:
+    if enforce_deadman and not watchdog.deadman_enabled:
         return SafeTwist(0.0, 0.0, REASON_DEADMAN_RELEASED)
 
     if (_is_stale(watchdog.camera_timestamp, now, config.command_timeout_s)

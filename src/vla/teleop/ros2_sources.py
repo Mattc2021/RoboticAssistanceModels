@@ -837,7 +837,10 @@ class VlaSafetyNode:
         msg.angular.z = angular_velocity
         self._publisher.publish(msg)
 
-    def _compute_result(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+    def _compute_result(
+        self, linear_velocity: float, angular_velocity: float, *,
+        now: Optional[float] = None, enforce_deadman: bool = True,
+    ):
         import time
 
         from vla.deployment import WatchdogInputs, compute_safe_twist
@@ -852,9 +855,14 @@ class VlaSafetyNode:
             model_output_timestamp=now,  # the model output being evaluated right now is, by definition, fresh
             deadman_enabled=self._deadman_enabled,
         )
-        return compute_safe_twist(linear_velocity, angular_velocity, now=now, watchdog=watchdog, config=self.config)
+        return compute_safe_twist(
+            linear_velocity, angular_velocity, now=now, watchdog=watchdog, config=self.config,
+            enforce_deadman=enforce_deadman,
+        )
 
     def publish_model_output(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+        # enforce_deadman defaults to True and is never overridden here -- the real motion-
+        # publication path must never be given an easy way to bypass the deadman gate.
         result = self._compute_result(linear_velocity, angular_velocity, now=now)
         self._publish_twist(result.linear_velocity, result.angular_velocity)
         return result
@@ -862,11 +870,22 @@ class VlaSafetyNode:
     def evaluate_model_output(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
         """Side-effect-free twin of publish_model_output -- runs the IDENTICAL
         vla.deployment.compute_safe_twist() decision (same watchdog/deadman/finite/clamp
-        logic, via the shared _compute_result above) WITHOUT ever publishing to
-        /cmd_vel_vla. Added for the live runner's compile-warmup health check: during
-        warmup the runner must know whether a call WOULD have been healthy without ever
-        risking a real (even momentarily nonzero) publish before the ARMED state."""
+        logic, via the shared _compute_result above, enforce_deadman=True) WITHOUT ever
+        publishing to /cmd_vel_vla."""
         return self._compute_result(linear_velocity, angular_velocity, now=now)
+
+    def evaluate_model_health(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+        """Side-effect-free, deadman-INDEPENDENT health check for the live runner's
+        compile/runtime warmup state machine. Checks ONLY model/runtime health -- finite
+        output, and camera/state/model-output freshness against config.command_timeout_s
+        -- via the SAME compute_safe_twist() decision (enforce_deadman=False), never a
+        second/divergent rule. Deadman status never participates in this result: a
+        released deadman during warmup must not reset the warmup counter, since
+        compile/runtime health and operator-intent-to-move are orthogonal concerns.
+        Never publishes. Real motion publication (publish_model_output) is completely
+        unaffected and always still enforces deadman -- this method exists specifically
+        so publish_model_output never needs an easy enforce_deadman flag of its own."""
+        return self._compute_result(linear_velocity, angular_velocity, now=now, enforce_deadman=False)
 
     def publish_emergency_stop(self):
         """Always publishable immediately -- bypasses the watchdog entirely rather than
