@@ -837,7 +837,7 @@ class VlaSafetyNode:
         msg.angular.z = angular_velocity
         self._publisher.publish(msg)
 
-    def publish_model_output(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+    def _compute_result(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
         import time
 
         from vla.deployment import WatchdogInputs, compute_safe_twist
@@ -849,12 +849,24 @@ class VlaSafetyNode:
         watchdog = WatchdogInputs(
             camera_timestamp=self._camera_timestamp,
             state_timestamp=self._state_timestamp,
-            model_output_timestamp=now,  # the model output being published right now is, by definition, fresh
+            model_output_timestamp=now,  # the model output being evaluated right now is, by definition, fresh
             deadman_enabled=self._deadman_enabled,
         )
-        result = compute_safe_twist(linear_velocity, angular_velocity, now=now, watchdog=watchdog, config=self.config)
+        return compute_safe_twist(linear_velocity, angular_velocity, now=now, watchdog=watchdog, config=self.config)
+
+    def publish_model_output(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+        result = self._compute_result(linear_velocity, angular_velocity, now=now)
         self._publish_twist(result.linear_velocity, result.angular_velocity)
         return result
+
+    def evaluate_model_output(self, linear_velocity: float, angular_velocity: float, *, now: Optional[float] = None):
+        """Side-effect-free twin of publish_model_output -- runs the IDENTICAL
+        vla.deployment.compute_safe_twist() decision (same watchdog/deadman/finite/clamp
+        logic, via the shared _compute_result above) WITHOUT ever publishing to
+        /cmd_vel_vla. Added for the live runner's compile-warmup health check: during
+        warmup the runner must know whether a call WOULD have been healthy without ever
+        risking a real (even momentarily nonzero) publish before the ARMED state."""
+        return self._compute_result(linear_velocity, angular_velocity, now=now)
 
     def publish_emergency_stop(self):
         """Always publishable immediately -- bypasses the watchdog entirely rather than

@@ -1170,25 +1170,13 @@ checkpoint load and GPU memory footprint, a deliberate, conservative
 tradeoff over trying to prove the queue is contamination-free under
 compilation.
 
-**Live-runner `--compile` is dry-run-only, by design, not an oversight**:
-`validate_args()` in `scripts/run_rover_vla.py` refuses `--compile` without
-`--dry-run`. The first compiled call's latency is unbounded (real graph
-compilation on whatever input shapes arrive first), and this runner has no
-mechanism to pre-warm compilation using REAL, non-fabricated camera/state
-observations before a non-dry-run control step could publish a live-motion
-command -- building one would mean touching the safety-critical control
-loop's sequencing, which this change deliberately did not risk. Dry-run's
-EXISTING unconditional zero-Twist publication (`run_control_step`'s
-`dry_run` branch, unchanged) already makes the first real (possibly
-compile-inclusive) inference call safe to trigger from a real observation,
-with zero changes to any safety logic: deadman, command-timeout, velocity
-limits, the post-inference freshness/stale-data watchdog, twist_mux
-assumptions, and `/cmd_vel_vla`-only publishing are all completely
-unaffected by `--compile`. The existing per-step `inference_latency_ms`
-log/CSV field already captures the first (possibly slower, compile-
-inclusive) control step's cost; no new live-runner-only compile metric was
-added since the benchmark script is the authoritative place for
-compile-timing metrics.
+**Update -- live-runner `--compile` is no longer dry-run-only**: the
+original version of this feature refused `--compile` without `--dry-run`
+outright. That blanket rule has been replaced by the compile-warmup/arming
+state machine documented in the next section below, which makes supervised
+compiled live motion possible under `--require-deadman` while keeping the
+exact same safety guarantee (no real command before the first compiled
+call, and several more, have been proven healthy).
 
 No new dependency was added (`torch-tensorrt`/`tensorrt`/`onnx`/
 `onnxruntime` are not used) -- `torch.compile` is already part of the
@@ -1207,3 +1195,100 @@ any other new deployment-path change in this project.
 (`torch.autocast`) only -- no `torch-tensorrt`, `tensorrt`, `onnxruntime`,
 or `onnx` were added, and the Jetson CUDA installation/site-packages were
 not touched.
+
+## Compile-warmup/arming state machine (live runner)
+
+Replaces the earlier blanket "`--compile` requires `--dry-run`" rule with
+an explicit state machine so `torch.compile` can safely complete using
+REAL camera/state inputs while model motion remains impossible, and only
+becomes possible after several consecutive healthy compiled inference
+calls. No training/checkpoint/schema/precision/`torch.compile`-target/
+command-timeout/velocity-bound/topic-name/sign changes.
+
+States: `STARTING -> WAITING_FOR_INPUTS -> COMPILING/WARMING_UP -> READY ->
+ARMED`. `scripts/run_rover_vla.py`'s `StepLog.control_state` reports one of
+four diagnostic labels -- `waiting_for_inputs` (no camera/state sample
+received yet), `compile_warmup` (compiling and/or not yet armed),
+`dry_run` (compiled dry-run, permanently unarmed), `armed` -- plus
+`warmup_good_count`/`warmup_required_count` (both in the console line and
+every `CSV_FIELDS` row). The label is purely diagnostic; the actual
+publish decision is separate boolean logic in `run_control_step`.
+
+**Published Twist is exactly zero in every state before ARMED** -- before
+arming, `run_control_step` calls ONLY `safety.publish_emergency_stop()`,
+never `safety.publish_model_output()`, regardless of the raw model output
+or `dry_run`. There is no code path that can put a real (even momentarily
+nonzero) command on `/cmd_vel_vla` before ARMED.
+
+**Warmup uses real observations only** -- the warmup/health check runs
+inside the existing live control loop (real camera frame, real ODrive
+state, the real instruction, the real preprocessor, the already-selected
+noise mode), never a dataset sample or a fabricated observation. The first
+compiled `predict_action_chunk()` call happens naturally on the first
+control step that has a real camera+state pair -- exactly like every
+other control step, just potentially much slower (measured on Jetson:
+~101s for the first compiled call vs. ~313-378ms steady-state).
+
+**Healthy-call definition (Part 4), reusing existing logic, not a second
+threshold**: a call counts toward arming only if
+`VlaSafetyNode.evaluate_model_output()` -- a new, side-effect-free twin of
+`publish_model_output()` added to `src/vla/teleop/ros2_sources.py` (shares
+one private `_compute_result()` helper with it, so it is the IDENTICAL
+`vla.deployment.compute_safe_twist()` decision, never a divergent rule) --
+returns `reason == vla.deployment.REASON_OK`. That one check already
+covers finite output, camera/state/model-output freshness against
+`--command-timeout` (no second `--compile-warmup-max-latency` threshold
+was added, per instruction -- the existing timeout serves this cleanly),
+and deadman. An unhealthy call resets `warmup_good_count` to 0; a healthy
+call increments it. Once `warmup_good_count >= --compile-warmup-calls`
+(default 5), the state is ARMED and stays armed (monotonic -- a later
+unhealthy call does not un-arm, it is simply handled by the unchanged
+SafetyWrapper exactly like any other step).
+
+**Dry-run stays permanently unarmed from a motion perspective (Part 6)**:
+warmup/arming bookkeeping still runs and is still visible in
+`control_state`/`warmup_good_count` for diagnostics, but the actual
+publish is unconditionally `safety.publish_emergency_stop()` whenever
+`--dry-run` is set, regardless of `is_armed`.
+
+**Arming rule (Part 5)**: `validate_args()` now rejects `--compile` +
+non-dry-run + no `--require-deadman` with "Compiled live motion requires
+--require-deadman...". `--compile` + `--dry-run` remains always allowed
+(with or without deadman). `--compile` + non-dry-run + `--require-deadman`
+(+ `--deadman-button-index`) is the one allowed non-dry-run compiled
+configuration.
+
+**After ARMED, nothing is bypassed (Part 8)**: every step still goes
+through the real, unmodified `safety.publish_model_output()` --
+stale-camera/state watchdog, model-output freshness, finite check,
+velocity clamp, and deadman gate all still apply every single step. A
+later stale/non-finite/deadman-released step after arming still publishes
+zero; arming is never latched as permission to ignore it.
+
+**Usage**:
+```bash
+# Compiled dry-run (always zero output; warmup/arming bookkeeping runs for diagnostics only)
+python scripts/run_rover_vla.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --recipe configs/vla/physical_rover_continuous.yaml \
+  --instruction "find the red shoe" --camera-topic /camera/left/image_raw \
+  --max-linear-velocity <VALIDATED_LOW_LINEAR_LIMIT> --max-angular-velocity <VALIDATED_LOW_ANGULAR_LIMIT> \
+  --command-timeout 0.5 --rate-hz 10 --device cuda \
+  --precision fp16 --compile --compile-mode reduce-overhead --compile-warmup-calls 5 \
+  --noise-mode fixed --noise-seed 42 --dry-run
+
+# Compiled "wheels-up" supervised live run -- requires --require-deadman
+python scripts/run_rover_vla.py \
+  --checkpoint outputs/vla/training/full_episode_v1_loss_weighted_run1/checkpoint_step_20000 \
+  --recipe configs/vla/physical_rover_continuous.yaml \
+  --instruction "find the red shoe" --camera-topic /camera/left/image_raw \
+  --max-linear-velocity <VALIDATED_LOW_LINEAR_LIMIT> --max-angular-velocity <VALIDATED_LOW_ANGULAR_LIMIT> \
+  --command-timeout 0.5 --rate-hz 10 --device cuda \
+  --precision fp16 --compile --compile-mode reduce-overhead --compile-warmup-calls 5 \
+  --noise-mode fixed --noise-seed 42 --require-deadman --deadman-button-index 5
+```
+
+Not yet run on real Jetson hardware as of this change -- do not assume
+the arming sequence has been exercised physically until the wheels-up
+command above has actually been run on the rover, with the deadman held
+and a human ready to release it.

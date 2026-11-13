@@ -121,6 +121,16 @@ class FakeSafetyNode:
         self.published.append(result)
         return result
 
+    def evaluate_model_output(self, v, omega, *, now=None):
+        # Side-effect-free twin of publish_model_output -- same computation, never
+        # appended to self.published, matching the real VlaSafetyNode.evaluate_model_output.
+        now = now if now is not None else time.time()
+        watchdog = WatchdogInputs(
+            camera_timestamp=self.camera_timestamp, state_timestamp=self.state_timestamp,
+            model_output_timestamp=now, deadman_enabled=self.deadman,
+        )
+        return compute_safe_twist(v, omega, now=now, watchdog=watchdog, config=self.config)
+
     def publish_emergency_stop(self):
         result = emergency_stop()
         self.published.append(result)
@@ -340,21 +350,60 @@ def test_compile_mode_cli_defaults_to_reduce_overhead():
     assert args.compile_mode == "reduce-overhead"
 
 
-def test_validate_args_rejects_compile_without_dry_run():
+def test_validate_args_rejects_compile_non_dry_run_without_require_deadman():
+    # Part 5/7: --compile + non-dry-run + no --require-deadman must be rejected --
+    # compiled live motion is never allowed without a deadman gate.
     args, _ = rrv.parse_args([
         "--checkpoint", "x", "--instruction", "go",
         "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile",
     ])
     errors = rrv.validate_args(args)
-    assert any("--compile" in e and "--dry-run" in e for e in errors)
+    assert any("--require-deadman" in e for e in errors)
 
 
 def test_validate_args_allows_compile_with_dry_run():
+    # --compile + --dry-run is always allowed, with or without deadman -- warmup runs
+    # under permanently forced-zero output (Part 6).
     args, _ = rrv.parse_args([
         "--checkpoint", "x", "--instruction", "go",
         "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile", "--dry-run",
     ])
     assert rrv.validate_args(args) == []
+
+
+def test_validate_args_allows_compile_non_dry_run_with_require_deadman():
+    # Part 7: --compile + non-dry-run + --require-deadman (+ a configured button index) is
+    # the one allowed non-dry-run compiled configuration.
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile",
+        "--require-deadman", "--deadman-button-index", "5",
+    ])
+    assert rrv.validate_args(args) == []
+
+
+def test_compile_warmup_calls_cli_defaults_to_five():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+    ])
+    assert args.compile_warmup_calls == 5
+
+
+def test_compile_warmup_calls_cli_accepts_override():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile-warmup-calls", "8",
+    ])
+    assert args.compile_warmup_calls == 8
+
+
+def test_validate_args_rejects_non_positive_compile_warmup_calls():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile-warmup-calls", "0",
+    ])
+    assert any("compile-warmup-calls" in e for e in rrv.validate_args(args))
 
 
 def test_build_startup_banner_prints_compile_disabled_by_default():
@@ -377,6 +426,188 @@ def test_build_startup_banner_prints_compile_enabled_and_mode():
     )
     assert "torch.compile: enabled" in banner
     assert "compile mode: max-autotune" in banner
+
+
+def test_build_startup_banner_prints_compile_warmup_calls_only_when_enabled():
+    disabled_banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cuda", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera/left/image_raw", state_fields=("left_velocity_turns_s",),
+        instruction="go", require_deadman=False, max_linear_velocity=0.3, max_angular_velocity=0.8,
+        command_timeout_s=0.5, dry_run=True,
+    )
+    assert "warmup calls" not in disabled_banner
+
+    enabled_banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cuda", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera/left/image_raw", state_fields=("left_velocity_turns_s",),
+        instruction="go", require_deadman=True, max_linear_velocity=0.3, max_angular_velocity=0.8,
+        command_timeout_s=0.5, dry_run=False, compile_enabled=True, compile_warmup_calls=7,
+    )
+    assert "warmup calls required to arm: 7" in enabled_banner
+
+
+# =============================================================================
+# Compile-warmup/arming state machine (Part 1-13 of the compile-warmup task).
+# None of these require CUDA/torch.compile/ROS2 -- they exercise
+# run_control_step's pure state-machine logic directly via _run_step(),
+# reusing FakeSafetyNode's real vla.deployment decision functions exactly
+# like every other safety test in this file.
+# =============================================================================
+
+
+def test_compiled_dry_run_always_zero_regardless_of_warmup_progress():
+    # Required test 1. Part 6: compiled dry-run must publish zero forever, even once
+    # warmup_good_count would otherwise be enough to arm.
+    for wgc in (0, 2, rrv.DEFAULT_COMPILE_WARMUP_CALLS, rrv.DEFAULT_COMPILE_WARMUP_CALLS + 3):
+        log, _, _ = _run_step(compile_enabled=True, dry_run=True, warmup_good_count=wgc)
+        assert log.safe_v == 0.0 and log.safe_omega == 0.0
+        assert log.safety_reason == "emergency_stop"
+        assert log.control_state == rrv.CONTROL_STATE_DRY_RUN
+
+
+def test_first_hundred_second_compile_call_never_arms():
+    # Required test 3/10 -- the central safety requirement. Frame/state arrive at t=100.0;
+    # `now_fn` simulates the post-inference clock reading 100s later (as if the first
+    # compiled predict_action_chunk() call itself took ~100s), which is exactly the
+    # real observed Jetson first-compiled-call behavior (~101s). Expected: output zero,
+    # state stays compile_warmup, good count stays 0, no motion path executed.
+    log, _, _ = _run_step(compile_enabled=True, dry_run=False, warmup_good_count=0, now_fn=lambda: 200.0)
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+    assert log.control_state == rrv.CONTROL_STATE_COMPILE_WARMUP
+    assert log.warmup_good_count == 0
+
+
+def test_stale_observation_to_command_age_resets_warmup_counter():
+    # Required test 4/11 -- mirrors a real observed Jetson sample: command_timeout=0.5,
+    # observation_to_command_age=0.509. Must not count as healthy; counter resets.
+    log, _, _ = _run_step(compile_enabled=True, dry_run=False, warmup_good_count=3, now_fn=lambda: 100.509)
+    assert log.warmup_good_count == 0
+    assert log.control_state == rrv.CONTROL_STATE_COMPILE_WARMUP
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_n_consecutive_healthy_calls_arm():
+    # Required test 5/12: 5 consecutive healthy calls (fresh ages, all finite) -> ARMED
+    # only on the 5th; every call before that still forces zero output.
+    ages = [0.40, 0.42, 0.39, 0.44, 0.41]
+    required = 5
+    warmup_good_count = 0
+    for i, age in enumerate(ages):
+        log, _, _ = _run_step(
+            compile_enabled=True, dry_run=False, warmup_good_count=warmup_good_count,
+            warmup_required_count=required, now_fn=lambda age=age: 100.0 + age,
+        )
+        warmup_good_count = log.warmup_good_count
+        if i < len(ages) - 1:
+            assert log.control_state == rrv.CONTROL_STATE_COMPILE_WARMUP
+            assert log.safe_v == 0.0 and log.safe_omega == 0.0
+        else:
+            assert log.control_state == rrv.CONTROL_STATE_ARMED
+    assert warmup_good_count == required
+
+
+def test_no_nonzero_output_before_arming_even_with_large_raw_action():
+    # Required test 6: a large raw model output must still publish exactly zero pre-arming.
+    def huge_chunk(batch, noise):
+        import torch
+
+        chunk = torch.full((1, 10, 2), 9.0)
+        chunk[:, 0, 0] = 5.0
+        chunk[:, 0, 1] = -5.0
+        return chunk
+
+    log, _, _ = _run_step(compile_enabled=True, dry_run=False, warmup_good_count=0, policy=FakePolicy(chunk_fn=huge_chunk))
+    assert log.raw_v == pytest.approx(5.0) and log.raw_omega == pytest.approx(-5.0)
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+    assert log.control_state == rrv.CONTROL_STATE_COMPILE_WARMUP
+
+
+def test_deadman_still_gates_after_arming():
+    # Required test 7: ARMED does not bypass the existing deadman gate.
+    log, _, _ = _run_step(
+        compile_enabled=True, dry_run=False, warmup_good_count=rrv.DEFAULT_COMPILE_WARMUP_CALLS,
+        deadman_enabled=False,
+    )
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+    assert log.safety_reason == "deadman_released"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_stale_input_after_arming_still_forces_zero():
+    # Required test 8: ARMED is never latched as permission to ignore a later stale input.
+    log, _, _ = _run_step(
+        compile_enabled=True, dry_run=False, warmup_good_count=rrv.DEFAULT_COMPILE_WARMUP_CALLS,
+        now_fn=lambda: 101.0,
+    )
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+    assert log.safety_reason == "stale_data"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_invalid_output_after_arming_still_forces_zero():
+    # Required test 9: ARMED is never latched as permission to ignore a non-finite output.
+    def nan_chunk(batch, noise):
+        import torch
+
+        return torch.full((1, 10, 2), float("nan"))
+
+    log, _, _ = _run_step(
+        compile_enabled=True, dry_run=False, warmup_good_count=rrv.DEFAULT_COMPILE_WARMUP_CALLS,
+        policy=FakePolicy(chunk_fn=nan_chunk),
+    )
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+    assert log.safety_reason == "invalid_output"
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_armed_healthy_fresh_call_passes_through_to_safety_wrapper():
+    # Sanity counterpart to the above: once armed, a genuinely healthy call DOES publish
+    # the (clamped) model output via the real, unmodified SafetyWrapper decision.
+    log, _, _ = _run_step(compile_enabled=True, dry_run=False, warmup_good_count=rrv.DEFAULT_COMPILE_WARMUP_CALLS)
+    assert log.control_state == rrv.CONTROL_STATE_ARMED
+    assert log.safety_reason == "ok"
+
+
+def test_non_compile_control_state_unchanged_behavior():
+    # Required test 12/13: compile_enabled defaults to False -- the new control_state/
+    # warmup fields are purely diagnostic labels here and must not gate anything.
+    armed_log, _, _ = _run_step(dry_run=False)
+    assert armed_log.control_state == rrv.CONTROL_STATE_ARMED
+    assert armed_log.safety_reason == "ok"  # unchanged: published immediately, no warmup gate
+
+    dry_run_log, _, _ = _run_step(dry_run=True)
+    assert dry_run_log.control_state == rrv.CONTROL_STATE_DRY_RUN
+    assert dry_run_log.safety_reason == "emergency_stop"
+
+
+def test_waiting_for_inputs_control_state_before_first_observation():
+    # A camera/state source pair that has never produced a sample yet.
+    log, _, _ = _run_step(
+        camera_source=ReplayCameraSource(name="front_left", frames=[]),
+        state_source=ReplayStateSource(samples=[]),
+    )
+    assert log.control_state == rrv.CONTROL_STATE_WAITING_FOR_INPUTS
+    assert log.safe_v == 0.0 and log.safe_omega == 0.0
+
+
+def test_csv_includes_control_state_and_warmup_progress(tmp_path):
+    # Required test 11.
+    assert "control_state" in rrv.CSV_FIELDS
+    assert "warmup_good_count" in rrv.CSV_FIELDS
+    assert "warmup_required_count" in rrv.CSV_FIELDS
+
+    handle, writer = rrv.open_csv_logger(tmp_path / "log.csv")
+    log, _, _ = _run_step(compile_enabled=True, dry_run=False, warmup_good_count=2)
+    rrv.write_csv_row(writer, log)
+    handle.close()
+    import csv as csv_module
+
+    with (tmp_path / "log.csv").open(newline="", encoding="utf-8") as f:
+        reader = csv_module.DictReader(f)
+        rows = list(reader)
+    assert rows[0]["control_state"] == rrv.CONTROL_STATE_COMPILE_WARMUP
+    assert rows[0]["warmup_good_count"] == "3"
+    assert rows[0]["warmup_required_count"] == str(rrv.DEFAULT_COMPILE_WARMUP_CALLS)
 
 
 # =============================================================================

@@ -30,6 +30,17 @@ Reuses, rather than reimplements:
                                                    the SAME helper the Jetson
                                                    benchmark uses -- no second
                                                    compilation implementation
+    VlaSafetyNode.evaluate_model_output        -- side-effect-free twin of
+                                                   publish_model_output, used
+                                                   ONLY to decide whether a
+                                                   compile-warmup call counts
+                                                   toward arming; never a
+                                                   second/divergent freshness
+                                                   or deadman implementation
+    vla.deployment.REASON_OK                   -- the warmup health check
+                                                   compares against this
+                                                   constant, never a hardcoded
+                                                   "ok" string
     vla.recipe.load_training_recipe            -- chunk_size/n_action_steps/
                                                    inference_num_steps + the
                                                    input/output contract path
@@ -59,6 +70,17 @@ section for the full required sequence before this is safe to run):
         --instruction "find the red shoe" \\
         --max-linear-velocity 0.3 --max-angular-velocity 0.8 \\
         --require-deadman --deadman-button-index 5
+
+Usage (compiled, supervised live -- --compile + non-dry-run REQUIRES
+--require-deadman; compilation/warmup runs under forced-zero output and
+only arms after --compile-warmup-calls consecutive healthy calls, see the
+compile-warmup/arming state machine below):
+    python scripts/run_rover_vla.py \\
+        --checkpoint outputs/vla/training/<run>/checkpoint_step_17500 \\
+        --instruction "find the red shoe" \\
+        --max-linear-velocity 0.3 --max-angular-velocity 0.8 \\
+        --precision fp16 --compile --compile-mode reduce-overhead \\
+        --compile-warmup-calls 5 --require-deadman --deadman-button-index 5
 """
 from __future__ import annotations
 
@@ -75,7 +97,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from vla.config import load_vla_config  # noqa: E402
-from vla.deployment import SafetyWrapperConfig  # noqa: E402
+from vla.deployment import REASON_OK, SafetyWrapperConfig  # noqa: E402
 from vla.evaluation import generate_fixed_noise  # noqa: E402
 from vla.inference import SUPPORTED_COMPILE_MODES, SUPPORTED_PRECISIONS, compile_policy_for_inference, inference_context  # noqa: E402
 from vla.lerobot_adapter import IMAGE_KEY, STATE_KEY  # noqa: E402
@@ -88,6 +110,17 @@ DEFAULT_CAMERA_TOPIC = "/camera/left/image_raw"
 DEFAULT_TELEOP_CONFIG = ROOT / "configs" / "teleop_collection.ros2_rover.yaml"
 DEADMAN_THRESHOLD_DEFAULT = 0.5
 CMD_VEL_VLA_TOPIC = "/cmd_vel_vla"
+DEFAULT_COMPILE_WARMUP_CALLS = 5
+
+# Compile-warmup/arming state machine (STARTING -> WAITING_FOR_INPUTS -> COMPILING/
+# WARMING_UP -> READY -> ARMED). "waiting_for_inputs"/"compile_warmup"/"armed"/"dry_run"
+# are the only values CONTROL_STATE ever takes -- a plain diagnostic label; the actual
+# safety behavior (what gets published) is driven by separate boolean logic in
+# run_control_step, never by this string.
+CONTROL_STATE_WAITING_FOR_INPUTS = "waiting_for_inputs"
+CONTROL_STATE_COMPILE_WARMUP = "compile_warmup"
+CONTROL_STATE_ARMED = "armed"
+CONTROL_STATE_DRY_RUN = "dry_run"
 
 
 # =============================================================================
@@ -114,17 +147,17 @@ def validate_args(args: argparse.Namespace) -> list[str]:
         errors.append(f"--max-steps must be >= 0, got {args.max_steps}")
     if args.precision == "fp16" and args.device != "cuda":
         errors.append("--precision fp16 requires --device cuda (fp16 autocast is not supported on CPU)")
-    if args.compile and not args.dry_run:
+    if args.compile and not args.dry_run and not args.require_deadman:
         errors.append(
-            "--compile is only supported together with --dry-run for now. The first compiled call's "
-            "latency is unbounded (real torch.compile graph compilation on whatever input shapes arrive "
-            "first), and this runner has no safe way to pre-warm compilation using REAL (never "
-            "fabricated) camera/state observations before a non-dry-run control step could publish a "
-            "live-motion command. --dry-run's existing unconditional zero-Twist publication already "
-            "makes compile-triggering safe (see run_control_step's dry_run handling) without touching "
-            "any safety logic -- run with --dry-run first. Live (non-dry-run) --compile support is "
-            "deliberately deferred, not silently allowed."
+            "Compiled live motion requires --require-deadman. Compilation/warmup completes under "
+            "forced-zero output before arming -- --compile + non-dry-run without --require-deadman "
+            "would mean the runner could reach ARMED and publish real motion with no deadman gate at "
+            "all, which is never allowed. Either add --require-deadman (with --deadman-button-index), "
+            "or run with --dry-run (warmup still runs under permanently forced-zero output, for "
+            "diagnostics only)."
         )
+    if args.compile_warmup_calls < 1:
+        errors.append(f"--compile-warmup-calls must be >= 1, got {args.compile_warmup_calls}")
     return errors
 
 
@@ -245,12 +278,19 @@ class StepLog:
     # camera/state watchdog in vla.deployment.compute_safe_twist already covers staleness.
     observation_to_command_age_s: Optional[float]
     deadman_enabled: bool
+    # Compile-warmup/arming state (see CONTROL_STATE_* above) -- diagnostic labels plus the
+    # consecutive-healthy-call counter threaded between run_control_step calls via this field
+    # (functional style, same pattern as last_frame/last_state -- see run_control_step).
+    control_state: str
+    warmup_good_count: int
+    warmup_required_count: int
 
 
 CSV_FIELDS = (
     "timestamp", "instruction", "raw_v", "raw_omega", "safe_v", "safe_omega", "safety_reason",
     "inference_latency_ms", "left_velocity_turns_s", "right_velocity_turns_s",
     "camera_age_s", "state_age_s", "observation_to_command_age_s", "deadman_enabled",
+    "control_state", "warmup_good_count", "warmup_required_count",
 )
 
 
@@ -259,7 +299,8 @@ def run_control_step(
     instruction: str, state_field_order: tuple[str, ...], safety, deadman_enabled: bool, dry_run: bool,
     noise_mode: str, noise_seed: int, last_frame, last_state,
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
-    precision: str = "fp32",
+    precision: str = "fp32", compile_enabled: bool = False, warmup_good_count: int = 0,
+    warmup_required_count: int = DEFAULT_COMPILE_WARMUP_CALLS,
 ) -> tuple[StepLog, object, object]:
     """One observe -> infer -> execute-first-action iteration (Part 8).
 
@@ -300,6 +341,29 @@ def run_control_step(
     parameter dtype (no policy.half()), so the SAME checkpoint weights run
     under either mode. Does not change the post-inference-timing fix
     above in any way: `now_fn()` is still called after this block.
+
+    `compile_enabled`/`warmup_good_count`/`warmup_required_count` implement the
+    compile-warmup/arming state machine. When `compile_enabled` is False, behavior is
+    BYTE-FOR-BYTE identical to before this feature existed -- the warmup counter is
+    never consulted. When True: before ARMED (warmup_good_count < warmup_required_count),
+    the ACTUAL published command is always the unconditional
+    `safety.publish_emergency_stop()` -- `safety.publish_model_output()` is never called
+    pre-arming, so no real (even momentarily nonzero) command can reach /cmd_vel_vla.
+    Whether a call counts toward arming is decided by the SAME vla.deployment.
+    compute_safe_twist() decision the real publish would use, via the side-effect-free
+    `safety.evaluate_model_output()` (reason == REASON_OK), never a second, divergent
+    freshness/finite check -- an unhealthy call resets the counter to zero rather than
+    incrementing it. Once armed, subsequent calls defer fully to the existing, unmodified
+    `safety.publish_model_output()` (deadman/stale-data/finite/clamp all still apply every
+    step -- arming is never "permission to ignore a later stale input"). `dry_run` is an
+    orthogonal override on top of all of this: it always forces
+    `safety.publish_emergency_stop()` regardless of armed/warmup state, forever -- compiled
+    dry-run can reach an internal "warmup complete" bookkeeping state for diagnostics, but
+    never actually arms or publishes model output.
+
+    Returns the UPDATED warmup_good_count on `StepLog.warmup_good_count` (not as a separate
+    return value, to avoid changing this function's 3-tuple return shape) -- the caller
+    (run_loop) threads it into the next call the same way it threads last_frame/last_state.
     """
     import torch
 
@@ -329,6 +393,8 @@ def run_control_step(
                 left_velocity_turns_s=None, right_velocity_turns_s=None,
                 camera_age_s=None, state_age_s=None, observation_to_command_age_s=None,
                 deadman_enabled=deadman_enabled,
+                control_state=CONTROL_STATE_WAITING_FOR_INPUTS,
+                warmup_good_count=warmup_good_count, warmup_required_count=warmup_required_count,
             ),
             last_frame, last_state,
         )
@@ -360,10 +426,39 @@ def run_control_step(
     state_age_s = now - last_state.timestamp_s
     observation_to_command_age_s = now - min(last_frame.timestamp_s, last_state.timestamp_s)
 
-    # Part 15: dry-run still runs the full pipeline (observe/infer/safety-decision) for
-    # logging, but the PUBLISHED command is always the unconditional emergency-stop zero,
-    # never the model's output -- regardless of deadman/watchdog state.
-    result = safety.publish_emergency_stop() if dry_run else safety.publish_model_output(raw_v, raw_omega, now=now)
+    if not compile_enabled:
+        # UNCHANGED from before this feature existed (Part 15 test 12/13): dry-run still
+        # runs the full pipeline (observe/infer/safety-decision) for logging, but the
+        # PUBLISHED command is always the unconditional emergency-stop zero, never the
+        # model's output, regardless of deadman/watchdog state; non-dry-run defers fully
+        # to the existing SafetyWrapper.
+        result = safety.publish_emergency_stop() if dry_run else safety.publish_model_output(raw_v, raw_omega, now=now)
+        control_state = CONTROL_STATE_DRY_RUN if dry_run else CONTROL_STATE_ARMED
+        new_warmup_good_count = warmup_good_count
+    else:
+        # Compile-warmup/arming state machine (Part 1-8 of the compile-warmup task). Never
+        # calls safety.publish_model_output() before armed -- that is the ONLY thing that
+        # can put a real (even momentarily nonzero) command on /cmd_vel_vla.
+        evaluation = safety.evaluate_model_output(raw_v, raw_omega, now=now)
+        healthy = evaluation.reason == REASON_OK
+        was_armed = warmup_good_count >= warmup_required_count
+        new_warmup_good_count = warmup_good_count if was_armed else ((warmup_good_count + 1) if healthy else 0)
+        is_armed = new_warmup_good_count >= warmup_required_count
+
+        if dry_run:
+            # Permanently unarmed from a motion perspective (Part 6): always zero, forever,
+            # regardless of is_armed -- warmup/arming bookkeeping still runs above purely
+            # for diagnostics (control_state still reports "dry_run", never "armed").
+            result = safety.publish_emergency_stop()
+            control_state = CONTROL_STATE_DRY_RUN
+        elif not is_armed:
+            result = safety.publish_emergency_stop()
+            control_state = CONTROL_STATE_COMPILE_WARMUP
+        else:
+            # ARMED: defer fully to the existing, unmodified SafetyWrapper decision
+            # (deadman/stale-data/finite/clamp) -- Part 8, never bypassed.
+            result = safety.publish_model_output(raw_v, raw_omega, now=now)
+            control_state = CONTROL_STATE_ARMED
 
     return (
         StepLog(
@@ -375,6 +470,8 @@ def run_control_step(
             camera_age_s=camera_age_s, state_age_s=state_age_s,
             observation_to_command_age_s=observation_to_command_age_s,
             deadman_enabled=deadman_enabled,
+            control_state=control_state,
+            warmup_good_count=new_warmup_good_count, warmup_required_count=warmup_required_count,
         ),
         last_frame, last_state,
     )
@@ -417,6 +514,7 @@ def build_startup_banner(
     camera_topic: str, state_fields: tuple[str, ...], instruction: str, require_deadman: bool,
     max_linear_velocity: float, max_angular_velocity: float, command_timeout_s: float, dry_run: bool,
     precision: str = "fp32", compile_enabled: bool = False, compile_mode: str = "reduce-overhead",
+    compile_warmup_calls: int = DEFAULT_COMPILE_WARMUP_CALLS,
 ) -> str:
     lines = [
         "VLA CHECKPOINT",
@@ -425,6 +523,7 @@ def build_startup_banner(
         f"  precision: {precision}",
         f"  torch.compile: {'enabled' if compile_enabled else 'disabled'}",
         *([f"  compile mode: {compile_mode}"] if compile_enabled else []),
+        *([f"  compile warmup calls required to arm: {compile_warmup_calls}"] if compile_enabled else []),
         f"  chunk_size: {chunk_size}",
         f"  n_action_steps: {n_action_steps}",
         f"  inference num_steps: {num_steps}",
@@ -455,7 +554,8 @@ def build_startup_banner(
 
 def format_console_line(log: StepLog) -> str:
     return (
-        f"[{log.step}] t={log.timestamp:.3f} instr={log.instruction!r} "
+        f"[{log.step}] t={log.timestamp:.3f} state={log.control_state} "
+        f"warmup={log.warmup_good_count}/{log.warmup_required_count} instr={log.instruction!r} "
         f"raw=({_fmt(log.raw_v)},{_fmt(log.raw_omega)}) safe=({log.safe_v:.3f},{log.safe_omega:.3f}) "
         f"reason={log.safety_reason} latency={_fmt(log.inference_latency_ms)}ms "
         f"cam_age={_fmt(log.camera_age_s)} state_age={_fmt(log.state_age_s)} "
@@ -532,7 +632,8 @@ def run_loop(
     deadman_source: Optional[Callable[[], bool]], dry_run: bool, noise_mode: str, noise_seed: int,
     rate_hz: float, max_steps: Optional[int], console_log_interval: int, csv_writer=None,
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
-    sleep_fn: Callable[[float], None] = time.sleep, precision: str = "fp32",
+    sleep_fn: Callable[[float], None] = time.sleep, precision: str = "fp32", compile_enabled: bool = False,
+    warmup_required_count: int = DEFAULT_COMPILE_WARMUP_CALLS,
 ) -> int:
     """Runs control iterations until max_steps (or forever) or an
     exception/KeyboardInterrupt. Part 13: the `finally` block unconditionally
@@ -544,10 +645,17 @@ def run_loop(
     compared against camera/state timestamps that are themselves
     `time.monotonic()`-stamped -- see run_control_step's docstring for why
     this must not be `time.time`. `wall_time_fn` is passed through
-    separately, for StepLog.timestamp only."""
+    separately, for StepLog.timestamp only.
+
+    `warmup_good_count` is threaded across iterations by reading
+    `log.warmup_good_count` back out after each run_control_step call --
+    the same functional-threading pattern already used for
+    last_frame/last_state, so run_control_step's 3-tuple return shape never
+    had to change for this feature."""
     step = 0
     last_frame = None
     last_state = None
+    warmup_good_count = 0
     period_s = 1.0 / rate_hz
     try:
         while max_steps is None or step < max_steps:
@@ -560,7 +668,10 @@ def run_loop(
                 safety=safety, deadman_enabled=deadman_enabled, dry_run=dry_run,
                 noise_mode=noise_mode, noise_seed=noise_seed, wall_time_fn=wall_time_fn,
                 last_frame=last_frame, last_state=last_state, now_fn=now_fn, precision=precision,
+                compile_enabled=compile_enabled, warmup_good_count=warmup_good_count,
+                warmup_required_count=warmup_required_count,
             )
+            warmup_good_count = log.warmup_good_count
             if csv_writer is not None:
                 write_csv_row(csv_writer, log)
             if console_log_interval and step % console_log_interval == 0:
@@ -614,6 +725,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                             "observation pre-warmup path for non-dry-run motion-enabled control yet.")
     parser.add_argument("--compile-mode", choices=list(SUPPORTED_COMPILE_MODES), default="reduce-overhead",
                        help="torch.compile's own mode argument, only used when --compile is set")
+    parser.add_argument("--compile-warmup-calls", type=int, default=DEFAULT_COMPILE_WARMUP_CALLS,
+                       help="Number of CONSECUTIVE healthy post-compilation inference calls (finite "
+                            "output, camera/state/observation-to-command freshness all within "
+                            "--command-timeout, per the existing SafetyWrapper decision) required "
+                            "before the compile-warmup/arming state machine reaches ARMED. Only used "
+                            "when --compile is set. An unhealthy call resets this counter to zero. "
+                            "No published command is ever nonzero before ARMED.")
     parser.add_argument("--require-deadman", action="store_true")
     parser.add_argument("--deadman-joy-topic", default="/joy")
     parser.add_argument("--deadman-button-index", type=int, default=None,
@@ -718,6 +836,7 @@ def main() -> int:
         require_deadman=args.require_deadman, max_linear_velocity=args.max_linear_velocity,
         max_angular_velocity=args.max_angular_velocity, command_timeout_s=args.command_timeout,
         dry_run=args.dry_run, precision=args.precision, compile_enabled=args.compile, compile_mode=args.compile_mode,
+        compile_warmup_calls=args.compile_warmup_calls,
     ))
 
     try:
@@ -803,7 +922,7 @@ def main() -> int:
             safety=safety, deadman_source=deadman_source, dry_run=args.dry_run,
             noise_mode=args.noise_mode, noise_seed=args.noise_seed, rate_hz=args.rate_hz,
             max_steps=args.max_steps, console_log_interval=args.console_log_interval, csv_writer=csv_writer,
-            precision=args.precision,
+            precision=args.precision, compile_enabled=args.compile, warmup_required_count=args.compile_warmup_calls,
         )
     except KeyboardInterrupt:
         print("\nKeyboardInterrupt -- stopping (zero Twist already published).")

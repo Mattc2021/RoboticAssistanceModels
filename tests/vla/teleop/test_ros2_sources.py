@@ -638,6 +638,41 @@ def test_vla_safety_node_emergency_stop_publishes_a_zero_twist(monkeypatch):
     assert published[0].angular.z == 0.0
 
 
+def test_vla_safety_node_evaluate_model_output_never_publishes(monkeypatch):
+    # Added for the live runner's compile-warmup health check (Part 14 of that task):
+    # evaluate_model_output must compute the IDENTICAL compute_safe_twist() decision as
+    # publish_model_output but never call _publish_twist()/the real ROS2 publisher --
+    # confirms /cmd_vel_vla stays the only, and only ever INTENTIONALLY, published topic.
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received(timestamp=100.0)
+    node.note_state_received(timestamp=100.0)
+    node.set_deadman(True)
+
+    result = node.evaluate_model_output(0.3, 0.5, now=100.0)
+
+    assert result.reason == "ok"
+    assert result.linear_velocity == pytest.approx(0.3)
+    assert result.angular_velocity == pytest.approx(0.5)
+    assert node._publisher.published == []
+
+
+def test_vla_safety_node_evaluate_model_output_matches_publish_model_output_decision(monkeypatch):
+    # Same inputs, same watchdog state -> the same SafeTwist decision either way (the
+    # warmup health check must never diverge from what a real publish would have decided).
+    _install_fake_ros2_modules(monkeypatch)
+    node = _make_safety_node()
+    node.note_camera_received(timestamp=100.0)
+    node.note_state_received(timestamp=100.0)
+    node.set_deadman(True)
+
+    evaluated = node.evaluate_model_output(0.3, 0.5, now=100.0)
+    published_result = node.publish_model_output(0.3, 0.5, now=100.0)
+
+    assert evaluated == published_result
+    assert len(node._publisher.published) == 1  # only the real publish call published anything
+
+
 def test_vla_safety_node_never_publishes_to_cmd_vel_or_cmd_vel_joy(monkeypatch):
     _install_fake_ros2_modules(monkeypatch)
     node = _make_safety_node()
