@@ -1443,3 +1443,59 @@ first-floor-test commands, and the recommended A/B procedure against
 `first_action`, are in the report delivered with this change; do not
 assume the receding-horizon behavior has been validated on the physical
 rover until those have actually been run.
+
+## Bugfix: receding-horizon deadman re-arm semantics
+
+`run_receding_horizon_control_step()` (`scripts/run_rover_vla.py`) reset
+`ExecutorState`/`EmaState` on deadman release, but then continued
+submitting observations, pulling completed plans, and calling
+`get_next_action()` regardless of deadman state. A plan could be adopted
+or partially consumed while released, and -- because the reset only ran
+on the release transition itself, not on every subsequent engaged tick --
+could remain (or a newly-adopted plan computed from a submission made
+before release could land) in `ExecutorState` by the time the deadman was
+re-engaged, becoming executable immediately on re-arm with no fresh
+inference behind it.
+
+**Fix**: the function now branches explicitly on `deadman_enabled`.
+While released: `ExecutorState`/`EmaState` are reset, any plan the worker
+has already completed is drained via `worker.take_latest_plan()` and
+discarded (never adopted), no new observation is ever submitted, and
+`get_next_action()` is never called at all -- the raw command is forced
+to exactly `(0.0, 0.0)` with `reason=REASON_NO_PLAN`. Real publication is
+unaffected: `safety.publish_model_output()`/`publish_emergency_stop()`
+still run every tick as before, so the existing deadman check there
+independently still forces a zero Twist with `reason=deadman_released`.
+
+A new local counter, `plan_generation` (distinct from
+`InstructionHolder`'s own generation), is bumped every tick the deadman
+is released, and on an instruction change. It is threaded through
+`run_loop_receding_horizon`/`run_receding_horizon_control_step` exactly
+like `executor_state`/`ema_state`, and is what gets passed as the
+`instruction_generation=` value to `ObservationSnapshot` and
+`get_next_action()` while engaged -- deliberately reusing
+`vla.action_executor.get_next_action()`'s EXISTING, already-tested
+"reject a plan tagged with a stale generation" logic (the module itself
+is untouched) to also cover deadman re-arm: any observation submitted
+before a release is tagged with the generation that was current then; once
+released even once, `plan_generation` has moved on, so that observation's
+eventual result -- even if the underlying inference call started before
+release and only finishes during release or after re-engagement -- can
+never be adopted. `run_receding_horizon_control_step`'s return tuple grew
+from 6 to 7 elements (`..., instruction_generation, plan_generation`);
+`first_action` mode, `SafetyWrapper`, `/cmd_vel_vla`, compile-warmup, and
+all training/model code are untouched.
+
+**Tests added** (`tests/vla/test_run_rover_vla.py`), each driving the
+function directly with a real `InferenceWorker` and `process_one()` called
+at the exact moments needed to simulate the race: (A) a plan already
+completed before release is discarded and never adopted on re-engage; (B)
+an inference that completes WHILE the deadman is released (simulating one
+that started before release) is actively drained and discarded, not just
+ignored; (C) re-engagement alone produces zero until a genuinely fresh,
+post-reengage inference completes; (D) the first post-reengage action is
+action index 0 of the NEW chunk, never a continuation of the old plan's
+action index; (E) a plan's buffered-but-unconsumed actions are fully
+discarded on release and never resurface across many subsequent
+re-engaged ticks, even with no new inference ever completing. 1262 fast
+tests total (up from 1257), zero regressions.

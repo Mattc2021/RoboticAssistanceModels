@@ -1338,12 +1338,13 @@ def _make_worker(policy, *, horizon=3, now_fn=lambda: 100.05):
 def _rh_step(*, step, worker, executor_state, ema_state, instruction_holder, last_instr_gen,
              last_frame, last_state, safety, deadman_enabled=True, dry_run=False, now=100.05, max_plan_age_s=0.5,
              linear_gain=1.0, angular_gain=1.0, linear_deadband=0.0, angular_deadband=0.0, ema_alpha=1.0,
-             horizon=3, camera_source=None, state_source=None):
+             horizon=3, camera_source=None, state_source=None, plan_generation=0):
     # `safety` is REQUIRED (no internal construction) -- the SAME instance must be threaded
     # across every tick within one test, exactly like the real run_loop_receding_horizon loop
     # (a fresh FakeSafetyNode per tick would reset its camera/state-timestamp watchdog state
     # every call, which is not representative of the real control loop and was caught, while
-    # writing these tests, masking a staleness-related assertion).
+    # writing these tests, masking a staleness-related assertion). `plan_generation` must be
+    # threaded the same way (it is bumped internally on deadman release/instruction change).
     camera_source = camera_source if camera_source is not None else ReplayCameraSource(name="front_left", frames=[])
     state_source = state_source if state_source is not None else ReplayStateSource(samples=[])
     return rrv.run_receding_horizon_control_step(
@@ -1351,10 +1352,10 @@ def _rh_step(*, step, worker, executor_state, ema_state, instruction_holder, las
         state_field_order=STATE_ORDER, safety=safety, deadman_enabled=deadman_enabled,
         dry_run=dry_run, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instruction_generation=last_instr_gen,
-        last_frame=last_frame, last_state=last_state, max_plan_age_s=max_plan_age_s,
-        linear_gain=linear_gain, angular_gain=angular_gain, linear_deadband=linear_deadband,
-        angular_deadband=angular_deadband, ema_alpha=ema_alpha, horizon=horizon,
-        now_fn=lambda: now, wall_time_fn=lambda: now,
+        plan_generation=plan_generation, last_frame=last_frame, last_state=last_state,
+        max_plan_age_s=max_plan_age_s, linear_gain=linear_gain, angular_gain=angular_gain,
+        linear_deadband=linear_deadband, angular_deadband=angular_deadband, ema_alpha=ema_alpha,
+        horizon=horizon, now_fn=lambda: now, wall_time_fn=lambda: now,
     )
 
 
@@ -1369,12 +1370,13 @@ def test_receding_horizon_consumes_three_actions_in_order_then_underruns():
     safety = FakeSafetyNode(SAFETY_CONFIG)
     last_frame = last_state = None
     last_instr_gen = -1
+    plan_generation = 0
     results = []
     for step in range(5):
-        log, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+        log, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
             step=step, worker=worker, executor_state=executor_state, ema_state=ema_state,
             instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-            last_frame=last_frame, last_state=last_state,
+            last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
             camera_source=camera_source if step == 0 else ReplayCameraSource(name="front_left", frames=[]),
             state_source=state_source if step == 0 else ReplayStateSource(samples=[]),
         )
@@ -1406,30 +1408,32 @@ def test_receding_horizon_new_chunk_preempts_remaining_old_actions():
     safety = FakeSafetyNode(SAFETY_CONFIG)
     last_frame = last_state = None
     last_instr_gen = -1
+    plan_generation = 0
 
     # tick0: submit #1, not processed.
-    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
         last_frame=last_frame, last_state=last_state, camera_source=camera_source, state_source=state_source,
+        plan_generation=plan_generation,
     )
     worker.process_one()  # produces plan A (variant 0)
 
     # tick1: adopts plan A, consumes a0=(0.1,0.0); resubmits #2.
-    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     assert (log1.raw_v, log1.raw_omega) == pytest.approx((0.1, 0.0))
     worker.process_one()  # produces plan B (variant 1)
 
     # tick2: plan B REPLACES plan A's remaining actions -- jumps to plan B's a0, never plan A's a1.
-    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     assert (log2.raw_v, log2.raw_omega) == pytest.approx((9.0, 9.0))
@@ -1449,7 +1453,7 @@ def test_receding_horizon_stale_plan_produces_zero():
     # stricter --max-plan-age check (0.5s) that forces zero here, not the existing watchdog.
     safety = FakeSafetyNode(SafetyWrapperConfig(max_linear_velocity=1.0, max_angular_velocity=1.0, command_timeout_s=5.0))
 
-    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
         last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source, now=100.0,
@@ -1464,7 +1468,7 @@ def test_receding_horizon_stale_plan_produces_zero():
     log1, *_ = _rh_step(
         step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
         now=101.0, max_plan_age_s=0.5, horizon=2,
     )
@@ -1484,7 +1488,7 @@ def test_receding_horizon_instruction_change_invalidates_old_chunk():
     instruction_holder = rrv.InstructionHolder("drive to the red shoe")
     safety = FakeSafetyNode(SAFETY_CONFIG)
 
-    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
         last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
@@ -1492,10 +1496,10 @@ def test_receding_horizon_instruction_change_invalidates_old_chunk():
     worker.process_one()
 
     instruction_holder.set("drive to the blue can")  # bumps the generation
-    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     # The plan predicted under the OLD instruction must never execute under the new one.
@@ -1513,25 +1517,25 @@ def test_receding_horizon_deadman_release_clears_execution_state():
     instruction_holder = rrv.InstructionHolder("go")
     safety = FakeSafetyNode(SAFETY_CONFIG)
 
-    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
         last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
     )
     worker.process_one()
-    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     assert (log1.raw_v, log1.raw_omega) == pytest.approx((0.8, 0.8))  # a0 consumed, 2 actions remain in the buffer
 
     # Release the deadman -- even though 2 actions remain buffered, they must never execute.
-    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state, deadman_enabled=False,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     assert (log2.raw_v, log2.raw_omega) == (0.0, 0.0)
@@ -1542,10 +1546,258 @@ def test_receding_horizon_deadman_release_clears_execution_state():
     log3, *_ = _rh_step(
         step=3, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state, deadman_enabled=True,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     assert (log3.raw_v, log3.raw_omega) == (0.0, 0.0)
+
+
+# =============================================================================
+# Deadman re-arm bugfix: a plan adopted/completed around a release must never
+# become executable, even if the underlying inference call started before
+# release and only finishes during release or after re-engagement. See
+# docs/vla.md's "Bugfix: receding-horizon deadman re-arm semantics" section.
+# =============================================================================
+
+
+def test_receding_horizon_release_discards_an_already_completed_plan():
+    """A: plan available -> deadman released -> plan discarded."""
+    policy = FakePolicy(chunk_fn=_chunk_fn_for([(0.8, 0.8), (0.8, 0.8), (0.8, 0.8)]))
+    worker = _make_worker(policy)
+    camera_source = ReplayCameraSource(name="front_left", frames=[_frame(100.0)])
+    state_source = ReplayStateSource(samples=[_state(100.0)])
+    executor_state = rrv.ExecutorState()
+    ema_state = rrv.EmaState()
+    instruction_holder = rrv.InstructionHolder("go")
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+
+    # tick0: submit, then complete it -- a plan P is sitting ready, unconsumed.
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
+        last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
+    )
+    worker.process_one()
+    assert worker.has_pending_observation() is False
+
+    # tick1: release the deadman BEFORE ever adopting plan P.
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log1.raw_v, log1.raw_omega) == (0.0, 0.0)
+
+    # tick2: re-engage immediately. Plan P was discarded at tick1 -- it must never surface,
+    # even though no NEW plan has completed yet.
+    log2, *_ = _rh_step(
+        step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log2.raw_v, log2.raw_omega) == (0.0, 0.0)
+
+
+def test_receding_horizon_inference_completing_during_release_is_discarded():
+    """B: inference completes WHILE deadman released -> result discarded."""
+    policy = FakePolicy(chunk_fn=_chunk_fn_for([(0.8, 0.8), (0.8, 0.8), (0.8, 0.8)]))
+    worker = _make_worker(policy)
+    camera_source = ReplayCameraSource(name="front_left", frames=[_frame(100.0)])
+    state_source = ReplayStateSource(samples=[_state(100.0)])
+    executor_state = rrv.ExecutorState()
+    ema_state = rrv.EmaState()
+    instruction_holder = rrv.InstructionHolder("go")
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+
+    # tick0: submit while engaged -- NOT processed yet (simulates inference still in flight).
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
+        last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
+    )
+
+    # tick1: release the deadman -- the in-flight call (started before release) is still
+    # running in the background; nothing is submitted/adopted this tick.
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log1.raw_v, log1.raw_omega) == (0.0, 0.0)
+
+    # Simulate the pre-release inference call finishing NOW, mid-release.
+    worker.process_one()
+    assert worker.has_pending_observation() is False
+
+    # tick2: still released -- the just-completed plan must be discarded, not merely ignored.
+    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log2.raw_v, log2.raw_omega) == (0.0, 0.0)
+
+    # tick3: re-engage. The discarded plan must never appear, even now.
+    log3, *_ = _rh_step(
+        step=3, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log3.raw_v, log3.raw_omega) == (0.0, 0.0)
+
+
+def test_receding_horizon_rearm_requires_fresh_post_reengage_plan():
+    """C: deadman re-engaged -> zero until a NEW post-reengage inference completes."""
+    policy = FakePolicy(chunk_fn=_chunk_fn_for([(0.8, 0.8), (0.8, 0.8), (0.8, 0.8)]))
+    worker = _make_worker(policy)
+    camera_source = ReplayCameraSource(name="front_left", frames=[_frame(100.0)])
+    state_source = ReplayStateSource(samples=[_state(100.0)])
+    executor_state = rrv.ExecutorState()
+    ema_state = rrv.EmaState()
+    instruction_holder = rrv.InstructionHolder("go")
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
+        last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
+    )
+
+    # Release, then re-engage -- no new inference has completed yet.
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log2.raw_v, log2.raw_omega) == (0.0, 0.0)  # re-engaged, but no fresh plan yet
+
+    # Complete the fresh, post-reengage inference submitted at tick2.
+    worker.process_one()
+
+    log3, *_ = _rh_step(
+        step=3, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert (log3.raw_v, log3.raw_omega) == pytest.approx((0.8, 0.8))  # now adopted -- motion resumes
+
+
+def test_receding_horizon_first_post_reengage_action_is_index_zero_of_new_chunk():
+    """D: the first post-reengage action must be action 0 from the NEW chunk,
+    never a continuation of the old plan's action index."""
+    policy = FakePolicy(chunk_fn=_alternating_chunk_fn([
+        [(0.8, 0.8), (0.8, 0.8), (0.8, 0.8)],
+        [(9.0, 9.0), (9.1, 9.1), (9.2, 9.2)],
+    ]))
+    worker = _make_worker(policy)
+    camera_source = ReplayCameraSource(name="front_left", frames=[_frame(100.0)])
+    state_source = ReplayStateSource(samples=[_state(100.0)])
+    executor_state = rrv.ExecutorState()
+    ema_state = rrv.EmaState()
+    instruction_holder = rrv.InstructionHolder("go")
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
+        last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
+    )
+    worker.process_one()  # plan A (variant 0) ready
+
+    # Adopt plan A's a0 -- action_index advances to 1, two actions remain buffered.
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert log1.action_index == 0 and executor_state.action_index == 1
+
+    # Release, then re-engage.
+    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    log3, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=3, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    worker.process_one()  # plan B (variant 1) -- the fresh, post-reengage chunk
+
+    log4, *_ = _rh_step(
+        step=4, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    # Plan B's own a0 -- never plan A's a1/a2, and never plan B at a nonzero index.
+    assert (log4.raw_v, log4.raw_omega) == pytest.approx((9.0, 9.0))
+    assert log4.action_index == 0
+
+
+def test_receding_horizon_old_buffered_actions_never_resurface_after_rearm():
+    """E: old plan a1/a2 must never execute after re-engagement, even across
+    many subsequent ticks with no new plan ever completing."""
+    policy = FakePolicy(chunk_fn=_chunk_fn_for([(0.8, 0.8), (0.8, 0.8), (0.8, 0.8)]))
+    worker = _make_worker(policy)
+    camera_source = ReplayCameraSource(name="front_left", frames=[_frame(100.0)])
+    state_source = ReplayStateSource(samples=[_state(100.0)])
+    executor_state = rrv.ExecutorState()
+    ema_state = rrv.EmaState()
+    instruction_holder = rrv.InstructionHolder("go")
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
+        last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source,
+    )
+    worker.process_one()
+
+    # Consume a0 -- a1=(0.8,0.8)/a2=(0.8,0.8) remain buffered (action_index=1).
+    log1, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert executor_state.action_index == 1
+
+    log2, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+        step=2, worker=worker, executor_state=executor_state, ema_state=ema_state,
+        instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+        last_frame=last_frame, last_state=last_state, deadman_enabled=False, plan_generation=plan_generation,
+        camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+    )
+    assert executor_state.plan is None and executor_state.action_index == 0  # fully discarded
+
+    # Many subsequent re-engaged ticks, never completing a new inference -- a1/a2 must never
+    # resurface, regardless of how long the loop keeps running.
+    for step in range(3, 8):
+        log, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
+            step=step, worker=worker, executor_state=executor_state, ema_state=ema_state,
+            instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
+            last_frame=last_frame, last_state=last_state, deadman_enabled=True, plan_generation=plan_generation,
+            camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
+        )
+        assert (log.raw_v, log.raw_omega) == (0.0, 0.0)
 
 
 def test_receding_horizon_dry_run_always_zero_even_with_an_available_plan():
@@ -1558,7 +1810,7 @@ def test_receding_horizon_dry_run_always_zero_even_with_an_available_plan():
     instruction_holder = rrv.InstructionHolder("go")
     safety = FakeSafetyNode(SAFETY_CONFIG)
 
-    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
         last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source, dry_run=True,
@@ -1567,7 +1819,7 @@ def test_receding_horizon_dry_run_always_zero_even_with_an_available_plan():
     log1, *_ = _rh_step(
         step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state, dry_run=True,
+        last_frame=last_frame, last_state=last_state, dry_run=True, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
     )
     assert log1.raw_v == pytest.approx(0.9)  # the raw/diagnostic value is still logged
@@ -1586,7 +1838,7 @@ def test_receding_horizon_pipeline_applies_gain_and_deadband_and_logs_all_stages
     instruction_holder = rrv.InstructionHolder("go")
     safety = FakeSafetyNode(SAFETY_CONFIG)
 
-    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen = _rh_step(
+    log0, last_frame, last_state, executor_state, ema_state, last_instr_gen, plan_generation = _rh_step(
         step=0, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=-1, safety=safety,
         last_frame=None, last_state=None, camera_source=camera_source, state_source=state_source, horizon=1,
@@ -1595,7 +1847,7 @@ def test_receding_horizon_pipeline_applies_gain_and_deadband_and_logs_all_stages
     log1, *_ = _rh_step(
         step=1, worker=worker, executor_state=executor_state, ema_state=ema_state,
         instruction_holder=instruction_holder, last_instr_gen=last_instr_gen, safety=safety,
-        last_frame=last_frame, last_state=last_state, horizon=1,
+        last_frame=last_frame, last_state=last_state, horizon=1, plan_generation=plan_generation,
         camera_source=ReplayCameraSource(name="front_left", frames=[]), state_source=ReplayStateSource(samples=[]),
         linear_gain=2.0, linear_deadband=0.015,
     )

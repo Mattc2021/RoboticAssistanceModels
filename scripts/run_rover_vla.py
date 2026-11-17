@@ -125,10 +125,12 @@ from vla.action_executor import (  # noqa: E402
     DEFAULT_RECEDING_HORIZON_ACTIONS,
     MAX_RECEDING_HORIZON_ACTIONS,
     MIN_RECEDING_HORIZON_ACTIONS,
+    REASON_NO_PLAN,
     SUPPORTED_ACTION_EXECUTION_MODES,
     EmaState,
     ExecutorState,
     InferenceWorker,
+    NextActionResult,
     apply_action_pipeline,
     build_action_plan,
     get_next_action,
@@ -925,10 +927,10 @@ def run_receding_horizon_control_step(
     *, step_index: int, camera_source, state_source, state_field_order: tuple[str, ...], safety,
     deadman_enabled: bool, dry_run: bool, worker: InferenceWorker, executor_state: ExecutorState,
     ema_state: EmaState, instruction_holder: InstructionHolder, last_instruction_generation: int,
-    last_frame, last_state, max_plan_age_s: float, linear_gain: float, angular_gain: float,
-    linear_deadband: float, angular_deadband: float, ema_alpha: float, horizon: int,
+    plan_generation: int, last_frame, last_state, max_plan_age_s: float, linear_gain: float,
+    angular_gain: float, linear_deadband: float, angular_deadband: float, ema_alpha: float, horizon: int,
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
-) -> tuple[StepLog, object, object, ExecutorState, EmaState, int]:
+) -> tuple[StepLog, object, object, ExecutorState, EmaState, int, int]:
     """One receding-horizon control iteration -- Part 2-10/13/14/16. Called
     only once the compile-warmup/arming state machine (run_control_step) has
     already reached ARMED; see run_loop_receding_horizon.
@@ -944,11 +946,34 @@ def run_receding_horizon_control_step(
     clamp all still apply every tick (Part 16), on top of (not instead of)
     this function's own plan-age check.
 
-    On an instruction change or a released deadman, resets BOTH the executor
-    state and the EMA state (Part 13/14) -- a fresh post-change/post-rearm
-    plan is required before any nonzero motion resumes; the worker is never
-    told to cancel in-flight work, since get_next_action() already refuses
-    to adopt a plan tagged with a superseded instruction generation."""
+    `plan_generation` is a plain monotonic counter, separate from
+    instruction_holder's own generation, bumped by this function whenever
+    the deadman is released OR the instruction changes. It is threaded
+    through ObservationSnapshot/get_next_action in place of the raw
+    instruction generation whenever a value is submitted for inference or
+    checked for adoption. This is deliberate re-use of get_next_action's
+    EXISTING, already-tested "reject a plan tagged with a stale generation"
+    logic (vla/action_executor.py is untouched) to also cover the deadman
+    case: any observation submitted before a release is tagged with the
+    generation that was current then; once the deadman has been released
+    even once, plan_generation has moved on, so that observation's eventual
+    result can never be adopted later, even if the underlying inference
+    call started before release and only finishes after re-engagement.
+
+    While the deadman is released: no new observation is ever submitted,
+    any plan the worker already completed is discarded unused, and
+    get_next_action() is never called at all -- the raw command is forced
+    to exactly (0.0, 0.0) with reason=REASON_NO_PLAN, independent of
+    whatever the worker may be doing in the background. Real publication
+    still goes through safety.publish_model_output()/publish_emergency_stop()
+    unchanged, so the existing deadman check there still independently
+    forces a zero Twist with reason=deadman_released.
+
+    On re-engagement (or an instruction change), executor/EMA state was
+    already reset while released (or is reset here for an instruction
+    change), so the first engaged tick starts with an empty ExecutorState --
+    nothing executes until the worker produces a genuinely fresh,
+    post-reset plan_generation plan."""
     frame = camera_source.read()
     if frame is not None:
         last_frame = frame
@@ -960,28 +985,41 @@ def run_receding_horizon_control_step(
 
     safety.set_deadman(deadman_enabled)
     wall_timestamp = wall_time_fn()
+    now = now_fn()
 
     instruction, instruction_generation = instruction_holder.get_with_generation()
-    if instruction_generation != last_instruction_generation or not deadman_enabled:
+
+    if not deadman_enabled:
+        plan_generation += 1
         executor_state = reset_executor_state()
         ema_state = reset_ema_state()
+        worker.take_latest_plan()  # discard unused -- never adopted while released
+        result = NextActionResult(
+            v=0.0, omega=0.0, reason=REASON_NO_PLAN, plan_age_s=None, action_index=0,
+            buffer_remaining=0, buffer_empty=True, chunk_generation=None,
+            chunk_observation_timestamp=None, chunk_created_timestamp=None,
+        )
+    else:
+        if instruction_generation != last_instruction_generation:
+            plan_generation += 1
+            executor_state = reset_executor_state()
+            ema_state = reset_ema_state()
 
-    state_values = None
-    if last_frame is not None and last_state is not None and not worker.is_busy():
-        state_values = extract_state_values(last_state.fields, state_field_order)
-        worker.submit_observation(ObservationSnapshot(
-            image=last_frame.image, state_values=state_values, instruction=instruction,
-            instruction_generation=instruction_generation, observation_timestamp=min(last_frame.timestamp_s, last_state.timestamp_s),
-        ))
-    elif last_state is not None:
-        state_values = extract_state_values(last_state.fields, state_field_order)
+        if last_frame is not None and last_state is not None and not worker.is_busy():
+            state_values_for_submit = extract_state_values(last_state.fields, state_field_order)
+            worker.submit_observation(ObservationSnapshot(
+                image=last_frame.image, state_values=state_values_for_submit, instruction=instruction,
+                instruction_generation=plan_generation,
+                observation_timestamp=min(last_frame.timestamp_s, last_state.timestamp_s),
+            ))
 
-    new_plan = worker.take_latest_plan()
-    now = now_fn()
-    result, executor_state = get_next_action(
-        executor_state, new_plan=new_plan, now=now, instruction_generation=instruction_generation,
-        max_plan_age_s=max_plan_age_s,
-    )
+        new_plan = worker.take_latest_plan()
+        result, executor_state = get_next_action(
+            executor_state, new_plan=new_plan, now=now, instruction_generation=plan_generation,
+            max_plan_age_s=max_plan_age_s,
+        )
+
+    state_values = extract_state_values(last_state.fields, state_field_order) if last_state is not None else None
 
     processed = apply_action_pipeline(
         result.v, result.omega, linear_gain=linear_gain, angular_gain=angular_gain,
@@ -1024,7 +1062,7 @@ def run_receding_horizon_control_step(
         deadband_v=processed.deadband_v, deadband_omega=processed.deadband_omega,
         filtered_v=filtered_v, filtered_omega=filtered_omega,
     )
-    return log, last_frame, last_state, executor_state, ema_state, instruction_generation
+    return log, last_frame, last_state, executor_state, ema_state, instruction_generation, plan_generation
 
 
 def run_loop_receding_horizon(
@@ -1064,6 +1102,7 @@ def run_loop_receding_horizon(
     executor_state = ExecutorState()
     ema_state = EmaState()
     instruction_generation_seen = -1
+    plan_generation = 0
     worker: Optional[InferenceWorker] = None
     chunk_generation_counter = [0]
     period_s = 1.0 / rate_hz
@@ -1103,15 +1142,15 @@ def run_loop_receding_horizon(
                     ))
                     worker.start()
                     instruction_generation_seen = instruction_holder.get_with_generation()[1]
-                log, last_frame, last_state, executor_state, ema_state, instruction_generation_seen = run_receding_horizon_control_step(
+                log, last_frame, last_state, executor_state, ema_state, instruction_generation_seen, plan_generation = run_receding_horizon_control_step(
                     step_index=step, camera_source=camera_source, state_source=state_source,
                     state_field_order=state_field_order, safety=safety, deadman_enabled=deadman_enabled,
                     dry_run=dry_run, worker=worker, executor_state=executor_state, ema_state=ema_state,
                     instruction_holder=instruction_holder, last_instruction_generation=instruction_generation_seen,
-                    last_frame=last_frame, last_state=last_state, max_plan_age_s=max_plan_age_s,
-                    linear_gain=linear_gain, angular_gain=angular_gain, linear_deadband=linear_deadband,
-                    angular_deadband=angular_deadband, ema_alpha=ema_alpha, horizon=receding_horizon_actions,
-                    now_fn=now_fn, wall_time_fn=wall_time_fn,
+                    plan_generation=plan_generation, last_frame=last_frame, last_state=last_state,
+                    max_plan_age_s=max_plan_age_s, linear_gain=linear_gain, angular_gain=angular_gain,
+                    linear_deadband=linear_deadband, angular_deadband=angular_deadband, ema_alpha=ema_alpha,
+                    horizon=receding_horizon_actions, now_fn=now_fn, wall_time_fn=wall_time_fn,
                 )
 
             if csv_writer is not None:
