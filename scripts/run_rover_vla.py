@@ -52,6 +52,18 @@ Reuses, rather than reimplements:
     vla.lerobot_adapter.{IMAGE_KEY, STATE_KEY} -- the REAL LeRobot feature
                                                    keys a trained checkpoint
                                                    actually expects
+    vla.action_executor                        -- the receding-horizon
+                                                   action plan/executor,
+                                                   gain/deadband/EMA
+                                                   pipeline, and the async
+                                                   single-slot inference
+                                                   worker (--action-
+                                                   execution-mode
+                                                   receding_horizon). SmolVLA
+                                                   remains the sole source of
+                                                   [v, omega] -- nothing in
+                                                   this module computes
+                                                   steering.
 
 Note on the live batch's image key: the written dataset (see
 src/vla/lerobot_writer.py's IMAGE_KEY) stores the single front camera under
@@ -101,6 +113,29 @@ from typing import Callable, Optional
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from vla.action_executor import (  # noqa: E402
+    ACTION_EXECUTION_MODE_FIRST_ACTION,
+    ACTION_EXECUTION_MODE_RECEDING_HORIZON,
+    DEFAULT_ACTION_EMA_ALPHA,
+    DEFAULT_ANGULAR_ACTION_GAIN,
+    DEFAULT_ANGULAR_COMMAND_DEADBAND,
+    DEFAULT_LINEAR_ACTION_GAIN,
+    DEFAULT_LINEAR_COMMAND_DEADBAND,
+    DEFAULT_MAX_PLAN_AGE_S,
+    DEFAULT_RECEDING_HORIZON_ACTIONS,
+    MAX_RECEDING_HORIZON_ACTIONS,
+    MIN_RECEDING_HORIZON_ACTIONS,
+    SUPPORTED_ACTION_EXECUTION_MODES,
+    EmaState,
+    ExecutorState,
+    InferenceWorker,
+    apply_action_pipeline,
+    build_action_plan,
+    get_next_action,
+    reset_ema_state,
+    reset_executor_state,
+    validate_receding_horizon_actions,
+)
 from vla.config import load_vla_config  # noqa: E402
 from vla.deployment import REASON_OK, SafetyWrapperConfig  # noqa: E402
 from vla.evaluation import generate_fixed_noise  # noqa: E402
@@ -163,6 +198,18 @@ def validate_args(args: argparse.Namespace) -> list[str]:
         )
     if args.compile_warmup_calls < 1:
         errors.append(f"--compile-warmup-calls must be >= 1, got {args.compile_warmup_calls}")
+    try:
+        validate_receding_horizon_actions(args.receding_horizon_actions)
+    except ValueError as exc:
+        errors.append(str(exc))
+    if args.max_plan_age <= 0:
+        errors.append(f"--max-plan-age must be > 0, got {args.max_plan_age}")
+    if not (0.0 < args.action_ema_alpha <= 1.0):
+        errors.append(f"--action-ema-alpha must satisfy 0 < alpha <= 1, got {args.action_ema_alpha}")
+    if args.linear_command_deadband < 0.0:
+        errors.append(f"--linear-command-deadband must be >= 0, got {args.linear_command_deadband}")
+    if args.angular_command_deadband < 0.0:
+        errors.append(f"--angular-command-deadband must be >= 0, got {args.angular_command_deadband}")
     return errors
 
 
@@ -289,6 +336,29 @@ class StepLog:
     control_state: str
     warmup_good_count: int
     warmup_required_count: int
+    # Receding-horizon action-execution diagnostics (Part 17) -- all default to a value that
+    # makes sense for first_action mode (which never populates most of these beyond the
+    # trivial single-action-per-call case), so first_action's StepLog construction sites
+    # needed no changes beyond the two explicit assignments below.
+    action_execution_mode: str = ACTION_EXECUTION_MODE_FIRST_ACTION
+    inference_in_flight: bool = False
+    chunk_generation: Optional[int] = None
+    instruction_generation: int = 0
+    chunk_observation_timestamp: Optional[float] = None
+    chunk_created_timestamp: Optional[float] = None
+    plan_age_s: Optional[float] = None
+    action_index: Optional[int] = None
+    horizon_actions: Optional[int] = None
+    buffer_remaining: Optional[int] = None
+    buffer_empty: Optional[bool] = None
+    raw_chunk_v: Optional[float] = None
+    raw_chunk_omega: Optional[float] = None
+    gained_v: Optional[float] = None
+    gained_omega: Optional[float] = None
+    deadband_v: Optional[float] = None
+    deadband_omega: Optional[float] = None
+    filtered_v: Optional[float] = None
+    filtered_omega: Optional[float] = None
 
 
 CSV_FIELDS = (
@@ -296,6 +366,10 @@ CSV_FIELDS = (
     "inference_latency_ms", "left_velocity_turns_s", "right_velocity_turns_s",
     "camera_age_s", "state_age_s", "observation_to_command_age_s", "deadman_enabled",
     "control_state", "warmup_good_count", "warmup_required_count",
+    "action_execution_mode", "inference_in_flight", "chunk_generation", "instruction_generation",
+    "chunk_observation_timestamp", "chunk_created_timestamp", "plan_age_s", "action_index",
+    "horizon_actions", "buffer_remaining", "buffer_empty", "raw_chunk_v", "raw_chunk_omega",
+    "gained_v", "gained_omega", "deadband_v", "deadband_omega", "filtered_v", "filtered_omega",
 )
 
 
@@ -306,6 +380,8 @@ def run_control_step(
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
     precision: str = "fp32", compile_enabled: bool = False, warmup_good_count: int = 0,
     warmup_required_count: int = DEFAULT_COMPILE_WARMUP_CALLS,
+    linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
+    angular_deadband: float = 0.0, ema_alpha: float = 1.0, ema_state: Optional[EmaState] = None,
 ) -> tuple[StepLog, object, object]:
     """One observe -> infer -> execute-first-action iteration (Part 8).
 
@@ -378,6 +454,18 @@ def run_control_step(
     Returns the UPDATED warmup_good_count on `StepLog.warmup_good_count` (not as a separate
     return value, to avoid changing this function's 3-tuple return shape) -- the caller
     (run_loop) threads it into the next call the same way it threads last_frame/last_state.
+
+    `linear_gain`/`angular_gain`/`linear_deadband`/`angular_deadband`/`ema_alpha`/`ema_state`
+    implement Part 10's exact pipeline (vla.action_executor.apply_action_pipeline): raw VLA
+    action -> gain -> deadband -> EMA -> this function's existing SafetyWrapper call -- the
+    PROCESSED (filtered) value, not the raw one, is what gets published. Every default here
+    (gain=1.0, deadband=0.0, alpha=1.0) makes the pipeline a bit-for-bit no-op, so this
+    parameter addition does not change this function's pre-existing behavior at all when
+    callers omit them. EMA state is threaded via `StepLog.filtered_v`/`filtered_omega`
+    (`None` means "the caller should reset EMA before the next call", since this tick's
+    actual published reason was not REASON_OK -- Part 7: never let a forced-zero/dry-run/
+    warmup/stale/deadman-released tick's value leak into the next tick's smoothing history)
+    rather than as a separate return value, for the same 3-tuple-preservation reason above.
     """
     import torch
 
@@ -409,6 +497,8 @@ def run_control_step(
                 deadman_enabled=deadman_enabled,
                 control_state=CONTROL_STATE_WAITING_FOR_INPUTS,
                 warmup_good_count=warmup_good_count, warmup_required_count=warmup_required_count,
+                action_execution_mode=ACTION_EXECUTION_MODE_FIRST_ACTION,
+                action_index=0, horizon_actions=1, buffer_remaining=0, buffer_empty=True,
             ),
             last_frame, last_state,
         )
@@ -440,13 +530,23 @@ def run_control_step(
     state_age_s = now - last_state.timestamp_s
     observation_to_command_age_s = now - min(last_frame.timestamp_s, last_state.timestamp_s)
 
+    # Part 10's pipeline (gain -> deadband -> EMA), applied to EVERY tick's raw action before
+    # it is ever offered to the SafetyWrapper -- a true no-op under the default args above.
+    processed = apply_action_pipeline(
+        raw_v, raw_omega, linear_gain=linear_gain, angular_gain=angular_gain,
+        linear_deadband=linear_deadband, angular_deadband=angular_deadband,
+        ema_alpha=ema_alpha, ema_state=ema_state if ema_state is not None else EmaState(),
+    )
+    filtered_v, filtered_omega = processed.filtered_v, processed.filtered_omega
+
     if not compile_enabled:
         # UNCHANGED from before this feature existed (Part 15 test 12/13): dry-run still
         # runs the full pipeline (observe/infer/safety-decision) for logging, but the
         # PUBLISHED command is always the unconditional emergency-stop zero, never the
         # model's output, regardless of deadman/watchdog state; non-dry-run defers fully
-        # to the existing SafetyWrapper.
-        result = safety.publish_emergency_stop() if dry_run else safety.publish_model_output(raw_v, raw_omega, now=now)
+        # to the existing SafetyWrapper -- with the PROCESSED (filtered) value, which equals
+        # the raw value bit-for-bit under the default gain/deadband/EMA args.
+        result = safety.publish_emergency_stop() if dry_run else safety.publish_model_output(filtered_v, filtered_omega, now=now)
         control_state = CONTROL_STATE_DRY_RUN if dry_run else CONTROL_STATE_ARMED
         new_warmup_good_count = warmup_good_count
     else:
@@ -458,7 +558,9 @@ def run_control_step(
         # model/runtime health (finite output, camera/state/model-output freshness)
         # INDEPENDENTLY of operator deadman state; a released deadman during warmup must
         # not reset the counter. Actual motion publication below (publish_model_output)
-        # always enforces deadman regardless.
+        # always enforces deadman regardless. Deliberately checked against the RAW output,
+        # not the gain/deadband/EMA-processed one -- warmup judges model/runtime health, not
+        # deployment post-processing.
         evaluation = safety.evaluate_model_health(raw_v, raw_omega, now=now)
         healthy = evaluation.reason == REASON_OK
         was_armed = warmup_good_count >= warmup_required_count
@@ -477,8 +579,16 @@ def run_control_step(
         else:
             # ARMED: defer fully to the existing, unmodified SafetyWrapper decision
             # (deadman/stale-data/finite/clamp) -- Part 8, never bypassed.
-            result = safety.publish_model_output(raw_v, raw_omega, now=now)
+            result = safety.publish_model_output(filtered_v, filtered_omega, now=now)
             control_state = CONTROL_STATE_ARMED
+
+    # Part 7: never let a forced-zero/dry-run/warmup/stale/deadman-released tick's filtered
+    # value leak into the NEXT tick's EMA history -- signaled to the caller as None (see
+    # run_loop, which reconstructs EmaState() instead of EmaState(filtered_v, filtered_omega)
+    # whenever it sees None here).
+    ema_was_reset = result.reason != REASON_OK
+    out_filtered_v = None if ema_was_reset else filtered_v
+    out_filtered_omega = None if ema_was_reset else filtered_omega
 
     return (
         StepLog(
@@ -492,6 +602,12 @@ def run_control_step(
             deadman_enabled=deadman_enabled,
             control_state=control_state,
             warmup_good_count=new_warmup_good_count, warmup_required_count=warmup_required_count,
+            action_execution_mode=ACTION_EXECUTION_MODE_FIRST_ACTION,
+            action_index=0, horizon_actions=1, buffer_remaining=0, buffer_empty=True,
+            raw_chunk_v=raw_v, raw_chunk_omega=raw_omega,
+            gained_v=processed.gained_v, gained_omega=processed.gained_omega,
+            deadband_v=processed.deadband_v, deadband_omega=processed.deadband_omega,
+            filtered_v=out_filtered_v, filtered_omega=out_filtered_omega,
         ),
         last_frame, last_state,
     )
@@ -535,7 +651,12 @@ def build_startup_banner(
     max_linear_velocity: float, max_angular_velocity: float, command_timeout_s: float, dry_run: bool,
     precision: str = "fp32", compile_enabled: bool = False, compile_mode: str = "reduce-overhead",
     compile_warmup_calls: int = DEFAULT_COMPILE_WARMUP_CALLS,
+    action_execution_mode: str = ACTION_EXECUTION_MODE_FIRST_ACTION,
+    receding_horizon_actions: int = DEFAULT_RECEDING_HORIZON_ACTIONS, max_plan_age_s: float = DEFAULT_MAX_PLAN_AGE_S,
+    linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
+    angular_deadband: float = 0.0, ema_alpha: float = 1.0,
 ) -> str:
+    is_receding_horizon = action_execution_mode == ACTION_EXECUTION_MODE_RECEDING_HORIZON
     lines = [
         "VLA CHECKPOINT",
         f"  checkpoint: {checkpoint}",
@@ -544,6 +665,12 @@ def build_startup_banner(
         f"  torch.compile: {'enabled' if compile_enabled else 'disabled'}",
         *([f"  compile mode: {compile_mode}"] if compile_enabled else []),
         *([f"  compile warmup calls required to arm: {compile_warmup_calls}"] if compile_enabled else []),
+        f"  action execution mode: {action_execution_mode}",
+        *([f"  receding horizon actions: {receding_horizon_actions}", f"  max plan age: {max_plan_age_s}s"]
+          if is_receding_horizon else []),
+        f"  action gain (v, omega): ({linear_gain}, {angular_gain})",
+        f"  action deadband (v, omega): ({linear_deadband}, {angular_deadband})",
+        f"  action EMA alpha: {ema_alpha}",
         f"  chunk_size: {chunk_size}",
         f"  n_action_steps: {n_action_steps}",
         f"  inference num_steps: {num_steps}",
@@ -579,7 +706,15 @@ def format_console_line(log: StepLog) -> str:
         f"raw=({_fmt(log.raw_v)},{_fmt(log.raw_omega)}) safe=({log.safe_v:.3f},{log.safe_omega:.3f}) "
         f"reason={log.safety_reason} latency={_fmt(log.inference_latency_ms)}ms "
         f"cam_age={_fmt(log.camera_age_s)} state_age={_fmt(log.state_age_s)} "
-        f"obs_to_cmd_age={_fmt(log.observation_to_command_age_s)} deadman={log.deadman_enabled}"
+        f"obs_to_cmd_age={_fmt(log.observation_to_command_age_s)} deadman={log.deadman_enabled} "
+        f"mode={log.action_execution_mode} in_flight={log.inference_in_flight} "
+        f"chunk_gen={log.chunk_generation} instr_gen={log.instruction_generation} "
+        f"plan_age={_fmt(log.plan_age_s)} action_idx={log.action_index}/{log.horizon_actions} "
+        f"buf_remaining={log.buffer_remaining} buf_empty={log.buffer_empty} "
+        f"raw_chunk=({_fmt(log.raw_chunk_v)},{_fmt(log.raw_chunk_omega)}) "
+        f"gained=({_fmt(log.gained_v)},{_fmt(log.gained_omega)}) "
+        f"deadband=({_fmt(log.deadband_v)},{_fmt(log.deadband_omega)}) "
+        f"filtered=({_fmt(log.filtered_v)},{_fmt(log.filtered_omega)})"
     )
 
 
@@ -600,19 +735,33 @@ def write_csv_row(writer, log: StepLog) -> None:
 
 
 class InstructionHolder:
-    """Thread-safe mutable active instruction (Part 16)."""
+    """Thread-safe mutable active instruction (Part 16).
+
+    `_generation` increments only when the VALUE actually changes (never on
+    an idempotent re-set) -- Part 13 of the receding-horizon task uses this
+    to invalidate any action plan/in-flight inference result that belongs to
+    a superseded instruction the instant it changes. `get()`/`set()` are
+    unchanged from before this feature existed; `get_with_generation()` is
+    purely additive."""
 
     def __init__(self, initial: str):
         self._lock = threading.Lock()
         self._value = initial
+        self._generation = 0
 
     def get(self) -> str:
         with self._lock:
             return self._value
 
+    def get_with_generation(self) -> tuple[str, int]:
+        with self._lock:
+            return self._value, self._generation
+
     def set(self, value: str) -> None:
         with self._lock:
-            self._value = value
+            if value != self._value:
+                self._value = value
+                self._generation += 1
 
 
 class StdinInstructionUpdater:
@@ -654,6 +803,8 @@ def run_loop(
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
     sleep_fn: Callable[[float], None] = time.sleep, precision: str = "fp32", compile_enabled: bool = False,
     warmup_required_count: int = DEFAULT_COMPILE_WARMUP_CALLS,
+    linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
+    angular_deadband: float = 0.0, ema_alpha: float = 1.0,
 ) -> int:
     """Runs control iterations until max_steps (or forever) or an
     exception/KeyboardInterrupt. Part 13: the `finally` block unconditionally
@@ -671,11 +822,18 @@ def run_loop(
     `log.warmup_good_count` back out after each run_control_step call --
     the same functional-threading pattern already used for
     last_frame/last_state, so run_control_step's 3-tuple return shape never
-    had to change for this feature."""
+    had to change for this feature. `ema_state` is threaded the same way, via
+    `log.filtered_v`/`log.filtered_omega` (None means "reset" -- see
+    run_control_step's docstring).
+
+    This is the `--action-execution-mode first_action` loop (the default and
+    pre-existing behavior); see run_loop_receding_horizon for the other
+    mode."""
     step = 0
     last_frame = None
     last_state = None
     warmup_good_count = 0
+    ema_state = EmaState()
     period_s = 1.0 / rate_hz
     try:
         while max_steps is None or step < max_steps:
@@ -690,8 +848,14 @@ def run_loop(
                 last_frame=last_frame, last_state=last_state, now_fn=now_fn, precision=precision,
                 compile_enabled=compile_enabled, warmup_good_count=warmup_good_count,
                 warmup_required_count=warmup_required_count,
+                linear_gain=linear_gain, angular_gain=angular_gain, linear_deadband=linear_deadband,
+                angular_deadband=angular_deadband, ema_alpha=ema_alpha, ema_state=ema_state,
             )
             warmup_good_count = log.warmup_good_count
+            ema_state = (
+                EmaState(previous_v=log.filtered_v, previous_omega=log.filtered_omega)
+                if log.filtered_v is not None else EmaState()
+            )
             if csv_writer is not None:
                 write_csv_row(csv_writer, log)
             if console_log_interval and step % console_log_interval == 0:
@@ -703,6 +867,266 @@ def run_loop(
         return 0
     finally:
         safety.publish_emergency_stop()
+
+
+@dataclass(frozen=True)
+class ObservationSnapshot:
+    """Everything the async inference worker needs to build one batch and run
+    predict_action_chunk() -- a plain, picklable-shaped value object so the
+    control thread and the worker thread never share mutable state directly."""
+    image: object
+    state_values: list[float]
+    instruction: str
+    instruction_generation: int
+    observation_timestamp: float
+
+
+def build_inference_fn(
+    *, policy, preprocessor, postprocessor, device, noise_mode: str, noise_seed: int,
+    precision: str, horizon: int, now_fn: Callable[[], float], chunk_generation_counter: list[int],
+) -> Callable[[ObservationSnapshot], Optional[object]]:
+    """Builds the closure InferenceWorker calls on its background thread.
+    Reuses build_live_batch/move_batch_to_device/generate_fixed_noise/
+    inference_context/extract_action_scalars EXACTLY as run_control_step
+    does for a single action -- the only difference is slicing `horizon`
+    timesteps out of the chunk instead of just index 0 (select_first_action
+    is deliberately NOT reused here since it hardcodes index 0).
+    `chunk_generation_counter` is a single-element list used as a simple
+    mutable counter cell (incremented on the worker thread only, since
+    InferenceWorker guarantees at most one inference in flight at a time)."""
+    import torch
+
+    def _infer(observation: ObservationSnapshot):
+        batch = build_live_batch(observation.image, observation.state_values, observation.instruction)
+        gpu_batch = preprocessor(move_batch_to_device(batch, device))
+        noise = None
+        if noise_mode == "fixed":
+            noise = generate_fixed_noise(1, policy.config.chunk_size, policy.config.max_action_dim, device, noise_seed)
+        with torch.no_grad():
+            with inference_context(device, precision):
+                chunk = policy.predict_action_chunk(gpu_batch, noise=noise)
+        raw_actions = []
+        for i in range(horizon):
+            action_i = chunk[:, i, :]
+            if postprocessor is not None:
+                action_i = postprocessor(action_i)
+            raw_actions.append(extract_action_scalars(action_i))
+        chunk_generation_counter[0] += 1
+        return build_action_plan(
+            raw_actions, observation_timestamp=observation.observation_timestamp, created_timestamp=now_fn(),
+            instruction_generation=observation.instruction_generation, chunk_generation=chunk_generation_counter[0],
+            horizon=horizon,
+        )
+
+    return _infer
+
+
+def run_receding_horizon_control_step(
+    *, step_index: int, camera_source, state_source, state_field_order: tuple[str, ...], safety,
+    deadman_enabled: bool, dry_run: bool, worker: InferenceWorker, executor_state: ExecutorState,
+    ema_state: EmaState, instruction_holder: InstructionHolder, last_instruction_generation: int,
+    last_frame, last_state, max_plan_age_s: float, linear_gain: float, angular_gain: float,
+    linear_deadband: float, angular_deadband: float, ema_alpha: float, horizon: int,
+    now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
+) -> tuple[StepLog, object, object, ExecutorState, EmaState, int]:
+    """One receding-horizon control iteration -- Part 2-10/13/14/16. Called
+    only once the compile-warmup/arming state machine (run_control_step) has
+    already reached ARMED; see run_loop_receding_horizon.
+
+    Submits the LATEST observation to the async worker (never queues -- the
+    worker's own single-slot design handles that), pulls whatever plan the
+    worker has completed since the last tick (if any), and asks
+    vla.action_executor.get_next_action() for the next raw [v, omega] --
+    which may be a forced zero with a diagnostic reason (no_plan/plan_stale/
+    buffer_empty), never an invented or looped command. Applies the SAME
+    gain/deadband/EMA pipeline as run_control_step, then hands the result to
+    the EXISTING, unmodified safety wrapper -- deadman/stale-data/finite/
+    clamp all still apply every tick (Part 16), on top of (not instead of)
+    this function's own plan-age check.
+
+    On an instruction change or a released deadman, resets BOTH the executor
+    state and the EMA state (Part 13/14) -- a fresh post-change/post-rearm
+    plan is required before any nonzero motion resumes; the worker is never
+    told to cancel in-flight work, since get_next_action() already refuses
+    to adopt a plan tagged with a superseded instruction generation."""
+    frame = camera_source.read()
+    if frame is not None:
+        last_frame = frame
+        safety.note_camera_received(timestamp=frame.timestamp_s)
+    state = state_source.read()
+    if state is not None:
+        last_state = state
+        safety.note_state_received(timestamp=state.timestamp_s)
+
+    safety.set_deadman(deadman_enabled)
+    wall_timestamp = wall_time_fn()
+
+    instruction, instruction_generation = instruction_holder.get_with_generation()
+    if instruction_generation != last_instruction_generation or not deadman_enabled:
+        executor_state = reset_executor_state()
+        ema_state = reset_ema_state()
+
+    state_values = None
+    if last_frame is not None and last_state is not None and not worker.is_busy():
+        state_values = extract_state_values(last_state.fields, state_field_order)
+        worker.submit_observation(ObservationSnapshot(
+            image=last_frame.image, state_values=state_values, instruction=instruction,
+            instruction_generation=instruction_generation, observation_timestamp=min(last_frame.timestamp_s, last_state.timestamp_s),
+        ))
+    elif last_state is not None:
+        state_values = extract_state_values(last_state.fields, state_field_order)
+
+    new_plan = worker.take_latest_plan()
+    now = now_fn()
+    result, executor_state = get_next_action(
+        executor_state, new_plan=new_plan, now=now, instruction_generation=instruction_generation,
+        max_plan_age_s=max_plan_age_s,
+    )
+
+    processed = apply_action_pipeline(
+        result.v, result.omega, linear_gain=linear_gain, angular_gain=angular_gain,
+        linear_deadband=linear_deadband, angular_deadband=angular_deadband,
+        ema_alpha=ema_alpha, ema_state=ema_state if result.reason is None else EmaState(),
+    )
+    filtered_v, filtered_omega = processed.filtered_v, processed.filtered_omega
+
+    safety_result = safety.publish_emergency_stop() if dry_run else safety.publish_model_output(filtered_v, filtered_omega, now=now)
+    ema_state = EmaState(previous_v=filtered_v, previous_omega=filtered_omega) if (
+        result.reason is None and safety_result.reason == REASON_OK
+    ) else EmaState()
+
+    camera_age_s = (now - last_frame.timestamp_s) if last_frame is not None else None
+    state_age_s = (now - last_state.timestamp_s) if last_state is not None else None
+    observation_to_command_age_s = (
+        now - min(last_frame.timestamp_s, last_state.timestamp_s)
+    ) if (last_frame is not None and last_state is not None) else None
+
+    log = StepLog(
+        step=step_index, timestamp=wall_timestamp, instruction=instruction,
+        raw_v=result.v, raw_omega=result.omega,
+        safe_v=safety_result.linear_velocity, safe_omega=safety_result.angular_velocity,
+        safety_reason=safety_result.reason, inference_latency_ms=None,
+        left_velocity_turns_s=(state_values[0] if state_values else None),
+        right_velocity_turns_s=(state_values[1] if state_values else None),
+        camera_age_s=camera_age_s, state_age_s=state_age_s,
+        observation_to_command_age_s=observation_to_command_age_s, deadman_enabled=deadman_enabled,
+        control_state=CONTROL_STATE_DRY_RUN if dry_run else CONTROL_STATE_ARMED,
+        warmup_good_count=0, warmup_required_count=0,
+        action_execution_mode=ACTION_EXECUTION_MODE_RECEDING_HORIZON,
+        inference_in_flight=worker.is_busy(),
+        chunk_generation=result.chunk_generation, instruction_generation=instruction_generation,
+        chunk_observation_timestamp=result.chunk_observation_timestamp,
+        chunk_created_timestamp=result.chunk_created_timestamp, plan_age_s=result.plan_age_s,
+        action_index=result.action_index, horizon_actions=horizon,
+        buffer_remaining=result.buffer_remaining, buffer_empty=result.buffer_empty,
+        raw_chunk_v=result.v, raw_chunk_omega=result.omega,
+        gained_v=processed.gained_v, gained_omega=processed.gained_omega,
+        deadband_v=processed.deadband_v, deadband_omega=processed.deadband_omega,
+        filtered_v=filtered_v, filtered_omega=filtered_omega,
+    )
+    return log, last_frame, last_state, executor_state, ema_state, instruction_generation
+
+
+def run_loop_receding_horizon(
+    *, camera_source, state_source, policy, preprocessor, postprocessor, device,
+    instruction_holder: InstructionHolder, state_field_order: tuple[str, ...], safety,
+    deadman_source: Optional[Callable[[], bool]], dry_run: bool, noise_mode: str, noise_seed: int,
+    rate_hz: float, max_steps: Optional[int], console_log_interval: int, csv_writer=None,
+    now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
+    sleep_fn: Callable[[float], None] = time.sleep, precision: str = "fp32", compile_enabled: bool = False,
+    warmup_required_count: int = DEFAULT_COMPILE_WARMUP_CALLS,
+    linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
+    angular_deadband: float = 0.0, ema_alpha: float = 1.0,
+    receding_horizon_actions: int = DEFAULT_RECEDING_HORIZON_ACTIONS, max_plan_age_s: float = DEFAULT_MAX_PLAN_AGE_S,
+) -> int:
+    """`--action-execution-mode receding_horizon` loop.
+
+    Reuses run_control_step UNCHANGED for the compile-warmup phase (Part 15:
+    "compile warmup predictions must NOT become executable action chunks" --
+    the warmup chunk from each single-shot run_control_step() call is
+    discarded completely, never handed to the executor). Once
+    run_control_step reports CONTROL_STATE_ARMED, starts the async
+    InferenceWorker and switches every subsequent tick to
+    run_receding_horizon_control_step -- which starts with an EMPTY
+    ExecutorState, so Part 15's "request/accept a fresh post-arm VLA chunk
+    before motion" holds structurally: there is nothing to execute until the
+    worker's first post-arm plan lands.
+
+    If --compile is not set at all, there is no warmup phase to run --
+    control starts directly in receding-horizon mode once the first real
+    camera+state pair exists (run_receding_horizon_control_step's own
+    no_plan handling already forces zero until then)."""
+    step = 0
+    last_frame = None
+    last_state = None
+    warmup_good_count = 0
+    armed = not compile_enabled
+    executor_state = ExecutorState()
+    ema_state = EmaState()
+    instruction_generation_seen = -1
+    worker: Optional[InferenceWorker] = None
+    chunk_generation_counter = [0]
+    period_s = 1.0 / rate_hz
+    try:
+        while max_steps is None or step < max_steps:
+            t_start = now_fn()
+            deadman_enabled = deadman_source() if deadman_source is not None else True
+
+            if not armed:
+                log, last_frame, last_state = run_control_step(
+                    step_index=step, camera_source=camera_source, state_source=state_source,
+                    policy=policy, preprocessor=preprocessor, postprocessor=postprocessor, device=device,
+                    instruction=instruction_holder.get(), state_field_order=state_field_order,
+                    safety=safety, deadman_enabled=deadman_enabled, dry_run=dry_run,
+                    noise_mode=noise_mode, noise_seed=noise_seed, wall_time_fn=wall_time_fn,
+                    last_frame=last_frame, last_state=last_state, now_fn=now_fn, precision=precision,
+                    compile_enabled=compile_enabled, warmup_good_count=warmup_good_count,
+                    warmup_required_count=warmup_required_count,
+                )
+                warmup_good_count = log.warmup_good_count
+                log.action_execution_mode = ACTION_EXECUTION_MODE_RECEDING_HORIZON
+                if log.control_state == CONTROL_STATE_ARMED:
+                    armed = True
+                    worker = InferenceWorker(build_inference_fn(
+                        policy=policy, preprocessor=preprocessor, postprocessor=postprocessor, device=device,
+                        noise_mode=noise_mode, noise_seed=noise_seed, precision=precision,
+                        horizon=receding_horizon_actions, now_fn=now_fn, chunk_generation_counter=chunk_generation_counter,
+                    ))
+                    worker.start()
+                    instruction_generation_seen = instruction_holder.get_with_generation()[1]
+            else:
+                if worker is None:  # compile disabled -- no warmup phase ever ran
+                    worker = InferenceWorker(build_inference_fn(
+                        policy=policy, preprocessor=preprocessor, postprocessor=postprocessor, device=device,
+                        noise_mode=noise_mode, noise_seed=noise_seed, precision=precision,
+                        horizon=receding_horizon_actions, now_fn=now_fn, chunk_generation_counter=chunk_generation_counter,
+                    ))
+                    worker.start()
+                    instruction_generation_seen = instruction_holder.get_with_generation()[1]
+                log, last_frame, last_state, executor_state, ema_state, instruction_generation_seen = run_receding_horizon_control_step(
+                    step_index=step, camera_source=camera_source, state_source=state_source,
+                    state_field_order=state_field_order, safety=safety, deadman_enabled=deadman_enabled,
+                    dry_run=dry_run, worker=worker, executor_state=executor_state, ema_state=ema_state,
+                    instruction_holder=instruction_holder, last_instruction_generation=instruction_generation_seen,
+                    last_frame=last_frame, last_state=last_state, max_plan_age_s=max_plan_age_s,
+                    linear_gain=linear_gain, angular_gain=angular_gain, linear_deadband=linear_deadband,
+                    angular_deadband=angular_deadband, ema_alpha=ema_alpha, horizon=receding_horizon_actions,
+                    now_fn=now_fn, wall_time_fn=wall_time_fn,
+                )
+
+            if csv_writer is not None:
+                write_csv_row(csv_writer, log)
+            if console_log_interval and step % console_log_interval == 0:
+                print(format_console_line(log))
+            step += 1
+            remaining = period_s - (now_fn() - t_start)
+            if remaining > 0:
+                sleep_fn(remaining)
+        return 0
+    finally:
+        safety.publish_emergency_stop()
+        if worker is not None:
+            worker.stop()
 
 
 # =============================================================================
@@ -752,6 +1176,40 @@ def build_arg_parser() -> argparse.ArgumentParser:
                             "before the compile-warmup/arming state machine reaches ARMED. Only used "
                             "when --compile is set. An unhealthy call resets this counter to zero. "
                             "No published command is ever nonzero before ARMED.")
+    parser.add_argument("--action-execution-mode", choices=list(SUPPORTED_ACTION_EXECUTION_MODES),
+                       default=ACTION_EXECUTION_MODE_FIRST_ACTION,
+                       help="first_action (default, preserves prior behavior exactly): execute only "
+                            "action 0 of each predicted chunk, re-observe, re-infer. receding_horizon: "
+                            "consume a short prefix of each chunk at the control rate while a fresh "
+                            "prediction runs concurrently (see src/vla/action_executor.py); SmolVLA "
+                            "remains the sole source of [v, omega] either way.")
+    parser.add_argument("--receding-horizon-actions", type=int, default=DEFAULT_RECEDING_HORIZON_ACTIONS,
+                       help=f"number of actions consumed from each predicted chunk before requiring a "
+                            f"fresh one, only used with --action-execution-mode receding_horizon "
+                            f"(range {MIN_RECEDING_HORIZON_ACTIONS}-{MAX_RECEDING_HORIZON_ACTIONS})")
+    parser.add_argument("--max-plan-age", type=float, default=DEFAULT_MAX_PLAN_AGE_S,
+                       help="seconds; an action chunk older than this (relative to the camera/state "
+                            "observation it was PREDICTED from, not when it is published) is refused "
+                            "and zero is published instead, regardless of how many actions remain in "
+                            "it. Only used with --action-execution-mode receding_horizon. Does not "
+                            "replace --command-timeout's own camera/state watchdog, which stays active.")
+    parser.add_argument("--action-ema-alpha", type=float, default=DEFAULT_ACTION_EMA_ALPHA,
+                       help="0 < alpha <= 1; exponential-moving-average smoothing applied to [v, omega] "
+                            "before the SafetyWrapper. 1.0 (default) is an exact no-op/passthrough.")
+    parser.add_argument("--linear-command-deadband", type=float, default=DEFAULT_LINEAR_COMMAND_DEADBAND,
+                       help="|v| below this is zeroed (never raised to a minimum nonzero value). "
+                            "0.0 (default) is a no-op.")
+    parser.add_argument("--angular-command-deadband", type=float, default=DEFAULT_ANGULAR_COMMAND_DEADBAND,
+                       help="|omega| below this is zeroed (never raised to a minimum nonzero value). "
+                            "0.0 (default) is a no-op.")
+    parser.add_argument("--linear-action-gain", type=float, default=DEFAULT_LINEAR_ACTION_GAIN,
+                       help="multiplies v before the deadband/EMA/SafetyWrapper clamp. 1.0 (default) "
+                            "is a no-op; the SafetyWrapper's --max-linear-velocity clamp still applies "
+                            "after this, unconditionally.")
+    parser.add_argument("--angular-action-gain", type=float, default=DEFAULT_ANGULAR_ACTION_GAIN,
+                       help="multiplies omega before the deadband/EMA/SafetyWrapper clamp. 1.0 "
+                            "(default) is a no-op; the SafetyWrapper's --max-angular-velocity clamp "
+                            "still applies after this, unconditionally.")
     parser.add_argument("--require-deadman", action="store_true")
     parser.add_argument("--deadman-joy-topic", default="/joy")
     parser.add_argument("--deadman-button-index", type=int, default=None,
@@ -856,7 +1314,11 @@ def main() -> int:
         require_deadman=args.require_deadman, max_linear_velocity=args.max_linear_velocity,
         max_angular_velocity=args.max_angular_velocity, command_timeout_s=args.command_timeout,
         dry_run=args.dry_run, precision=args.precision, compile_enabled=args.compile, compile_mode=args.compile_mode,
-        compile_warmup_calls=args.compile_warmup_calls,
+        compile_warmup_calls=args.compile_warmup_calls, action_execution_mode=args.action_execution_mode,
+        receding_horizon_actions=args.receding_horizon_actions, max_plan_age_s=args.max_plan_age,
+        linear_gain=args.linear_action_gain, angular_gain=args.angular_action_gain,
+        linear_deadband=args.linear_command_deadband, angular_deadband=args.angular_command_deadband,
+        ema_alpha=args.action_ema_alpha,
     ))
 
     try:
@@ -934,8 +1396,9 @@ def main() -> int:
 
     print("\nStarting control loop...\n")
     exit_code = 0
+    loop_fn = run_loop_receding_horizon if args.action_execution_mode == ACTION_EXECUTION_MODE_RECEDING_HORIZON else run_loop
     try:
-        exit_code = run_loop(
+        exit_code = loop_fn(
             camera_source=camera_source, state_source=state_source, policy=policy,
             preprocessor=preprocessor, postprocessor=postprocessor, device=device,
             instruction_holder=instruction_holder, state_field_order=tuple(contract.state_fields),
@@ -943,6 +1406,13 @@ def main() -> int:
             noise_mode=args.noise_mode, noise_seed=args.noise_seed, rate_hz=args.rate_hz,
             max_steps=args.max_steps, console_log_interval=args.console_log_interval, csv_writer=csv_writer,
             precision=args.precision, compile_enabled=args.compile, warmup_required_count=args.compile_warmup_calls,
+            linear_gain=args.linear_action_gain, angular_gain=args.angular_action_gain,
+            linear_deadband=args.linear_command_deadband, angular_deadband=args.angular_command_deadband,
+            ema_alpha=args.action_ema_alpha,
+            **(
+                {"receding_horizon_actions": args.receding_horizon_actions, "max_plan_age_s": args.max_plan_age}
+                if args.action_execution_mode == ACTION_EXECUTION_MODE_RECEDING_HORIZON else {}
+            ),
         )
     except KeyboardInterrupt:
         print("\nKeyboardInterrupt -- stopping (zero Twist already published).")

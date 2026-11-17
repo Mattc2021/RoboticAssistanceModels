@@ -1324,3 +1324,122 @@ does not reset the counter or de-arm; the real publish path still
 enforces deadman exactly as before (tested directly). `/cmd_vel_vla`
 remains the only topic either safety method ever touches --
 `evaluate_model_health`/`evaluate_model_output` never publish.
+
+## Receding-horizon action execution (temporal-execution upgrade)
+
+Context: the checkpoint predicts a `chunk_size`=10 action chunk per
+inference call, but the live runner only ever executed action 0
+(`first_action` mode) before re-observing and re-inferring -- on Jetson,
+~320-400ms of compiled FP16 inference to execute ~100ms of motion, 9/10
+predicted actions discarded every call. **SmolVLA remains the sole source
+of `[v, omega]` throughout this change** -- nothing added computes
+steering from bounding boxes, a planner, or hardcoded logic.
+
+**New module, `src/vla/action_executor.py`**, split for testability:
+- Pure decision logic: `ActionPlan`/`ExecutorState`/`get_next_action()` --
+  newest completed plan always wins and resets `action_index` to 0,
+  discarding whatever remained of the previous plan; a plan tagged with a
+  stale instruction generation is never adopted; plan age is measured
+  against the camera/state observation the chunk was PREDICTED from (never
+  against publish time) and is a check SEPARATE from the existing
+  camera/state watchdog, which stays active unmodified; buffer underrun
+  (no fresh plan by the time the horizon is exhausted) returns zero,
+  never loops/restarts/invents a command.
+- `apply_gain`/`apply_deadband`/`apply_ema`/`apply_action_pipeline` --
+  Part 10's fixed order (gain -> deadband -> EMA -> SafetyWrapper),
+  applied to EVERY tick's raw action in BOTH execution modes. All defaults
+  (gain=1.0, deadband=0.0, alpha=1.0) make the pipeline a bit-for-bit
+  no-op, confirmed since `first_action` mode's existing 87-test suite
+  passed unchanged after wiring it in.
+- `InferenceWorker` -- at most one inference in flight on a dedicated
+  background thread; a newer `submit_observation()` call overwrites
+  whatever hasn't been picked up yet (never an unbounded queue); a newly
+  completed plan overwrites the previous unconsumed one. The worker NEVER
+  publishes -- only the control loop may call
+  `safety.publish_model_output()`/`publish_emergency_stop()`.
+  `process_one()` runs the worker synchronously for deterministic tests;
+  `start()`/`stop()` exercise the real thread.
+
+**`scripts/run_rover_vla.py`**: new `--action-execution-mode
+{first_action,receding_horizon}` (default `first_action`, byte-for-byte
+unchanged -- confirmed by the full pre-existing 87-test suite passing
+without modification). `receding_horizon` mode: `run_control_step` (single-
+shot, synchronous) still runs the compile-warmup phase UNCHANGED --
+warmup chunks are discarded entirely, never handed to the executor
+(Part 15's "warmup predictions must NOT become executable action chunks").
+Once `CONTROL_STATE_ARMED`, `run_loop_receding_horizon` starts the async
+`InferenceWorker` and switches to `run_receding_horizon_control_step`,
+which begins with an EMPTY `ExecutorState` -- there is nothing to execute
+until the worker's first post-arm plan lands, satisfying "require a fresh
+post-arm chunk before motion" structurally, not via a special case.
+
+**Deadman and instruction-change invalidation (Part 13/14)**: on an
+instruction change (`InstructionHolder` gained a monotonically increasing
+generation, bumped only on an actual value change) or whenever the
+deadman is released, BOTH `ExecutorState` and `EmaState` are reset -- a
+fresh plan is required before any nonzero motion resumes; `get_next_action`
+independently refuses to adopt a plan tagged with a superseded
+instruction generation even if one arrives late from the worker, so no
+separate in-flight-inference cancellation was needed.
+
+**New CLI flags** (all additive, all default to a no-op):
+`--receding-horizon-actions` (default 3, range 1-5), `--max-plan-age`
+(default 0.5s, separate from but never looser than `--command-timeout`'s
+own watchdog), `--action-ema-alpha` (default 1.0 = no smoothing),
+`--linear-command-deadband`/`--angular-command-deadband` (default 0.0 =
+no-op, never raises a small command to a minimum nonzero value),
+`--linear-action-gain`/`--angular-action-gain` (default 1.0 = no-op;
+applied BEFORE the SafetyWrapper's velocity clamp, which remains the
+final authority either way).
+
+**Logging**: `StepLog`/`CSV_FIELDS` gained
+`action_execution_mode`/`inference_in_flight`/`chunk_generation`/
+`instruction_generation`/`chunk_observation_timestamp`/
+`chunk_created_timestamp`/`plan_age_s`/`action_index`/`horizon_actions`/
+`buffer_remaining`/`buffer_empty`/`raw_chunk_v`/`raw_chunk_omega`/
+`gained_v`/`gained_omega`/`deadband_v`/`deadband_omega`/`filtered_v`/
+`filtered_omega` -- enough to tell apart whether an oscillation
+originated from the model's own chunk, the temporal-execution layer, the
+smoothing stage, or the safety system.
+
+**Tests**: `tests/vla/test_action_executor.py` (31 tests, pure logic +
+synchronous/real-thread `InferenceWorker` coverage) and ~25 new tests in
+`tests/vla/test_run_rover_vla.py` (in-order consumption then underrun,
+new-chunk preemption, plan-age staleness isolated from the real camera
+watchdog, instruction-change invalidation, deadman release/re-engage,
+dry-run always zero, gain/deadband/EMA pipeline logging, CLI defaults/
+validation, and two real-background-thread end-to-end runs of
+`run_loop_receding_horizon`). 1257 fast tests total (up from 1210), zero
+regressions.
+
+**Real bugs found and fixed while writing these tests, worth
+remembering**: (1) several receding-horizon tests built a chunk shorter
+than the worker's `horizon`, so `build_inference_fn`'s `chunk[:, i, :]`
+indexing raised `IndexError` -- silently swallowed by
+`InferenceWorker.process_one()`'s own try/except (by design, so a real
+inference failure never crashes the control loop) -- meaning those tests
+were accidentally asserting "no plan was ever produced" instead of the
+behavior they claimed to test (a real plan going stale, or a real
+instruction-invalidation). Caught by noticing an assertion failed with a
+suspiciously *exact* zero rather than the expected mid-pipeline value, not
+by the test merely passing/failing. (2) The first version of these
+integration tests constructed a BRAND NEW `FakeSafetyNode` on every
+simulated control tick, which is not representative of the real
+`run_loop_receding_horizon` (one long-lived `safety` instance for the
+whole loop) and silently reset the camera/state-timestamp watchdog state
+every tick -- fixed by threading one shared instance across every tick
+within a test, the same functional-threading discipline already used for
+`last_frame`/`last_state`/`ema_state` themselves.
+
+**Not started, deliberately, per instruction**: the optional
+GroundingDINO goal-verification integration ("prepare interfaces only,
+and do not let it delay the primary task") -- no interface, flag, or
+module for it exists yet. This is a clean, separable follow-up, not a
+blocker: DINO would only ever provide a target-visible/goal-reached
+diagnostic signal, never `[v, omega]`.
+
+**Not yet run on real hardware** -- the exact dry-run, wheels-up, and
+first-floor-test commands, and the recommended A/B procedure against
+`first_action`, are in the report delivered with this change; do not
+assume the receding-horizon behavior has been validated on the physical
+rover until those have actually been run.
