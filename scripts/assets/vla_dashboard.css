@@ -1,0 +1,309 @@
+/* Seeing-Eye Rover dashboard -- design tokens + components.
+   Palette/roles follow the project's dataviz skill reference palette:
+   fixed categorical order, status colors reserved for state (never reused
+   as "series N"), text always in ink tokens (never colored by series). */
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --surface-1: #fcfcfb;
+  --page-plane: #f9f9f7;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted: #898781;
+  --gridline: #e1e0d9;
+  --baseline: #c3c2b7;
+  --border: rgba(11, 11, 11, 0.10);
+  --label-on-fill: #ffffff;
+
+  --series-1: #2a78d6; /* blue */
+  --series-2: #eb6834; /* orange */
+  --series-3: #1baf7a; /* aqua */
+  --series-4: #eda100; /* yellow */
+  --series-6: #008300; /* green */
+  --series-7: #6250d6; /* violet */
+  --series-8: #e34948; /* red */
+
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  --shadow: 0 1px 2px rgba(11, 11, 11, 0.04), 0 4px 16px rgba(11, 11, 11, 0.05);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-1: #1a1a19;
+  --page-plane: #0d0d0d;
+  --text-primary: #f0efec;
+  --text-secondary: #c3c2b7;
+  --text-muted: #898781;
+  --gridline: #2c2c2a;
+  --baseline: #383835;
+  --border: rgba(255, 255, 255, 0.10);
+  --label-on-fill: #ffffff;
+
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-6: #0ca30c;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 20px rgba(0, 0, 0, 0.35);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--page-plane);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+#theme-root {
+  min-height: 100vh;
+  background: var(--page-plane);
+  color: var(--text-primary);
+  padding: 20px 28px 48px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+/* ---------- App bar ---------- */
+
+.app-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.app-title {
+  font-size: 22px;
+  font-weight: 600;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+
+.app-subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.theme-toggle {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+}
+.theme-toggle:hover { color: var(--text-primary); border-color: var(--text-muted); }
+
+/* ---------- Section headings ---------- */
+
+.section-heading {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin: 28px 0 12px;
+}
+.section-heading:first-of-type { margin-top: 0; }
+
+/* ---------- Status badges / chips ---------- */
+
+.status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 20px;
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.badge .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted);
+}
+
+/* Status-colored badge variants -- reserved for actual state (connection /
+   safety reason), never reused for plain informational chips. Icon/dot +
+   label together carry meaning; color is never the only signal. */
+.badge-good .dot { background: var(--status-good); }
+.badge-good { color: var(--status-good); border-color: color-mix(in srgb, var(--status-good) 35%, transparent); }
+.badge-warning .dot { background: var(--status-warning); }
+.badge-warning { color: #8a5200; border-color: color-mix(in srgb, var(--status-warning) 45%, transparent); }
+[data-theme="dark"] .badge-warning { color: var(--status-warning); }
+.badge-critical .dot { background: var(--status-critical); }
+.badge-critical { color: var(--status-critical); border-color: color-mix(in srgb, var(--status-critical) 35%, transparent); }
+.badge-neutral .dot { background: var(--text-muted); }
+
+/* ---------- Cards (shared surface for prompt panel / charts) ---------- */
+
+.card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 18px 20px;
+}
+
+/* ---------- Prompt panel ---------- */
+
+.prompt-card { margin-bottom: 8px; }
+
+.prompt-active-row {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+}
+.prompt-active-value {
+  color: var(--text-primary);
+  font-weight: 600;
+  margin-left: 6px;
+}
+
+.prompt-form {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prompt-input {
+  flex: 1 1 320px;
+  min-width: 220px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--page-plane);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: inherit;
+}
+.prompt-input:focus { outline: 2px solid var(--series-1); outline-offset: 1px; }
+
+.prompt-button {
+  padding: 9px 18px;
+  border-radius: 8px;
+  border: none;
+  background: var(--series-1);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+.prompt-button:hover { filter: brightness(1.08); }
+.prompt-button:active { filter: brightness(0.94); }
+
+.prompt-status {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  min-height: 18px;
+}
+.prompt-status.accepted { color: var(--status-good); }
+.prompt-status.rejected { color: var(--status-critical); }
+
+/* ---------- Metric cards (stat tiles) ---------- */
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.metric-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+
+.metric-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.metric-value {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: proportional-nums;
+  white-space: nowrap;
+}
+
+/* ---------- Safety summary ---------- */
+
+.safety-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.safety-summary .count-chip {
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--page-plane);
+  border: 1px solid var(--border);
+}
+.safety-summary .count-chip strong { color: var(--text-primary); font-weight: 600; }
+
+/* ---------- Charts ---------- */
+
+.chart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  gap: 16px;
+}
+
+.chart-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 8px 12px 4px;
+}
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 640px) {
+  #theme-root { padding: 14px 14px 32px; }
+  .app-bar { align-items: flex-start; }
+}

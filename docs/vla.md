@@ -1499,3 +1499,276 @@ action index; (E) a plan's buffered-but-unconsumed actions are fully
 discarded on release and never resurface across many subsequent
 re-engaged ticks, even with no new inference ever completing. 1262 fast
 tests total (up from 1257), zero regressions.
+
+## Remote telemetry/dashboard (TCP/JSONL) + prompt control
+
+Motivated by real wheels-up progress: the physical rover is now driving
+around and locating targets with the receding-horizon deployment above.
+This adds a REMOTE monitoring dashboard on a second computer, connected to
+the Jetson over a plain TCP socket -- no new motion-command path, no
+change to the learned control behavior. `first_action` mode,
+`SafetyWrapper`, `/cmd_vel_vla`, compile-warmup, and all training/model
+code are untouched.
+
+**Files added**: `src/vla/telemetry_socket.py` (protocol + both sides --
+`RoverTelemetryServer` for the Jetson, `RoverTelemetryClient` for the
+dashboard machine, both stdlib-only: `socket`/`threading`/`queue`/`json`),
+`scripts/vla_dashboard.py` (the Dash/Plotly dashboard process),
+`tests/vla/test_telemetry_socket.py` (40 tests), `tests/vla/
+test_vla_dashboard.py` (21 tests). **Files changed**: `scripts/
+run_rover_vla.py` (`--telemetry-server`/`--telemetry-host`/
+`--telemetry-port` flags, `telemetry_server.publish(log)` wired into both
+`run_loop` and `run_loop_receding_horizon` at the same call site as the
+existing CSV/console logging, startup banner, `validate_args`),
+`tests/vla/test_run_rover_vla.py` (+9 tests), `requirements.txt` (+`dash`;
+`plotly` was already present). No training/checkpoint/action-schema/sign/
+deadman/command-timeout/velocity-limit/compile-warmup changes anywhere.
+
+**Non-negotiable constraint, honored structurally, not just by
+convention**: the control loop can never block on the network.
+`RoverTelemetryServer.publish(log)` does ONLY an in-memory dict conversion
+(`step_log_to_dict`, duck-typed off `StepLog`'s own fields -- no second,
+diverging telemetry schema) plus one lock-guarded single-slot overwrite,
+then sets a `threading.Event` and returns -- no `socket.send()`/`recv()`/
+`accept()` of any kind happens on the calling thread, with or without a
+dashboard connected. All real networking (accept loop, per-connection
+writer thread, per-connection reader thread) runs on daemon background
+threads `start()` spins up. Verified directly, not just asserted: a test
+monkeypatches `socket.socket.send`/`sendall` to raise if called and then
+calls `publish()` -- it never touches them; another times 2000 `publish()`
+calls with zero clients ever connected.
+
+**Bounded/latest-value telemetry (Part 2)**: no queue of any kind on the
+server's outbound side -- one dict slot, always overwritten by the newest
+sample, read and cleared by the writer thread on its own schedule. A slow
+or absent dashboard can only ever cause TELEMETRY TO BE DROPPED, never
+memory growth or backpressure on the control loop. The dashboard-side
+rolling history is a `collections.deque` trimmed to `--history-seconds`
+(default 60s) by the telemetry's own `timestamp` field; a test feeds 10,000
+synthetic messages at 1.0s window and confirms the buffer stays under 500
+entries, not ~10,000.
+
+**Protocol (Part 3-4)**: one JSON object per line (`\n`-terminated), never
+pickle. `TELEMETRY_PROTOCOL_VERSION = 1` on every message. `telemetry`
+messages are `step_log_to_dict(log)` (every `StepLog` field, reused -- not
+re-specified) plus server-added envelope fields (`type`, `protocol_version`,
+`session_id`, `message_sequence`, `rover_monotonic_timestamp`). `status`
+heartbeats (every `--heartbeat-interval`, default 1s, or piggybacked on a
+telemetry send) carry `connected`/`active_instruction`/
+`instruction_generation`. A session UUID (Part 19) is generated at server
+construction and stamped on every telemetry message; the client clears its
+rolling history (not merges) the instant it sees a new `session_id`,
+confirmed with a test that two different session IDs in a row leave only
+the second session's entries in history.
+
+**TCP framing (Part 17)**: `split_jsonl_buffer()` is a pure function
+(`bytes -> (list[bytes], bytes)`) used identically by both the server's and
+client's reader loops -- tested directly for a partial message, multiple
+messages in one packet, accumulation across repeated partial calls, and a
+disconnect mid-message leaving a permanently unterminated remainder (never
+raises, never fabricates a line). `parse_message()` is the paired pure
+function for "is this line valid JSON and a JSON object" -- invalid JSON,
+non-object JSON (a bare list/string/number), and empty lines all return
+`None` rather than raising; a real-socket test sends literal garbage bytes
+followed by a valid message on the same connection and confirms the server
+is completely unaffected (the garbage is dropped, the valid message is
+still processed).
+
+**Thread architecture**: server = 1 accept thread (polls `accept()` with a
+timeout so `stop()` can interrupt it cleanly) + per-connection writer/reader
+thread pair (replaced wholesale on a new connection -- "at most one
+dashboard connection" is enforced by `_attach()` detaching whatever was
+there first). `_ClientConnection` owns its own `send()` lock so the writer
+(telemetry/heartbeat) and reader (instruction acks) threads can never
+interleave partial writes on the same socket. Client = 1 connect/reconnect
+thread (owns the live socket, retries every `--reconnect-interval`, default
+1s, on any connect failure or disconnect) + 1 sender thread draining a
+`queue.Queue` of outbound commands (so `send_set_instruction()` only
+enqueues and returns -- a Dash callback never touches the socket directly)
++ a reader loop run inline on the connect thread while connected. All
+threads are daemon threads; `stop()` on either side closes sockets and
+joins background threads with a bounded (2s) timeout -- never waits
+indefinitely.
+
+**Reconnect (Part 16)**: proven with REAL loopback sockets, not mocked --
+one test disconnects a client and connects a second one to the same
+server and confirms telemetry delivery resumes; another stops an entire
+`RoverTelemetryServer` and starts a brand new one on the SAME port while
+the original client keeps running, confirming the client's own reconnect
+loop (not a new client instance) recovers and resumes receiving telemetry.
+A dashboard disconnecting server-side is handled by `_detach_active()` +
+the accept loop simply continuing to listen -- the rover's control loop
+never sees this at all (it only ever calls `publish()`).
+
+**Prompt command (Part 6-7, 12)**: the ONLY recognized message type is
+`set_instruction`; `_handle_message` has no branch for anything else, and
+`_handle_set_instruction` reads exactly one field (`instruction`) off the
+incoming dict -- validated as a string, stripped, rejected if empty or over
+`--max-instruction-length` (default 500), then routed through ONE call:
+`instruction_holder.set(cleaned)` -- the EXISTING `InstructionHolder` from
+`scripts/run_rover_vla.py`, never a second instruction-holding mechanism.
+This reuses `InstructionHolder`'s existing idempotent-generation behavior
+unmodified: a test confirms re-sending the SAME instruction does not bump
+`instruction_generation`, and a real end-to-end test confirms a changed
+instruction does -- which is exactly what the receding-horizon executor
+already keys plan invalidation off of (see the bugfix section above), so a
+remote prompt change invalidates old action plans through the SAME existing
+path a local stdin instruction change does, with zero new invalidation
+logic. Every ack echoes back the caller's `request_id`. A payload with
+extra fields (`v`, `omega`, `deadman`, `max_linear_velocity`, `compile`)
+alongside a valid `instruction` is accepted for the instruction only --
+those other keys are never read by any code path; a dedicated test sends
+exactly such a payload and confirms only the instruction took effect. A
+message of type `set_velocity`/`cmd_vel`/`set_deadman`/
+`set_safety_limits`/`shell` is a complete no-op (tested) -- there is no
+motion-command, deadman-override, safety-limit, or shell-command surface
+anywhere in this protocol, by construction (one message type recognized,
+one field read off it).
+
+**Dashboard layout/charts (Part 11, 13-15)**: `scripts/vla_dashboard.py`
+is deliberately structured so every pure data/figure/CLI function
+(`compute_safety_counts`, the five `build_*_chart` Plotly figure builders,
+`format_connection_badge`/`format_inference_status`, `row_from_telemetry`,
+`build_arg_parser`/`validate_args`) is importable with NO `dash` import at
+module scope -- `dash`'s own imports are deferred into
+`build_layout`/`register_callbacks`/`main()`. Header, six status badges
+(connection/control-state/safety-reason/deadman/action-mode/inference-
+status), a prompt text input + button + status line, 10 metric cards, a
+safety rolling-count line, and 5 Plotly graphs (motion, angular, wheel
+velocities, timing-in-ms, action-chunk-execution with `chunk_generation`
+on its own axis so a preemption is visually obvious) are all driven by one
+`dcc.Interval`-triggered callback that calls `client.get_snapshot()` once
+and fans it out to every Output -- never multiple independent snapshot
+reads that could observe different instants. "Current prompt" is
+deliberately driven ONLY from `telemetry.instruction`/`last_ack` (both
+already-confirmed values), never from the text input's own pending value
+(Part 12's "do not optimistically report success").
+
+**Backpressure / reliable acks (Part 18)**: telemetry is latest-value/
+best-effort (may be dropped under a slow network, by design); instruction
+acks are NOT part of that path -- they are sent directly by the reader
+thread handling the inbound `set_instruction` the instant it's processed,
+over the same TCP connection's own in-order, reliable delivery (no
+separate queue to drop from). The dashboard's outbound queue
+(`send_set_instruction`) is for commands FROM the dashboard, is unbounded
+in practice but only ever receives one entry per button click, and is
+best-effort if nothing is connected at send time (dropped, since there's
+nothing to resume a mid-flight outbound queue onto) -- the UI's displayed
+"accepted" state comes only from a real ack actually received, never from
+having successfully enqueued.
+
+**Shutdown ordering (Part 23)**: `scripts/run_rover_vla.py main()`'s
+`finally` stops the telemetry server AFTER `loop_fn()` returns/raises --
+and `run_loop`/`run_loop_receding_horizon`'s OWN `finally` (which publishes
+the emergency stop) always runs first, strictly inside that call, before
+control ever reaches the telemetry-stop line. `RoverTelemetryServer.stop()`
+joins its accept thread with a bounded 2s timeout -- never waits
+indefinitely for a socket thread, and emergency-stop publication can never
+be delayed by networking shutdown.
+
+**Dependencies**: Jetson (rover side) needs nothing new at all --
+`src/vla/telemetry_socket.py`'s server half is stdlib-only
+(`socket`/`threading`/`queue`/`json`/`uuid`). The dashboard machine needs
+`dash` (newly added to `requirements.txt`) and `plotly` (already present).
+`dash` does not need to be installed on the Jetson -- nothing in the
+rover-side code path imports it.
+
+**Test results**: `tests/vla/test_telemetry_socket.py` (40, including real
+loopback-socket reconnect/backpressure/stale-indicator tests, not just
+mocks) + `tests/vla/test_vla_dashboard.py` (21, including a real `Dash`
+app-construction smoke test and a real end-to-end manual check wiring a
+real `RoverTelemetryServer` + `RoverTelemetryClient` + the real registered
+Dash callback together, confirming a remote `set_instruction` call reaches
+the real `InstructionHolder`) + `tests/vla/test_run_rover_vla.py` (+9: CLI
+defaults/acceptance, port validation, banner content, `telemetry_server
+.publish()` called once per iteration in both loop modes, behavior
+unaffected when `telemetry_server=None`). 1332 fast tests total (up from
+1262), zero regressions; the `dash` install was followed by a full
+`pytest` run per this project's own established gotcha-discipline (prior
+`lerobot[smolvla]` installs have silently broken torch/CSRT before) --
+confirmed clean.
+
+**Example commands**:
+```bash
+# On the Jetson (rover):
+python scripts/run_rover_vla.py \
+    --checkpoint outputs/vla/training/<run>/checkpoint_step_17500 \
+    --instruction "find the red shoe" \
+    --max-linear-velocity 0.3 --max-angular-velocity 0.8 \
+    --require-deadman --deadman-button-index 5 \
+    --telemetry-server --telemetry-host 0.0.0.0 --telemetry-port 8765
+
+# On the remote dashboard machine:
+python scripts/vla_dashboard.py \
+    --rover-host 192.168.1.42 --rover-port 8765 \
+    --dashboard-host 0.0.0.0 --dashboard-port 8050
+
+# Browser: http://localhost:8050
+```
+
+**Not done / explicitly out of scope per instruction**: no image/video
+streaming (Part 25 -- telemetry + prompt control only), no remote-drive
+capability of any kind, no change to how the dashboard's connectivity
+could ever gate rover safety (it never does), and this has not yet been
+exercised against the real Jetson + a real second machine on the same
+network -- only real loopback (127.0.0.1) sockets so far. The exact
+multi-machine wheels-up verification (confirm telemetry/dashboard over an
+actual LAN, confirm a remote prompt change actually redirects the rover)
+is the natural next real-hardware step, not yet run.
+
+### Dashboard visual redesign
+
+Followup, purely cosmetic -- no protocol/schema/callback-wiring changes
+beyond what the new visuals needed. Applied this project's `dataviz`
+skill's method (fixed categorical color order, status colors reserved for
+real state, hairline solid grid/axes, mark specs, always-present legends
+for 2+ series, hover crosshairs) rather than default Plotly styling.
+
+**Real anti-pattern caught and fixed**: the original "Action Chunk
+Execution" chart put `chunk_generation` (an unbounded, session-long
+counter) on a second y-axis against `action_index`/`buffer_remaining`
+(bounded 0..horizon) on the first -- a dual-axis chart, the skill's #1
+flagged anti-pattern (the alignment between two arbitrary scales invents
+a correlation that isn't there). Split into two single-axis charts:
+`build_chunk_generation_chart` (one series, no legend box) and
+`build_action_buffer_chart` (`action_index` + `buffer_remaining`, which
+genuinely do share one 0..horizon scale).
+
+**New**: `scripts/assets/vla_dashboard.css` (design tokens -- light/dark
+surfaces, text-ink roles, a fixed 5-slot categorical order sized to this
+dashboard's needs, status colors -- plus the badge/card/chart-card/
+metric-grid component styles; Dash auto-serves anything under this
+folder, wired explicitly via `assets_folder=` so it works regardless of
+cwd). **Changed**: `scripts/vla_dashboard.py` -- `build_layout` now
+produces an app-bar + status-badge row + prompt card + metric-grid stat
+tiles + safety chips + a chart grid, all under one `#theme-root` div whose
+`data-theme` attribute a toggle button flips (state persisted via
+`dcc.Store(storage_type="local")`); every chart builder takes a `theme`
+argument and returns an explicitly colored `go.Figure` (fixed series hues
+from `THEME_COLORS`, never Plotly's own default cycling palette) so the
+charts actually repaint on toggle, not just the surrounding chrome. Added
+`connection_badge_variant`/`safety_badge_variant` (map state -> one of the
+reserved good/warning/critical/neutral classes -- `deadman_released`/
+`emergency_stop` are deliberately classified `neutral`, not alarming: both
+are ordinary safe states, not problems, so red/amber stays meaningful for
+when something is actually wrong) and `format_metric` (stat-tile value
+formatting -- proportional figures, never `tabular-nums`, which is
+reserved for columns that must align vertically).
+
+**Verified**: 13 new tests (`test_vla_dashboard.py`, 34 total in that
+file) -- both themes repaint every chart's `paper_bgcolor`, no chart
+builder ever sets a second y-axis, series colors come from the fixed
+palette rather than Plotly defaults, gridlines stay solid, the
+single-series chunk-generation chart has no legend while the two-series
+action-buffer chart does. Re-ran the real end-to-end check from the
+telemetry-dashboard session (real `RoverTelemetryServer` +
+`RoverTelemetryClient` + real registered Dash callback) against the new
+28-output poll callback -- still round-trips a remote `set_instruction`
+to the real `InstructionHolder` correctly. Also started the real Dash dev
+server in the background with a synthetic telemetry feed and confirmed
+over plain HTTP (`curl`) that it serves a real 200 response and the new
+CSS asset loads from `/assets/vla_dashboard.css` -- this environment has
+no browser-automation tool that can reach `localhost`, so an actual
+rendered-pixels screenshot was not possible; a human should give it a
+quick look in a real browser before calling the visual pass fully done.
+1345 fast tests total (up from 1332), zero regressions.

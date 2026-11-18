@@ -3,6 +3,7 @@ torchvision
 pillow
 matplotlib
 plotly
+dash
 pyyaml
 pytest
 tensorflow-datasets

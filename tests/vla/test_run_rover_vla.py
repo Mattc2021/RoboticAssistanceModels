@@ -1971,3 +1971,145 @@ def test_run_loop_receding_horizon_dry_run_end_to_end():
     )
     assert code == 0
     assert all(r.reason == "emergency_stop" for r in safety.published)
+
+
+# =============================================================================
+# Telemetry server integration (Part 8/9/22/23 of the live-dashboard task) --
+# a FakeTelemetryServer here, never a real socket: this file's own job is
+# just "run_loop/run_loop_receding_horizon call .publish(log) once per
+# iteration, and never otherwise depend on it." Socket/protocol correctness
+# itself is tests/vla/test_telemetry_socket.py's job.
+# =============================================================================
+
+
+class FakeTelemetryServer:
+    def __init__(self):
+        self.published: list = []
+
+    def publish(self, log) -> None:
+        self.published.append(log)
+
+
+def test_run_loop_publishes_to_telemetry_server_each_step():
+    import torch
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    telemetry = FakeTelemetryServer()
+    code = rrv.run_loop(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 5),
+        state_source=ReplayStateSource(samples=[_state(0.0)] * 5),
+        policy=FakePolicy(), preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+        device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+        state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+        noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=4, console_log_interval=0,
+        now_fn=lambda: 0.0, sleep_fn=lambda s: None, telemetry_server=telemetry,
+    )
+    assert code == 0
+    assert len(telemetry.published) == 4
+    assert all(isinstance(log, rrv.StepLog) for log in telemetry.published)
+
+
+def test_run_loop_with_no_telemetry_server_is_unaffected():
+    """telemetry_server defaults to None -- this is the existing behavior
+    this feature must preserve byte-for-byte when the flag is not used."""
+    import torch
+
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    code = rrv.run_loop(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 5),
+        state_source=ReplayStateSource(samples=[_state(0.0)] * 5),
+        policy=FakePolicy(), preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+        device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+        state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+        noise_mode="fixed", noise_seed=42, rate_hz=1000.0, max_steps=3, console_log_interval=0,
+        now_fn=lambda: 0.0, sleep_fn=lambda s: None,
+    )
+    assert code == 0
+    assert safety.published[-1].reason == "emergency_stop"
+
+
+def test_run_loop_receding_horizon_publishes_to_telemetry_server_each_step():
+    import torch
+
+    policy = FakePolicy(chunk_fn=_chunk_fn_for([(0.1, 0.1), (0.1, 0.1), (0.1, 0.1)]))
+    safety = FakeSafetyNode(SAFETY_CONFIG)
+    telemetry = FakeTelemetryServer()
+    code = rrv.run_loop_receding_horizon(
+        camera_source=ReplayCameraSource(name="front_left", frames=[_frame(0.0)] * 50),
+        state_source=ReplayStateSource(samples=[_state(0.0)] * 50),
+        policy=policy, preprocessor=identity_preprocessor, postprocessor=identity_postprocessor,
+        device=torch.device("cpu"), instruction_holder=rrv.InstructionHolder("go"),
+        state_field_order=STATE_ORDER, safety=safety, deadman_source=None, dry_run=False,
+        noise_mode="fixed", noise_seed=42, rate_hz=20.0, max_steps=6, console_log_interval=0,
+        receding_horizon_actions=3, max_plan_age_s=2.0, telemetry_server=telemetry,
+    )
+    assert code == 0
+    assert len(telemetry.published) == 6
+
+
+def test_cli_telemetry_flags_default_disabled():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+    ])
+    assert args.telemetry_server is False
+    assert args.telemetry_host == rrv.DEFAULT_TELEMETRY_HOST
+    assert args.telemetry_port == rrv.DEFAULT_TELEMETRY_PORT
+
+
+def test_cli_telemetry_flags_accepted():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+        "--telemetry-server", "--telemetry-host", "0.0.0.0", "--telemetry-port", "9999",
+    ])
+    assert args.telemetry_server is True
+    assert args.telemetry_host == "0.0.0.0"
+    assert args.telemetry_port == 9999
+
+
+def test_validate_args_rejects_out_of_range_telemetry_port_only_when_enabled():
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+        "--telemetry-port", "0",
+    ])
+    assert rrv.validate_args(args) == []  # telemetry disabled -- an unused bad port is not an error
+
+    args, _ = rrv.parse_args([
+        "--checkpoint", "x", "--instruction", "go",
+        "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8",
+        "--telemetry-server", "--telemetry-port", "0",
+    ])
+    assert any("telemetry-port" in e for e in rrv.validate_args(args))
+
+
+def test_build_startup_banner_reports_telemetry_disabled_by_default():
+    banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cpu", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera", state_fields=STATE_ORDER, instruction="go", require_deadman=False,
+        max_linear_velocity=0.3, max_angular_velocity=0.8, command_timeout_s=0.5, dry_run=False,
+    )
+    assert "dashboard server: disabled" in banner
+
+
+def test_build_startup_banner_reports_telemetry_enabled_with_host_port():
+    banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cpu", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera", state_fields=STATE_ORDER, instruction="go", require_deadman=False,
+        max_linear_velocity=0.3, max_angular_velocity=0.8, command_timeout_s=0.5, dry_run=False,
+        telemetry_enabled=True, telemetry_host="0.0.0.0", telemetry_port=8765,
+    )
+    assert "dashboard server: listening on 0.0.0.0:8765" in banner
+    assert "WARNING" in banner  # 0.0.0.0 is explicitly called out, never a silent wide-open bind
+
+
+def test_build_startup_banner_no_warning_for_localhost_telemetry():
+    banner = rrv.build_startup_banner(
+        checkpoint="ckpt", device_name="cpu", chunk_size=10, n_action_steps=10, num_steps=10,
+        camera_topic="/camera", state_fields=STATE_ORDER, instruction="go", require_deadman=False,
+        max_linear_velocity=0.3, max_angular_velocity=0.8, command_timeout_s=0.5, dry_run=False,
+        telemetry_enabled=True, telemetry_host="127.0.0.1", telemetry_port=8765,
+    )
+    assert "dashboard server: listening on 127.0.0.1:8765" in banner
+    assert "WARNING" not in banner

@@ -147,12 +147,15 @@ from vla.policy import reload_policy_for_inference  # noqa: E402
 from vla.recipe import DEFAULT_RECIPE_PATH, TrainingRecipe, load_training_recipe  # noqa: E402
 from vla.teleop.config import load_teleop_config  # noqa: E402
 from vla.teleop.ros2_sources import JoyMapping, joy_to_fields  # noqa: E402
+from vla.telemetry_socket import RoverTelemetryServer  # noqa: E402
 
 DEFAULT_CAMERA_TOPIC = "/camera/left/image_raw"
 DEFAULT_TELEOP_CONFIG = ROOT / "configs" / "teleop_collection.ros2_rover.yaml"
 DEADMAN_THRESHOLD_DEFAULT = 0.5
 CMD_VEL_VLA_TOPIC = "/cmd_vel_vla"
 DEFAULT_COMPILE_WARMUP_CALLS = 5
+DEFAULT_TELEMETRY_HOST = "127.0.0.1"
+DEFAULT_TELEMETRY_PORT = 8765
 
 # Compile-warmup/arming state machine (STARTING -> WAITING_FOR_INPUTS -> COMPILING/
 # WARMING_UP -> READY -> ARMED). "waiting_for_inputs"/"compile_warmup"/"armed"/"dry_run"
@@ -212,6 +215,8 @@ def validate_args(args: argparse.Namespace) -> list[str]:
         errors.append(f"--linear-command-deadband must be >= 0, got {args.linear_command_deadband}")
     if args.angular_command_deadband < 0.0:
         errors.append(f"--angular-command-deadband must be >= 0, got {args.angular_command_deadband}")
+    if args.telemetry_server and not (1 <= args.telemetry_port <= 65535):
+        errors.append(f"--telemetry-port must be between 1 and 65535, got {args.telemetry_port}")
     return errors
 
 
@@ -657,6 +662,8 @@ def build_startup_banner(
     receding_horizon_actions: int = DEFAULT_RECEDING_HORIZON_ACTIONS, max_plan_age_s: float = DEFAULT_MAX_PLAN_AGE_S,
     linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
     angular_deadband: float = 0.0, ema_alpha: float = 1.0,
+    telemetry_enabled: bool = False, telemetry_host: str = DEFAULT_TELEMETRY_HOST,
+    telemetry_port: int = DEFAULT_TELEMETRY_PORT,
 ) -> str:
     is_receding_horizon = action_execution_mode == ACTION_EXECUTION_MODE_RECEDING_HORIZON
     lines = [
@@ -691,6 +698,11 @@ def build_startup_banner(
         f"  max v: {max_linear_velocity}",
         f"  max omega: {max_angular_velocity}",
         f"  timeout: {command_timeout_s}",
+        "",
+        "TELEMETRY",
+        f"  dashboard server: {'listening on ' + telemetry_host + ':' + str(telemetry_port) if telemetry_enabled else 'disabled'}",
+        *([f"  WARNING: bound to all interfaces (0.0.0.0) -- reachable from any host on the network"]
+          if telemetry_enabled and telemetry_host == "0.0.0.0" else []),
     ]
     if dry_run:
         lines += ["", "DRY RUN -- MODEL OUTPUT WILL NOT COMMAND MOTION"]
@@ -807,11 +819,18 @@ def run_loop(
     warmup_required_count: int = DEFAULT_COMPILE_WARMUP_CALLS,
     linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
     angular_deadband: float = 0.0, ema_alpha: float = 1.0,
+    telemetry_server: Optional[RoverTelemetryServer] = None,
 ) -> int:
     """Runs control iterations until max_steps (or forever) or an
     exception/KeyboardInterrupt. Part 13: the `finally` block unconditionally
     publishes an emergency stop on EVERY exit path -- normal completion,
     Ctrl-C, or any exception -- independent of why the loop ended.
+
+    `telemetry_server`, when provided, has `.publish(log)` called once per
+    iteration in the same place as the existing CSV/console logging --
+    `publish()` is a pure in-memory latest-value update (see
+    vla.telemetry_socket.RoverTelemetryServer), so this can never block or
+    slow the control loop, with or without a dashboard actually connected.
 
     `now_fn` (default `time.monotonic`) drives both the rate-limiting sleep
     below AND is passed straight through to run_control_step, where it is
@@ -860,6 +879,8 @@ def run_loop(
             )
             if csv_writer is not None:
                 write_csv_row(csv_writer, log)
+            if telemetry_server is not None:
+                telemetry_server.publish(log)
             if console_log_interval and step % console_log_interval == 0:
                 print(format_console_line(log))
             step += 1
@@ -1076,8 +1097,13 @@ def run_loop_receding_horizon(
     linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
     angular_deadband: float = 0.0, ema_alpha: float = 1.0,
     receding_horizon_actions: int = DEFAULT_RECEDING_HORIZON_ACTIONS, max_plan_age_s: float = DEFAULT_MAX_PLAN_AGE_S,
+    telemetry_server: Optional[RoverTelemetryServer] = None,
 ) -> int:
     """`--action-execution-mode receding_horizon` loop.
+
+    `telemetry_server`, when provided, is published to exactly like
+    `run_loop` above -- same non-blocking in-memory contract, same logging
+    call site.
 
     Reuses run_control_step UNCHANGED for the compile-warmup phase (Part 15:
     "compile warmup predictions must NOT become executable action chunks" --
@@ -1155,6 +1181,8 @@ def run_loop_receding_horizon(
 
             if csv_writer is not None:
                 write_csv_row(csv_writer, log)
+            if telemetry_server is not None:
+                telemetry_server.publish(log)
             if console_log_interval and step % console_log_interval == 0:
                 print(format_console_line(log))
             step += 1
@@ -1270,6 +1298,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--disable-stdin-instruction", action="store_true",
                        help="disable the background stdin reader that lets an operator retype the "
                             "instruction at runtime -- use for automated/non-interactive runs")
+    parser.add_argument("--telemetry-server", action="store_true",
+                       help="Start a background TCP/JSONL telemetry server (src/vla/telemetry_socket.py) "
+                            "for a remote dashboard (scripts/vla_dashboard.py). Purely observational plus "
+                            "one remote command (set_instruction, routed through the existing "
+                            "InstructionHolder.set() -- never a new motion-command path); a disconnected "
+                            "or absent dashboard has zero effect on the control loop, by construction.")
+    parser.add_argument("--telemetry-host", default=DEFAULT_TELEMETRY_HOST,
+                       help=f"default {DEFAULT_TELEMETRY_HOST} (localhost only). Use 0.0.0.0 to accept "
+                            "connections from another machine on the network -- never the silent default, "
+                            "since that means ANY host that can reach this port can send set_instruction.")
+    parser.add_argument("--telemetry-port", type=int, default=DEFAULT_TELEMETRY_PORT)
     return parser
 
 
@@ -1358,6 +1397,8 @@ def main() -> int:
         linear_gain=args.linear_action_gain, angular_gain=args.angular_action_gain,
         linear_deadband=args.linear_command_deadband, angular_deadband=args.angular_command_deadband,
         ema_alpha=args.action_ema_alpha,
+        telemetry_enabled=args.telemetry_server, telemetry_host=args.telemetry_host,
+        telemetry_port=args.telemetry_port,
     ))
 
     try:
@@ -1429,6 +1470,25 @@ def main() -> int:
         updater.start()
         print("\n(Type a new instruction and press Enter to change the active command; Ctrl-C to stop.)")
 
+    # Created AFTER instruction_holder exists (Part 8 requirement 1) -- the telemetry server's
+    # ONLY remote command routes directly into this same InstructionHolder.set(), never a second
+    # instruction-holding path. Purely additive: with --telemetry-server unset, telemetry_server
+    # stays None and every loop_fn call below behaves byte-for-byte as it did before this feature.
+    telemetry_server: Optional[RoverTelemetryServer] = None
+    if args.telemetry_server:
+        telemetry_server = RoverTelemetryServer(
+            host=args.telemetry_host, port=args.telemetry_port, instruction_holder=instruction_holder,
+        )
+        try:
+            telemetry_server.start()
+        except OSError as exc:
+            print(f"Failed to start telemetry server on {args.telemetry_host}:{args.telemetry_port}: {exc}")
+            if updater is not None:
+                updater.stop()
+            bridge.shutdown()
+            return 1
+        print(f"\nTelemetry server listening on {args.telemetry_host}:{telemetry_server.port}")
+
     csv_file, csv_writer = (None, None)
     if args.log_csv:
         csv_file, csv_writer = open_csv_logger(args.log_csv)
@@ -1447,7 +1507,7 @@ def main() -> int:
             precision=args.precision, compile_enabled=args.compile, warmup_required_count=args.compile_warmup_calls,
             linear_gain=args.linear_action_gain, angular_gain=args.angular_action_gain,
             linear_deadband=args.linear_command_deadband, angular_deadband=args.angular_command_deadband,
-            ema_alpha=args.action_ema_alpha,
+            ema_alpha=args.action_ema_alpha, telemetry_server=telemetry_server,
             **(
                 {"receding_horizon_actions": args.receding_horizon_actions, "max_plan_age_s": args.max_plan_age}
                 if args.action_execution_mode == ACTION_EXECUTION_MODE_RECEDING_HORIZON else {}
@@ -1460,8 +1520,14 @@ def main() -> int:
         print(f"\nRunner failed: {exc} (zero Twist already published).")
         exit_code = 1
     finally:
+        # Ordering (Part 23): by the time we get here, run_loop's own `finally` has already
+        # unconditionally published the emergency stop -- networking shutdown below can never
+        # delay that. telemetry_server.stop() joins its accept thread with a bounded (2s)
+        # timeout, never waiting indefinitely for a socket thread.
         if updater is not None:
             updater.stop()
+        if telemetry_server is not None:
+            telemetry_server.stop()
         if csv_file is not None:
             csv_file.close()
         bridge.shutdown()
