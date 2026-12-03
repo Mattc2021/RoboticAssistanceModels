@@ -1,6 +1,6 @@
 """Candidate semantic-consistency filtering and sub-region suppression.
 
-Addresses the single highest-leverage regression cause found in the Day 3.5
+Addresses the single highest-leverage regression cause found in the reranker v1
 full-split benchmark: the spatial reranker would reorder *any* candidate
 Grounding DINO returned, including off-category false positives (a dog,
 when asked for "the goat on the right"), purely because it was positioned

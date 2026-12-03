@@ -1,4 +1,4 @@
-"""Day 6.0 VLA smoke-test CLI.
+"""VLA stack smoke-test CLI.
 
     python scripts/vla_smoke_test.py --preflight
     python scripts/vla_smoke_test.py --run

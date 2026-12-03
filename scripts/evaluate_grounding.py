@@ -1,14 +1,14 @@
 #!/usr/bin/env python
 """Evaluate a pretrained grounding model over a RefCOCO split.
 
-Example (Day 2, zero-shot baseline):
+Example (zero-shot baseline):
     python scripts/evaluate_grounding.py --dataset refcoco --split val --limit 100
 
-Example (Day 3, spatial/ordinal reranker vs. that same baseline):
+Example (spatial/ordinal reranker v1 vs. that same baseline):
     python scripts/evaluate_grounding.py --dataset refcoco --split val --reranker spatial \\
         --same-samples-from outputs/grounding/refcoco_val_n100_20260909_213002/predictions.csv
 
-Example (Day 3.75, v2 reranker vs. the full-split Day 3.5 run):
+Example (reranker v2 vs. a full-split reranker v1 run):
     python scripts/evaluate_grounding.py --dataset refcoco --split val --reranker spatial_v2 \\
         --compare-with-run outputs/grounding/refcoco_val_full_spatial_reranker_20260911_021347
 """
@@ -148,7 +148,7 @@ def parse_args() -> argparse.Namespace:
         help="A prior run's predictions.csv; re-evaluate exactly its (image_id, expression) rows",
     )
 
-    # Day 3.75 (--reranker spatial_v2) only:
+    # --reranker spatial_v2 only:
     parser.add_argument("--min-override-margin", type=float, default=None, help="Overrides --reranker-config")
     parser.add_argument("--ordinal-reranking-enabled", action=argparse.BooleanOptionalAction, default=None, help="Overrides --reranker-config; off by default")
     parser.add_argument("--center-mode", choices=["cluster_2d", "horizontal_cluster"], default=None, help="Overrides --reranker-config")
@@ -220,9 +220,8 @@ def load_samples_from_predictions_csv(path: Path, dataset: str, split: str) -> l
     """Reconstruct the exact sample set from a prior run's predictions.csv.
 
     Matches on (image_id, expression), which uniquely identifies a RefCOCO
-    ref+sentence pair within one dataset/split -- this is how the Day 3
-    reranker is evaluated on identically the same examples as the Day 2
-    baseline it's being compared against.
+    ref+sentence pair within one dataset/split -- this is how a reranker
+    is evaluated on exactly the same examples as the zero-shot baseline it's being compared against.
     """
     wanted = []
     with path.open(encoding="utf-8") as f:

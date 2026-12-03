@@ -154,7 +154,7 @@ def test_benchmark_runs_fp16_with_torch_compile_on_real_jetson_hardware(tmp_path
     gated by the jetson_hardware marker exactly like the rest of this file, and
     skips cleanly (rather than failing) without tegrastats/CUDA/a local checkpoint,
     same honest-skip convention as the two tests above. This is the manually
-    runnable compiled-benchmark path (Part 14) -- compiled Jetson execution is
+    runnable compiled-benchmark path -- compiled Jetson execution is
     never exercised under a default `pytest` invocation."""
     sys.path.insert(0, str(ROOT / "src"))
     from vla.benchmark import TegrastatsNotFoundError, require_tegrastats_binary

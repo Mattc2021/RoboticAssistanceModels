@@ -86,7 +86,7 @@ def test_unsupported_expression_falls_back_to_detector_ranking():
 
 def test_spatial_rerank_promotes_correct_side_over_higher_confidence():
     # Two candidates; the right-hand one is correct for "right woman" but
-    # has lower detector confidence -- this is the Day 2 motorcycle case.
+    # has lower detector confidence -- the baseline's motorcycle failure case.
     left_high_conf = pred((0.0, 0.0, 10.0, 10.0), 0.9)
     right_low_conf = pred((180.0, 0.0, 190.0, 10.0), 0.41)
     reranked, result = rerank(

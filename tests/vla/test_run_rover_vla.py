@@ -332,7 +332,7 @@ def test_build_startup_banner_prints_precision():
 
 
 # =============================================================================
-# torch.compile CLI (Part 9/10) + validate_args rejection without --dry-run
+# torch.compile CLI + validate_args rejection without --dry-run
 # =============================================================================
 
 
@@ -361,7 +361,7 @@ def test_compile_mode_cli_defaults_to_reduce_overhead():
 
 
 def test_validate_args_rejects_compile_non_dry_run_without_require_deadman():
-    # Part 5/7: --compile + non-dry-run + no --require-deadman must be rejected --
+    # --compile + non-dry-run + no --require-deadman must be rejected --
     # compiled live motion is never allowed without a deadman gate.
     args, _ = rrv.parse_args([
         "--checkpoint", "x", "--instruction", "go",
@@ -373,7 +373,7 @@ def test_validate_args_rejects_compile_non_dry_run_without_require_deadman():
 
 def test_validate_args_allows_compile_with_dry_run():
     # --compile + --dry-run is always allowed, with or without deadman -- warmup runs
-    # under permanently forced-zero output (Part 6).
+    # under permanently forced-zero output.
     args, _ = rrv.parse_args([
         "--checkpoint", "x", "--instruction", "go",
         "--max-linear-velocity", "0.3", "--max-angular-velocity", "0.8", "--compile", "--dry-run",
@@ -382,7 +382,7 @@ def test_validate_args_allows_compile_with_dry_run():
 
 
 def test_validate_args_allows_compile_non_dry_run_with_require_deadman():
-    # Part 7: --compile + non-dry-run + --require-deadman (+ a configured button index) is
+    # --compile + non-dry-run + --require-deadman (+ a configured button index) is
     # the one allowed non-dry-run compiled configuration.
     args, _ = rrv.parse_args([
         "--checkpoint", "x", "--instruction", "go",
@@ -457,7 +457,7 @@ def test_build_startup_banner_prints_compile_warmup_calls_only_when_enabled():
 
 
 # =============================================================================
-# Compile-warmup/arming state machine (Part 1-13 of the compile-warmup task).
+# Compile-warmup/arming state machine.
 # None of these require CUDA/torch.compile/ROS2 -- they exercise
 # run_control_step's pure state-machine logic directly via _run_step(),
 # reusing FakeSafetyNode's real vla.deployment decision functions exactly
@@ -466,7 +466,7 @@ def test_build_startup_banner_prints_compile_warmup_calls_only_when_enabled():
 
 
 def test_compiled_dry_run_always_zero_regardless_of_warmup_progress():
-    # Required test 1. Part 6: compiled dry-run must publish zero forever, even once
+    # Compiled dry-run must publish zero forever, even once
     # warmup_good_count would otherwise be enough to arm.
     for wgc in (0, 2, rrv.DEFAULT_COMPILE_WARMUP_CALLS, rrv.DEFAULT_COMPILE_WARMUP_CALLS + 3):
         log, _, _ = _run_step(compile_enabled=True, dry_run=True, warmup_good_count=wgc)
@@ -601,7 +601,7 @@ def test_waiting_for_inputs_control_state_before_first_observation():
 
 
 def test_warmup_health_ignores_deadman_state_when_otherwise_healthy():
-    # Required tests 1/2: deadman state must NOT affect whether a warmup call is
+    # Deadman state must NOT affect whether a warmup call is
     # healthy -- the real bug being fixed here (a released deadman was previously
     # incorrectly resetting the warmup counter).
     for deadman in (True, False):
@@ -1080,7 +1080,7 @@ def test_step_log_timestamp_is_wall_clock_not_monotonic():
 
 
 def test_dry_run_still_logs_raw_prediction_and_forces_zero_under_monotonic_clock():
-    # Part 15/Part 6 item 6: dry-run behavior must be unchanged by the clock-domain fix.
+    # Dry-run must still log the raw prediction and publish zero under the monotonic clock.
     def huge_chunk(batch, noise):
         import torch
 
@@ -1287,8 +1287,7 @@ def test_run_loop_emergency_stop_on_exception_with_slow_fake_policy():
 
 
 # =============================================================================
-# Receding-horizon action execution (Part 1-20 of the temporal-execution
-# task). SmolVLA remains the sole source of [v, omega] throughout -- nothing
+# Receding-horizon action execution. SmolVLA remains the sole source of [v, omega] throughout -- nothing
 # here computes steering; these tests only exercise sequencing, staleness,
 # instruction/deadman invalidation, and the gain/deadband/EMA pipeline.
 #
@@ -1556,7 +1555,7 @@ def test_receding_horizon_deadman_release_clears_execution_state():
 # Deadman re-arm bugfix: a plan adopted/completed around a release must never
 # become executable, even if the underlying inference call started before
 # release and only finishes during release or after re-engagement. See
-# docs/vla.md's "Bugfix: receding-horizon deadman re-arm semantics" section.
+# docs/vla.md's "receding-horizon deadman re-arm semantics" section.
 # =============================================================================
 
 
@@ -1974,7 +1973,7 @@ def test_run_loop_receding_horizon_dry_run_end_to_end():
 
 
 # =============================================================================
-# Telemetry server integration (Part 8/9/22/23 of the live-dashboard task) --
+# Telemetry server integration --
 # a FakeTelemetryServer here, never a real socket: this file's own job is
 # just "run_loop/run_loop_receding_horizon call .publish(log) once per
 # iteration, and never otherwise depend on it." Socket/protocol correctness
@@ -2010,8 +2009,8 @@ def test_run_loop_publishes_to_telemetry_server_each_step():
 
 
 def test_run_loop_with_no_telemetry_server_is_unaffected():
-    """telemetry_server defaults to None -- this is the existing behavior
-    this feature must preserve byte-for-byte when the flag is not used."""
+    """telemetry_server defaults to None -- the loop must behave exactly the
+    same when the flag is not used."""
     import torch
 
     safety = FakeSafetyNode(SAFETY_CONFIG)

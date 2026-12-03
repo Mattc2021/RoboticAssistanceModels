@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Compute Day 4.75 tracking metrics from a live_grounding.py session directory.
+"""Compute tracking metrics from a live_grounding.py session directory.
 
 Reads frames.csv (per-frame state), events.csv (state transitions/identity
 switches), and failures.csv (manual ok/fail judgments, if any) from a
@@ -95,7 +95,7 @@ def summarize(frames: list[dict], events: list[dict], failures: list[dict]) -> d
     dino_latencies = [float(r["dino_latency_ms"]) for r in dino_rows]
     all_tracker_latencies = [float(r["tracker_latency_ms"]) for r in frames if float(r["tracker_latency_ms"] or 0) > 0]
 
-    # --- Manual judgments (failures.csv) -- same convention as Day 4 --------
+    # --- Manual judgments (failures.csv) -- same convention as session_log.csv
     successes = [r for r in failures if r["outcome"] == "SUCCESS"]
     judged_failures = [r for r in failures if r["outcome"] == "FAILURE"]
     wrong_instance = [r for r in judged_failures if r["failure_type"] == "WRONG_INSTANCE"]

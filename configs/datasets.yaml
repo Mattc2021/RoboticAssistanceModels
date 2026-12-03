@@ -4,17 +4,13 @@
 # docs/datasets.md for the human-readable rationale behind each entry (why
 # it exists, what it's for, what it's NOT for).
 #
-# Status values: PLANNED, DOWNLOADING, AVAILABLE, VALIDATED, IN_USE, DEPRECATED,
-# plus COLLECTING (an intentional addition to the base 6: for datasets built
-# incrementally from our own live sessions rather than downloaded/generated
-# in one shot -- PLANNED would understate real progress already made,
-# DOWNLOADING doesn't fit semantically).
+# Status values (src/data/registry.py:VALID_STATUSES): PLANNED, DOWNLOADING,
+# AVAILABLE, VALIDATED, IN_USE, COLLECTING (built incrementally from our own
+# sessions), DEPRECATED. Only scripts/validate_data.py should set VALIDATED.
 #
-# `local_path` reflects what is *actually on disk in this repo* where
-# known -- not the aspirational layout. Where the real on-disk layout
-# differs from a "clean" future layout, that's called out in `notes`
-# rather than silently renamed (renaming would break the tested Day 1
-# loader in src/data/refcoco.py).
+# `local_path` is the real on-disk location, not an idealized layout. Where
+# the two differ, `notes` says so; paths are not renamed because
+# src/data/refcoco.py depends on the refer-toolkit layout.
 
 datasets:
   - name: RefCOCO
@@ -22,32 +18,33 @@ datasets:
     source: https://github.com/lichengunc/refer (unc partition)
     status: IN_USE
     license: "Derived from COCO 2014 (CC BY 4.0 annotations); images retain their original Flickr licenses"
-    download_method: manual (see README "Dataset setup"); parsed by src/data/refcoco.py
+    download_method: manual (see datasets/raw/README.md); parsed by src/data/refcoco.py
     local_path: datasets/raw/refcoco/refcoco/{instances.json, refs(unc).p}
     tasks: [referring_expression_comprehension, spatial_language_evaluation, candidate_ranking_evaluation]
     modalities: [rgb_image, natural_language, bounding_box]
     annotations: bounding boxes + referring expressions (train/val/testA/testB)
     expected_size: "~50k referring expressions, ~19,994 images"
-    used_for: [grounding_dino_evaluation, reranker_development_day3, reranker_v2_development_day3_75]
-    project_phase: "Day 1-3.75"
+    used_for: [grounding_dino_evaluation, spatial_reranker_development, spatial_reranker_v2_development]
+    project_phase: "grounding baseline and rerankers (complete)"
     notes: >
       Loaded via the raw refer-toolkit format directly (not TFDS's ref_coco
       builder -- that requires pycocotools to decode masks we don't use).
-      This is the dataset all Day 2/3/3.5/3.75 benchmark numbers are from.
+      All grounding benchmark numbers (baseline, reranker v1/v2) come from
+      this dataset's val split.
 
   - name: RefCOCO+
     type: referring_expression_grounding
     source: https://github.com/lichengunc/refer (unc partition)
     status: IN_USE
     license: "Derived from COCO 2014 (CC BY 4.0 annotations); images retain their original Flickr licenses"
-    download_method: manual (see README "Dataset setup"); parsed by src/data/refcoco.py
+    download_method: manual (see datasets/raw/README.md); parsed by src/data/refcoco.py
     local_path: datasets/raw/refcoco/refcoco+/{instances.json, refs(unc).p}
     tasks: [referring_expression_comprehension, appearance_language_evaluation]
     modalities: [rgb_image, natural_language, bounding_box]
     annotations: bounding boxes + referring expressions (train/val/testA/testB)
     expected_size: "~49.8k referring expressions"
-    used_for: [grounding_dino_evaluation_day2]
-    project_phase: "Day 2 (100-sample run); full-split run not yet done"
+    used_for: [grounding_dino_evaluation]
+    project_phase: "zero-shot baseline, 100-sample run only; no full-split run"
     notes: >
       Spatial-location words are intentionally restricted in this dataset's
       collection protocol, so it stresses appearance/attribute language
@@ -61,19 +58,19 @@ datasets:
     source: https://github.com/lichengunc/refer (umd partition)
     status: IN_USE
     license: "Derived from COCO 2014 (CC BY 4.0 annotations); images retain their original Flickr licenses"
-    download_method: manual (see README "Dataset setup"); parsed by src/data/refcoco.py
+    download_method: manual (see datasets/raw/README.md); parsed by src/data/refcoco.py
     local_path: datasets/raw/refcoco/refcocog/{instances.json, refs(umd).p}
     tasks: [referring_expression_comprehension, long_expression_evaluation]
     modalities: [rgb_image, natural_language, bounding_box]
     annotations: bounding boxes + longer, richer referring expressions (train/val/test)
     expected_size: "~49.8k referring expressions"
-    used_for: [grounding_dino_evaluation_day2]
-    project_phase: "Day 2 (100-sample run); full-split run not yet done"
+    used_for: [grounding_dino_evaluation]
+    project_phase: "zero-shot baseline, 100-sample run only; no full-split run"
     notes: >
       Longer, more natural expressions than RefCOCO/RefCOCO+ (e.g. "the man
       wearing the dark shirt standing beside the table") -- closest of the
       three to realistic user commands. Scored highest of the three in the
-      Day 2 zero-shot baseline (Recall@0.5 0.61 vs. 0.47/0.52).
+      zero-shot baseline (Recall@0.5 0.61 vs. 0.47/0.52).
 
   - name: Custom Rover Grounding Dataset
     type: custom_referring_expression_grounding
@@ -89,24 +86,22 @@ datasets:
     annotations: prompt, selected bbox, detector confidence, reranker score, human ok/fail judgment + failure category
     expected_size: "target 200-500 manually verified images; 5 judged commands promoted so far (session_20260914_001821, pre-tracking)"
     used_for: [real_world_grounding_evaluation, future_finetuning_if_justified]
-    project_phase: "Day 4 (collected); Day 5 (promotion pipeline built + run on the one real session)"
+    project_phase: "one real session collected and promoted; not actively growing"
     notes: >
       A real 5-command session exists (outputs/live_grounding/session_20260914_001821/):
       "silver coin", "blue scissors" (correctly distinguished from a second,
       white pair of scissors in frame), "water bottle", "green water bottle",
       "plaque" -- all marked SUCCESS by the user. This is a promising early
-      signal, not a validated benchmark (n=5, informal, one room). Day 5's
-      promote_session.py has been run on this session for real
+      signal, not a validated benchmark (n=5, informal, one room).
+      promote_session.py has been run on this session
       (datasets/custom/grounding/, 5 samples, validate_data.py reports 0
-      errors/warnings) -- do not hand-edit status to VALIDATED, only
-      validate_data.py's own report determines that. image_path is
-      intentionally null for every promoted sample: Day 4's session_log.csv
-      has no reliable way to fuzzy-match a screenshot file to a specific
-      judged command, and Day 5 does not guess -- an honest gap, not a bug.
+      errors/warnings). image_path is null for every promoted sample:
+      session_log.csv has no reliable link from a screenshot file to a
+      specific judged command, so none is guessed.
 
   - name: Custom Rover Tracking Dataset
     type: custom_tracking_sequences
-    source: internal (live_grounding.py sessions, Day 4.75 tracking mode)
+    source: internal (live_grounding.py sessions, tracking mode)
     status: COLLECTING
     schema_version: "1.0"
     validator: "scripts/validate_data.py --type tracking"
@@ -116,14 +111,14 @@ datasets:
     tasks: [tracking_evaluation, identity_switch_analysis, jitter_analysis, reacquisition_evaluation]
     modalities: [rgb_video, natural_language, per_frame_bbox, tracker_state]
     annotations: per-frame TargetObservation (state, source, bbox, confidence) + per-frame stability/identity-switch metrics
-    expected_size: "target 100-200 sequences (5-20s each); 0 real sequences collected as of this entry (no physical test scene run yet)"
+    expected_size: "target 100-200 sequences (5-20s each); 0 real sequences collected"
     used_for: [tracking_evaluation, future_finetuning_if_justified]
-    project_phase: "Day 4.75 (tracking code); Day 5 (promotion + validation pipeline built, exercised end-to-end against a synthetic fixture)"
+    project_phase: "tooling built and tested on a synthetic fixture; no real sequences; not on the current roadmap"
     notes: >
       Infrastructure (src/tracking/, live_grounding.py, summarize_tracking_session.py)
       is built and unit-tested, but the actual 100-200 sequence real-world
       test matrix has not been run -- that needs a physical camera, objects,
-      and a human running the session. Day 5's promote_tracking_session()/
+      and a human running the session. promote_tracking_session() and
       validate_tracking_dataset() were verified end-to-end against a
       synthetic fixture (tests/fixtures/live_tracking/nominal/, covering
       acquisition, tracking, temporary loss, reacquisition, and an identity
@@ -135,14 +130,14 @@ datasets:
     source: https://cocodataset.org
     status: AVAILABLE
     license: "CC BY 4.0 (annotations); images have per-image Flickr licenses"
-    download_method: manual (see README "Dataset setup")
+    download_method: manual (see datasets/raw/README.md)
     local_path: datasets/raw/coco/train2014/
     tasks: [dependency_for_refcoco_family]
     modalities: [rgb_image]
     annotations: none used directly (RefCOCO's own instances.json carries what's needed)
     expected_size: "~82,783 train2014 images (only ~19,994 are referenced by RefCOCO)"
     used_for: [refcoco_dependency]
-    project_phase: "Day 1"
+    project_phase: "grounding baseline (complete)"
     notes: >
       Not a separate training objective -- tracked only because the
       RefCOCO/RefCOCO+/RefCOCOg image files ARE COCO 2014 train images.
@@ -178,8 +173,8 @@ datasets:
     annotations: semantic room/object labels over 3D scans
     expected_size: "1,000 building-scale 3D scans (full HM3D-Semantics release)"
     used_for: [habitat_simulation, environment_diversity_for_vla_data]
-    project_phase: "not started -- planned for when simulation work begins"
-    notes: Provides the environments needed to generate simulated rover navigation demonstrations.
+    project_phase: "not on the current roadmap -- physical teleoperation replaced simulation as the VLA data source"
+    notes: Would provide environments for generating simulated rover navigation demonstrations.
 
   - name: Habitat ObjectNav / Habitat Episodes
     type: navigation_episodes
@@ -193,8 +188,8 @@ datasets:
     annotations: expert navigation paths to object-goal targets
     expected_size: unknown
     used_for: [rover_demonstration_generation, navigation_benchmarking, vla_episode_generation]
-    project_phase: "not started -- planned for when simulation work begins"
-    notes: Expected to seed generated Habitat rover demonstrations (see below).
+    project_phase: "not on the current roadmap -- physical teleoperation replaced simulation as the VLA data source"
+    notes: Would seed generated Habitat rover demonstrations (see below).
 
   - name: Generated Habitat Rover Demonstrations
     type: generated_vla_episodes
@@ -208,11 +203,11 @@ datasets:
     annotations: RGB, depth, pose, velocity, language instruction, action [v, omega], episode success
     expected_size: unknown -- TBD once simulation work starts
     used_for: [smolvla_training]
-    project_phase: "not started"
+    project_phase: "not on the current roadmap -- physical teleoperation replaced simulation as the VLA data source"
     notes: >
-      One of the primary planned VLA training datasets. Will be written into
-      the project's canonical LeRobot-compatible format. Depends on HM3D +
-      Habitat ObjectNav above.
+      Originally planned as a primary VLA training source. Would be written
+      into the project's canonical LeRobot-compatible format. Depends on
+      HM3D + Habitat ObjectNav above.
 
   - name: smolvla_reference
     type: vla_reference
@@ -226,14 +221,14 @@ datasets:
     tasks: [pipeline_smoke_test]
     modalities: [rgb_image, robot_state, action]
     annotations: teleoperated pick-place demonstrations on the SO-100 arm (2 cameras, 6-DoF state/action)
-    expected_size: "50 episodes, 19,631 frames (measured, Day 6.0)"
+    expected_size: "50 episodes, 19,631 frames (measured)"
     used_for: [verify_lerobot_install, verify_dataset_loading, verify_smolvla_training, verify_checkpoints_and_inference]
-    project_phase: "Day 6.0 -- smoke test run against real data"
+    project_phase: "pipeline smoke test (complete)"
     notes: >
       PIPELINE VALIDATION ONLY. Not semantically representative of the
       rover (different robot -- 6-DoF arm, not [v, omega] -- different task).
       Do not use results on this dataset as evidence the rover VLA works;
-      see docs/vla.md for what Day 6.0 actually verified. Real finding: this
+      see docs/vla.md for what the smoke test verified. Real finding: this
       checkpoint/dataset pairing requires delta_timestamps-based action
       chunking (chunk_size from SmolVLAConfig) -- a bare
       LeRobotDataset(repo_id) without it silently returns single-timestep
@@ -244,21 +239,20 @@ datasets:
     type: vla
     source: internal (src/vla/schemas.py -- RoverEpisode)
     status: SCHEMA_ONLY
-    schema_version: "1.0"
-    validator: "scripts/validate_vla_dataset.py --path <episode_or_dataset_dir>"
+    schema_version: "3.0 (current physical contract); 1.0 and 2.0 remain loadable for historical data"
+    validator: "scripts/validate_vla_dataset.py --path <episode_or_dataset_dir> [--dataset --teleop]"
     license: internal
-    download_method: "n/a -- produced by a RoverEpisodeConverter (src/vla/converters/); real converters so far: SimulationConverter only. Habitat/teleop/classical-nav converters are not implemented yet, only the interface"
-    local_path: "datasets/custom/vla/rover_episodes/<run_name>/ -- see rover_vla_sim_approach_v1 below for the first populated run"
+    download_method: "n/a -- produced by a RoverEpisodeConverter (src/vla/converters/); the teleop converter (scripts/promote_teleop_dataset.py) is the one in use"
+    local_path: "datasets/custom/vla/rover_episodes/<collection_name>/ -- see 'Rover teleoperation collection (physical)' for the populated collections"
     tasks: [imitation_learning, vla_evaluation]
     modalities: [rgb_image_front_left, rgb_image_front_right_optional, robot_state, action, natural_language]
-    annotations: "RoverTask (instruction), RoverObservation (state + front_left/front_right CameraObservation path references, each with its own timestamp), RoverAction ([v, omega]), RoverEpisodeMetadata (provenance)"
-    expected_size: "schema/validator/adapter/writer -- see rover_vla_sim_approach_v1 for actual episode counts"
-    used_for: [future_smolvla_finetuning]
-    project_phase: "Day 6.5 (schema) through this week's Task 1-3 (writer, converter, first generated dataset)"
+    annotations: "RoverTask (instruction), RoverObservation (state + front_left/front_right CameraObservation path references, each with its own timestamp), RoverAction ([linear_velocity_mps, angular_velocity_radps] in schema 3.0), RoverEpisodeMetadata (provenance)"
+    expected_size: "schema/validator/adapter/writer -- see the physical teleop collection entry for episode counts"
+    used_for: [smolvla_training]
+    project_phase: "in use (schema 3.0)"
     notes: >
-      This entry describes the SCHEMA and pipeline, not any one dataset --
-      see rover_vla_sim_approach_v1 for the first real (simulated) episode
-      set. Deliberately does NOT depend on LeRobot (see docs/vla.md's
+      This entry describes the SCHEMA and pipeline, not any one dataset.
+      Deliberately does NOT depend on LeRobot (see docs/vla.md's
       "critical architecture rule"): src/vla/lerobot_adapter.py and
       src/vla/lerobot_writer.py are the only modules that know LeRobot's
       data conventions, so a future training framework swap would only
@@ -284,7 +278,7 @@ datasets:
     annotations: "expert [v, omega] from a proportional bearing/distance controller with privileged target position (kept as a per-episode privileged_metadata.json sidecar, never in the canonical observation)"
     expected_size: "80 episodes, 3333 frames (seed=42); task scope: target visible at episode start -> approach -> stop near target"
     used_for: [rover_vla_v1_training, rover_vla_v1_offline_evaluation]
-    project_phase: "this week's Task 3 -- first rover-relevant demonstration dataset"
+    project_phase: "historical -- first rover-relevant (simulated) demonstration dataset"
     notes: >
       SIMULATED, NOT PHYSICAL ROVER DATA -- clearly synthetic, generated by
       a deterministic toy simulator (2D unicycle kinematics + a
@@ -318,9 +312,9 @@ datasets:
   - name: Custom Physical Rover Demonstrations
     type: teleoperation_vla_episodes
     source: internal (human teleoperation on the physical rover)
-    status: PLANNED
+    status: DEPRECATED
     license: internal
-    download_method: n/a -- to be recorded, not downloaded
+    download_method: n/a -- superseded, see notes
     local_path: datasets/custom/rover_demonstrations/
     tasks: [vla_training_data]
     modalities: [rgb_image, depth, robot_state, action, natural_language]
@@ -332,8 +326,12 @@ datasets:
       success/failure, operator, control source
     expected_size: "target ~50 initial episodes, expanding to ~200 if needed"
     used_for: [smolvla_training_primary]
-    project_phase: "future -- high priority once the physical rover exists"
-    notes: Expected to become the most important VLA training dataset once the rover is operational.
+    project_phase: "superseded"
+    notes: >
+      Original plan for physical demonstrations (with depth and x/y/yaw
+      state). Superseded by "Rover teleoperation collection (physical)"
+      below, which records what the rover actually provides: RGB, raw
+      ODrive telemetry, and body-space Twist commands (schema 3.0).
 
   - name: Modular Navigation Demonstrations
     type: expert_generated_vla_episodes
@@ -364,13 +362,13 @@ datasets:
     tasks: [targeted_finetuning_candidate_data]
     modalities: [rgb_image, natural_language, bounding_box, failure_category]
     annotations: wrong-category/wrong-instance/failed detections, attribute/spatial failures, tracking identity switches, reacquisition failures, navigation failures
-    expected_size: "145 hard negatives as of Day 5, aggregated from real outputs/ (Day 2 failure_analysis.csv, Day 3.5/3.75 regressions(_v2).csv, Day 4 session_log.csv); grows as later stages/sessions run"
+    expected_size: "145 hard negatives, aggregated from real outputs/ (baseline failure_analysis.csv, reranker v1/v2 regressions(_v2).csv, live session_log.csv); grows as later stages/sessions run"
     used_for: [future_targeted_finetuning]
-    project_phase: "Day 5 -- aggregation + canonical failure-taxonomy + cross-stage dedup pipeline built and run on real data"
+    project_phase: "aggregation, failure taxonomy, and cross-stage dedup built and run on real grounding data"
     notes: >
-      Every stage already produces its own failure log (Day 2's
-      failure_analysis.csv, Day 3.5/3.75's regressions(_v2).csv,
-      live_grounding.py's session_log.csv/failures.csv). Day 5's
+      Every stage already produces its own failure log (the baseline's
+      failure_analysis.csv, the rerankers' regressions(_v2).csv,
+      live_grounding.py's session_log.csv/failures.csv).
       aggregate_failures() discovers all of them, canonicalizes each
       stage's own failure-label vocabulary into one shared taxonomy, and
       deduplicates the same underlying RefCOCO failure when it is
@@ -379,9 +377,10 @@ datasets:
       into one record with observed_in=[day_3_5, day_3_75] rather than
       counting twice). Real run: 145 records, 13 merged from >1 stage.
       Most (118/145) canonicalize to UNKNOWN -- this is correct, not a
-      classification bug: most of Day 3.5's 126 regression rows were never
-      manually root-caused with a failure_reason in the first place (only
-      ~7-13 were, during the original Day 3.5/3.75 analysis).
+      classification bug: most of reranker v1's 126 regression rows were
+      never manually root-caused with a failure_reason (only ~7-13 were).
+      Stage keys such as day_3_5 are identifiers stored in the data.
+      Physical teleop FAILURE episodes are not aggregated here yet.
 
   - name: Rover teleoperation collection (physical)
     type: rover_teleoperation_demonstrations
@@ -389,25 +388,26 @@ datasets:
     status: COLLECTING
     license: project-internal
     download_method: not applicable; recorded by the collection script
-    local_path: datasets/raw/teleop/<session_id>/ (raw, immutable); datasets/custom/vla/rover_episodes/<collection_name>/ (promoted, after mapping is confirmed)
+    local_path: datasets/raw/teleop/<session_id>/ (raw, immutable); datasets/custom/vla/rover_episodes/<collection_name>/ (promoted RoverEpisodes); datasets/custom/vla/lerobot/<collection_name>_success/ (success-only LeRobot build); datasets/custom/vla/splits/<collection_name>_stratified.yaml
     tasks: [vla_imitation_learning]
     modalities: [rgb_image, rover_state, teleop_command, controller_accepted_command, event_log]
     annotations: outcome labels (SUCCESS/FAILURE/ABORT/UNLABELED) per episode, operator-entered instruction and object category
-    expected_size: "0 episodes. Pilot 10-20, then 50-100 with stopping examples"
-    used_for: []
-    project_phase: "Teleop collection tooling (mock-tested); no physical data yet"
+    expected_size: "shoes_pilot_v1: 7 successful episodes; full_episode_v1: 25 successful episodes (20/2/3 stratified split, 1,153 training frames). Training Cycle 2 will add supervised rollouts and corrections"
+    used_for: [smolvla_training]
+    project_phase: "in use -- full_episode_v1 trained the Training Cycle 1 checkpoint"
     notes: >
-      No real rover episodes exist. Hardware interfaces (motor command,
-      telemetry, camera transport, teleop input) are unconfirmed, so
-      collection is blocked by preflight and promotion is blocked until an
-      action mapping is confirmed. Source is always 'teleop' and never mixed
-      with simulation or reference-arm data. See docs/teleop_collection.md.
+      Collected over ROS2 (camera /camera/left/image_raw, raw ODrive
+      telemetry, operator Twist on /cmd_vel_joy) and promoted to schema 3.0.
+      Only success-labelled episodes are used as expert demonstrations;
+      failures are kept for analysis. Source is always 'teleop' and never
+      mixed with simulation or reference-arm data. See
+      docs/teleop_collection.md and bin/promote.sh / bin/build-dataset.sh.
 
 datasets_splits_registry:
   status: COLLECTING
   local_path: datasets/splits/ (split manifests, written per dataset via scripts/create_splits.py)
   notes: >
-    Day 5 built src/data/splitting.py: split_by_group() assigns whole GROUP
+    src/data/splitting.py: split_by_group() assigns whole GROUP
     KEY VALUES (sequence_id / session_id / environment_id /
     object_instance_id / sample_id) to a split via a deterministic
     SHA256-based hash fraction, never a per-record coin flip -- every
@@ -416,8 +416,9 @@ datasets_splits_registry:
     train/val/test. Tested (tests/data/test_splitting.py): sequence-level
     no-leakage, full group coverage, determinism across runs, and
     round-tripping the split manifest through YAML. Not yet run against a
-    real promoted dataset (the real datasets are still small -- 5 grounding
-    samples, 0 real tracking sequences -- too small to split meaningfully
-    yet). Key evaluation dimensions to eventually support: seen room + seen
+    real promoted grounding/tracking dataset (5 grounding samples, 0
+    tracking sequences -- too small to split). Rover VLA data uses its own
+    whole-episode splits (scripts/create_stratified_vla_splits.py, written
+    to datasets/custom/vla/splits/). Key evaluation dimensions to eventually support: seen room + seen
     object, seen room + unseen placement, unseen language paraphrase,
     unseen physical object instance, unseen environment.

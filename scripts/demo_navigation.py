@@ -1,9 +1,10 @@
-"""Run a deterministic, hardware-free Week 4 localization/navigation demo."""
+"""Run a deterministic, hardware-free localization/navigation demo."""
 from __future__ import annotations
 
-# TODO(NAV-OWNED): Imports navigation.grid and navigation.validation, which do not exist, so
-# this demo cannot run. Owned by the navigation teammate, who should restore those modules or
-# remove the demo. Not modified here.
+# TODO(NAV-OWNED): Imports navigation.geometry, navigation.grid, and navigation.validation,
+# which do not exist in src/navigation/, so this demo cannot run. Owned by the navigation
+# teammate, who should restore those modules or remove the demo (docs/navigation.md and the
+# README also point at it).
 
 import argparse
 import json

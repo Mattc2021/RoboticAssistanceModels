@@ -36,7 +36,7 @@ def run_evaluation(
     Passing `reranker` reorders each sample's predictions and additionally
     records baseline (pre-rerank) metrics for comparison; the returned
     `metrics` dict reflects whichever ranking is active (reranked if given),
-    matching Day 2's meaning when no reranker is passed.
+    matching the zero-shot baseline's meaning when no reranker is passed.
     """
     results = [
         run_inference(model, sample, reranker=reranker)
@@ -218,7 +218,7 @@ def _wrong_instance_count(results: list[InferenceResult], metric_attr: str) -> i
 
 
 def reranker_metrics(results: list[InferenceResult]) -> dict:
-    """Day 3 comparison metrics; empty dict if no sample used a reranker."""
+    """Baseline-vs-reranker comparison metrics; empty dict if no sample used a reranker."""
     with_rerank = [r for r in results if r.reranking_result is not None and r.baseline_metrics is not None]
     if not with_rerank:
         return {}
@@ -302,7 +302,7 @@ def select_comparison_examples(
 
 
 # ---------------------------------------------------------------------------
-# Day 3.5: full-split validation reporting (oracle recall, subset breakdowns,
+# Full-split validation reporting (oracle recall, subset breakdowns,
 # regression/improvement CSVs, latency isolation). None of this changes the
 # reranking algorithm itself -- it only reports on it more thoroughly.
 # ---------------------------------------------------------------------------
@@ -517,15 +517,15 @@ def latency_breakdown(results: list[InferenceResult]) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Day 3.75: three-way (baseline / Day 3.5 / Day 3.75-v2) comparison. Reuses
-# the generic Day 3.5 fields on InferenceResult/RerankingResult(V2) above --
+# Three-way comparison (baseline / prior reranker run / this run, typically
+# reranker v1 vs v2). Reuses the generic full-split fields on InferenceResult/RerankingResult(V2) above --
 # v2-only fields (target_noun, filter_result, etc.) are read defensively
 # with getattr since v1's RerankingResult doesn't have them.
 # ---------------------------------------------------------------------------
 
 
 def comparison_v2_rows(results: list[InferenceResult], prior_lookup: dict[tuple[int, str], dict]) -> list[dict]:
-    """Per-sample baseline vs. prior-run (e.g. Day 3.5) vs. this run.
+    """Per-sample baseline vs. prior run (e.g. reranker v1) vs. this run.
 
     `prior_lookup` maps (image_id, expression) -> that prior run's
     comparison.csv row (loaded by the caller); samples with no match get
@@ -602,7 +602,7 @@ def fixed_regressions_rows(
     results: list[InferenceResult],
     prior_regressed_keys: set[tuple[int, str]],
 ) -> list[dict]:
-    """Prior-run (e.g. Day 3.5) regressions that are no longer regressions here."""
+    """Prior-run (e.g. reranker v1) regressions that are no longer regressions here."""
     rows = []
     for r in _with_rerank(results):
         key = (r.sample.image_id, r.sample.expression)

@@ -104,9 +104,8 @@ def test_emergency_stop_is_always_zero_and_unconditional():
 
 
 # =============================================================================
-# enforce_deadman (added for the live runner's deadman-independent compile/
-# runtime warmup health check -- default True preserves every pre-existing
-# call's behavior unchanged).
+# enforce_deadman (used by the live runner's deadman-independent compile/
+# runtime warmup health check; default True keeps the deadman check on).
 # =============================================================================
 
 

@@ -1,4 +1,4 @@
-"""EDA for the PHYSICAL TELEOP dataset only (schema 2.0, source == "teleop").
+"""EDA for the PHYSICAL TELEOP dataset only (source == "teleop").
 
     python scripts/run_physical_teleop_eda.py \\
         --episodes-dir datasets/custom/vla/rover_episodes/<collection_name> \\
@@ -14,9 +14,15 @@ up synthetic_fixture or legacy-simulation episodes (see docs/vla.md's
 provenance table). Comparing across sources is a separate, explicitly
 labelled analysis, never this script.
 
-Per Task 20/26: run this after Stage B (the pilot physical collection) and
-review it before starting Stage C collection or any physical training.
+Run this after the pilot physical collection (Stage B in
+docs/teleop_collection.md) and review it before larger collection or training.
 """
+# TODO(DATA): The wheel-velocity plots and stats below assume schema 2.0's
+# left/right wheel-velocity action. Current physical data is schema 3.0
+# ([linear_velocity_mps, angular_velocity_radps] action, raw ODrive turns/s
+# state), so those sections report nothing useful for it. Either make this
+# script schema-3.0-aware or retire it in favor of
+# scripts/analyze_vla_action_distribution.py, which already handles 3.0.
 from __future__ import annotations
 
 import argparse

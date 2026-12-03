@@ -2,11 +2,11 @@
 (scripts/run_rover_vla.py).
 
 Context: the checkpoint predicts a `chunk_size`-long action chunk per
-inference call but the live runner previously executed ONLY action 0
-(`first_action` mode) before re-observing and re-inferring from scratch --
-on Jetson that means ~320-400ms of inference to execute ~100ms of motion,
-discarding the other 9 predicted actions every single call. This module adds
-an OPTIONAL `receding_horizon` mode that consumes a short prefix (default 3)
+inference call. In `first_action` mode the live runner executes ONLY action 0
+before re-observing and re-inferring from scratch -- on Jetson that means
+~320-400ms of inference to execute ~100ms of motion, discarding the other 9
+predicted actions every call. This module implements the `receding_horizon`
+mode, which consumes a short prefix (default 3)
 of each predicted chunk at the control rate while a fresh prediction runs
 concurrently, and replaces the remaining buffered actions the instant a newer
 chunk is available -- never executing the whole chunk open-loop, never
@@ -22,11 +22,11 @@ feed through to `ActionPlan.actions`.
 Two layers, deliberately split for testability:
   - Pure, synchronous decision logic (ActionPlan, ExecutorState,
     get_next_action, gain/deadband/EMA) -- no threads, no ROS2, no GPU.
-    This is what the 27-test Part 19 suite in test_action_executor.py
-    exercises directly, with fake clocks and hand-built plans.
+    This is what tests/vla/test_action_executor.py exercises directly,
+    with fake clocks and hand-built plans.
   - InferenceWorker -- a small, generic background-thread wrapper enforcing
     "at most one inference in flight, never an unbounded queue, newest
-    observation wins" (Part 3). It NEVER publishes anything; only the
+    observation wins". It NEVER publishes anything; only the
     control loop (scripts/run_rover_vla.py) may call
     safety.publish_model_output()/publish_emergency_stop().
 """
@@ -67,7 +67,7 @@ def validate_receding_horizon_actions(value: int) -> None:
 
 
 # =============================================================================
-# Pure action-plan / receding-horizon decision logic (Part 2/4/5/6/13/14/15)
+# Pure action-plan / receding-horizon decision logic
 # =============================================================================
 
 
@@ -87,7 +87,7 @@ def build_action_plan(
     instruction_generation: int, chunk_generation: int, horizon: int,
 ) -> ActionPlan:
     """Trims to the first `horizon` actions of the predicted chunk -- NEVER
-    executes anything beyond the configured receding horizon (Part 2/20),
+    executes anything beyond the configured receding horizon,
     regardless of how long the underlying chunk actually is."""
     trimmed = tuple((float(v), float(omega)) for v, omega in list(raw_actions)[:horizon])
     return ActionPlan(
@@ -107,7 +107,7 @@ class ExecutorState:
 
 def reset_executor_state() -> ExecutorState:
     """Discards any current plan/action-index. Used on deadman release,
-    instruction change, and re-arm (Part 13/14/15) -- motion must never
+    instruction change, and re-arm -- motion must never
     resume mid-chunk after any of these."""
     return ExecutorState()
 
@@ -132,24 +132,24 @@ def get_next_action(
 ) -> tuple[NextActionResult, ExecutorState]:
     """One receding-horizon decision step. Pure -- no I/O, no clock reads.
 
-    Newest plan always wins (Part 2/4): if `new_plan` is provided and belongs
+    Newest plan always wins: if `new_plan` is provided and belongs
     to the CURRENT instruction generation, it replaces `state.plan` and resets
     `action_index` to 0, discarding whatever remained of the previous plan --
     never finishes draining an old plan just because a fresher one exists.
     A plan tagged with a stale instruction generation is silently discarded
-    (Part 13), even if it is the only plan available.
+   , even if it is the only plan available.
 
-    Plan age (Part 5) is measured against `plan.observation_timestamp` --
+    Plan age is measured against `plan.observation_timestamp` --
     the camera/state sample the chunk was predicted FROM -- never against
     when the command happens to be published. This is deliberately a
     SEPARATE check from vla.deployment.compute_safe_twist's own camera/state
-    watchdog (Part 16): that watchdog still runs, unmodified, on whatever
+    watchdog: that watchdog still runs, unmodified, on whatever
     scalar this function returns; this function's job is only to stop
     consuming an old chunk's later actions once they are too old to trust
     (REASON_PLAN_STALE), even if the raw camera/state samples underneath are
     still individually "fresh" by the watchdog's own clock.
 
-    Buffer underrun (Part 6): once `action_index` reaches the plan's own
+    Buffer underrun: once `action_index` reaches the plan's own
     horizon with no newer plan yet available, returns REASON_BUFFER_EMPTY --
     never loops back to index 0, never executes past the configured horizon,
     never fabricates a command.
@@ -198,7 +198,7 @@ def get_next_action(
 
 
 # =============================================================================
-# Gain / deadband / EMA (Part 7/8/9/10) -- stateless except EmaState, which is
+# Gain / deadband / EMA -- stateless except EmaState, which is
 # threaded by the caller exactly like ExecutorState above.
 # =============================================================================
 
@@ -211,7 +211,7 @@ def apply_deadband(
     v: float, omega: float, *, linear_deadband: float = 0.0, angular_deadband: float = 0.0,
 ) -> tuple[float, float]:
     """A deadband only -- never replaces a small command with a minimum
-    nonzero velocity (Part 8)."""
+    nonzero velocity."""
     if abs(v) < linear_deadband:
         v = 0.0
     if abs(omega) < angular_deadband:
@@ -227,7 +227,7 @@ class EmaState:
 
 def reset_ema_state() -> EmaState:
     """Used on deadman release, emergency stop, stale command, instruction
-    change, and re-arm/reset (Part 7) -- old motion must never leak into a
+    change, and re-arm/reset -- old motion must never leak into a
     new safe state via the smoothing history."""
     return EmaState()
 
@@ -261,14 +261,14 @@ def apply_action_pipeline(
     linear_deadband: float = 0.0, angular_deadband: float = 0.0,
     ema_alpha: float = 1.0, ema_state: EmaState = EmaState(),
 ) -> ProcessedAction:
-    """Part 10's exact, documented processing order -- defined ONCE here and
+    """The exact, documented processing order -- defined ONCE here and
     reused by both action-execution modes:
 
         raw VLA action -> gain -> deadband -> EMA -> (caller's) SafetyWrapper
 
     Gains are applied before the deadband/EMA and well before
     vla.deployment.compute_safe_twist's own velocity clamp, which remains the
-    final authority (Part 9) -- this function never clamps to
+    final authority -- this function never clamps to
     max-linear-velocity/max-angular-velocity itself."""
     gained_v, gained_omega = apply_gain(v, omega, linear_gain=linear_gain, angular_gain=angular_gain)
     deadband_v, deadband_omega = apply_deadband(
@@ -282,7 +282,7 @@ def apply_action_pipeline(
 
 
 # =============================================================================
-# Async single-slot inference worker (Part 3)
+# Async single-slot inference worker
 # =============================================================================
 
 
@@ -290,7 +290,7 @@ class InferenceWorker:
     """Runs AT MOST ONE inference at a time, on a dedicated background
     thread. Never queues more than one pending observation: a newer
     submit_observation() call overwrites whatever observation hasn't been
-    picked up yet (Part 3: "old pending observations should be discarded").
+    picked up yet (old pending observations are discarded).
     A newly completed plan overwrites whatever the previous completed plan
     was (never accumulated). The worker NEVER publishes anything -- only the
     caller (the control loop), via take_latest_plan(), may hand a result to
@@ -368,7 +368,7 @@ class InferenceWorker:
                 self.process_one()
 
     def stop(self) -> None:
-        """Clean shutdown (Part 3): stops accepting new work and joins the
+        """Clean shutdown: stops accepting new work and joins the
         thread. Never leaves the worker mid-publish -- it never publishes at
         all, so there is nothing to interrupt there; this only ensures the
         background thread has actually exited before returning."""

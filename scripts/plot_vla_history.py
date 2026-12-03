@@ -18,7 +18,7 @@ before that change have neither field. This script therefore associates a
 training run and an evaluation run as the SAME experiment only when:
     1. OfflineEvalSummary.checkpoint_dir exactly matches a training run's
        recorded checkpoint_dir (the explicit, provable link), or
-    2. (fallback, for pre-existing runs with no such field) their output
+    2. (fallback, for older runs with no such field) their output
        directory names are EXACTLY equal.
 Anything else is kept as two separate records rather than inventing a
 relationship -- e.g. outputs/vla/training/approach_v1_run1 and

@@ -18,7 +18,7 @@ Python stand-in objects -- no rclpy/sensor_msgs/geometry_msgs/cv_bridge
 installation is needed to test the parsing logic, only to run a real ROS2
 graph.
 
-Architecture (Task 2): ONE shared Ros2TeleopBridge owns the rclpy context,
+Architecture: ONE shared Ros2TeleopBridge owns the rclpy context,
 one Node, one executor + spin thread, every subscription, and thread-safe
 latest-value caches. Concrete adapters (Ros2CameraSource,
 Ros2OdriveTelemetrySource, Ros2TwistCommandSource) read from a shared
@@ -28,11 +28,11 @@ bridge but are not wrapped in an abstract Source -- they are read directly
 by scripts/check_ros2_rover_interfaces.py and are never part of the
 recorded action.
 
-Naming (Task 8): the observed topology is joystick -> /joy ->
-teleop_twist_joy -> /cmd_vel_joy -> twist_mux -> /cmd_vel -> odrive_driver,
-but the odrive_driver side of that chain is not yet proven. /cmd_vel_joy is
-therefore "operator_requested_twist" and /cmd_vel is "selected_twist" --
-never "controller_accepted_wheel_velocity" until that mapping is verified.
+Naming: the topology is joystick -> /joy -> teleop_twist_joy ->
+/cmd_vel_joy -> twist_mux -> /cmd_vel -> odrive_driver. No topic reports
+what odrive_driver actually applied, so /cmd_vel_joy is
+"operator_requested_twist" and /cmd_vel is "selected_twist" -- never
+"controller_accepted_wheel_velocity".
 """
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def resolve_message_type(type_name: str):
 # Pure parsing / conversion functions -- no rclpy needed, fully unit-testable
 # =============================================================================
 
-# --- timestamp policy (Task 3/4/6) -------------------------------------------
+# --- timestamp policy --------------------------------------------------------
 #
 # sensor_msgs/Image and sensor_msgs/Joy carry a header with a stamp; that
 # stamp is used whenever it looks genuinely set (non-zero). geometry_msgs/
@@ -140,7 +140,7 @@ def header_stamp_to_seconds(stamp: Any) -> Optional[float]:
 def resolve_timestamp(msg: Any, *, receipt_time_s: float) -> tuple[float, str]:
     """(timestamp_s, source) where source is "header" or "receipt". Uses
     the message's header.stamp when present and non-zero; otherwise falls
-    back to the given receipt time and says so (Task 3)."""
+    back to the given receipt time and says so."""
     header = getattr(msg, "header", None)
     stamp = getattr(header, "stamp", None) if header is not None else None
     header_s = header_stamp_to_seconds(stamp) if stamp is not None else None
@@ -149,7 +149,7 @@ def resolve_timestamp(msg: Any, *, receipt_time_s: float) -> tuple[float, str]:
     return receipt_time_s, "receipt"
 
 
-# --- image decoding (Task 3) --------------------------------------------------
+# --- image decoding -----------------------------------------------------------
 
 # layout name -> (channel order as stored, channel count)
 _ENCODING_LAYOUTS = {
@@ -209,16 +209,16 @@ def _default_cv_bridge_factory():
     return CvBridge()
 
 
-# --- Twist extraction (Task 6/7) ---------------------------------------------
+# --- Twist extraction --------------------------------------------------------
 
 def twist_to_fields(msg: Any) -> dict[str, float]:
     """geometry_msgs/Twist -> {linear_velocity_mps, angular_velocity_radps}.
     These are BODY-SPACE velocity commands -- never reinterpreted here as
-    left/right_wheel_velocity_mps (Task 6); that mapping is unverified."""
+    left/right_wheel_velocity_mps; that mapping is unverified."""
     return {"linear_velocity_mps": float(msg.linear.x), "angular_velocity_radps": float(msg.angular.z)}
 
 
-# --- Joy mapping (Task 5) -----------------------------------------------------
+# --- Joy mapping --------------------------------------------------------------
 
 @dataclass(frozen=True)
 class JoyMapping:
@@ -250,7 +250,7 @@ def joy_to_fields(msg: Any, mapping: JoyMapping) -> dict[str, float]:
     return fields
 
 
-# --- ODrive raw telemetry (Task 4) -------------------------------------------
+# --- ODrive raw telemetry ----------------------------------------------------
 
 ODRIVE_FIELD_NAMES = (
     "left_encoder_count", "right_encoder_count",
@@ -285,7 +285,7 @@ def extract_scalar(msg: Any) -> float:
     return float(value)
 
 
-# --- JointState (Task 9, optional/diagnostic only) ---------------------------
+# --- JointState (optional/diagnostic only) -----------------------------------
 
 def joint_state_to_fields(msg: Any) -> dict[str, Any]:
     return {
@@ -295,7 +295,7 @@ def joint_state_to_fields(msg: Any) -> dict[str, Any]:
     }
 
 
-# --- hardware sign diagnostic (Task 16, diagnostic-only, never production) --
+# --- hardware sign diagnostic (diagnostic-only, never production) -----------
 
 @dataclass(frozen=True)
 class SignCandidate:
@@ -317,17 +317,17 @@ def apply_diagnostic_sign_candidate(
     return left_velocity_turns_s * candidate.left_sign, right_velocity_turns_s * candidate.right_sign
 
 
-# TODO(HARDWARE): The production m/s conversion is documented, not implemented:
+# TODO(HARDWARE): The turns/s -> m/s conversion is documented, not implemented:
 #     wheel_velocity_mps = motor_turns_s / gear_ratio * pi * wheel_diameter_m
-# This needs three confirmed hardware inputs, none of which exist yet and none
-# of which are guessed here: (1) whether ODrive-reported turns are motor-shaft
-# turns or wheel turns, (2) the gear ratio, (3) the driven wheel diameter.
-# Until confirmed, raw ODrive telemetry is recorded as left/right_velocity_turns_s
-# and Schema 2.0 promotion from it stays blocked (see docs/teleop_collection.md).
+# It needs three hardware facts, none of which are guessed here: (1) whether
+# ODrive-reported turns are motor-shaft or wheel turns, (2) the gear ratio,
+# (3) the driven wheel diameter. Nothing current depends on it -- schema 3.0
+# records raw left/right_velocity_turns_s and the model consumes them as-is --
+# but it is required for schema 2.0 promotion or any m/s-based wheel analysis.
 
 
 # =============================================================================
-# Ros2TeleopBridge -- the one shared rclpy context/node/executor (Task 2)
+# Ros2TeleopBridge -- the one shared rclpy context/node/executor
 # =============================================================================
 
 
@@ -350,7 +350,7 @@ class Ros2TeleopBridge:
     thread, and every subscription teleop collection or diagnostics need,
     with thread-safe latest-value caches keyed by a caller-chosen name.
     Camera callbacks (and every other callback) only store the raw message
-    and a timestamp -- no decoding happens on the ROS thread (Task 15);
+    and a timestamp -- no decoding happens on the ROS thread;
     decoding happens lazily in the adapter's own read()."""
 
     def __init__(self, node_name: str = "teleop_data_logger_bridge"):
@@ -377,9 +377,9 @@ class Ros2TeleopBridge:
     def subscribe(self, key: str, topic: str, msg_type: Any, *, has_header: bool, qos: Any = None) -> None:
         """Subscribes `topic` (of `msg_type`) and caches the latest message
         under `key`. `has_header` picks the timestamp policy: True tries
-        the message's own header.stamp first (Task 3); False always uses
+        the message's own header.stamp first; False always uses
         receipt time, since the message type has no header at all (every
-        Twist and std_msgs scalar topic here -- Task 4/6)."""
+        Twist and std_msgs scalar topic here)."""
         def _callback(msg: Any) -> None:
             now = time.monotonic()
             source_timestamp_s = None
@@ -502,15 +502,14 @@ def _estimate_rate_hz(received_at_s: list[float]) -> Optional[float]:
 
 
 # =============================================================================
-# Concrete adapters (Task 3/4/7)
+# Concrete adapters
 # =============================================================================
 
 
 class Ros2CameraSource(CameraSource):
     """CameraSource over a sensor_msgs/Image topic. Front-left maps to
     /camera/left/image_raw and front-right to /camera/right/image_raw by
-    convention, but the topic is always configured, never hard-coded
-    (Task 3/11)."""
+    convention, but the topic is always configured, never hard-coded."""
 
     def __init__(self, name: str, bridge: Ros2TeleopBridge, topic: str, *, optional: bool = False,
                 device_id: Optional[str] = None, preflight_timeout_s: float = 3.0):
@@ -713,10 +712,10 @@ class Ros2OdriveTelemetrySource(RobotStateSource):
 
 class Ros2TwistCommandSource(TeleopCommandSource):
     """TeleopCommandSource over ONE configured Twist topic -- by default
-    /cmd_vel_joy ("operator_requested_twist", Task 8). Always reports
+    /cmd_vel_joy ("operator_requested_twist"). Always reports
     kind="operator_requested": this adapter never claims to know what the
-    motor controller actually accepted, since that mapping is unverified
-    (Task 7/8)."""
+    motor controller actually accepted, since no accepted-command feedback
+    topic exists."""
 
     def __init__(self, name: str, bridge: Ros2TeleopBridge, topic: str, *, preflight_timeout_s: float = 3.0):
         _require_message_modules()
@@ -766,8 +765,7 @@ CMD_VEL_VLA_TOPIC = "/cmd_vel_vla"
 
 
 class VlaSafetyNode:
-    """Part 10 of the continuous-action SmolVLA deployment-path investigation: the thin
-    ROS2 node that publishes the VLA policy's output to /cmd_vel_vla, after
+    """The thin ROS2 node that publishes the VLA policy's output to /cmd_vel_vla, after
     src/vla/deployment.py's pure compute_safe_twist() decision (never /cmd_vel or
     /cmd_vel_joy directly). Kept in THIS module -- not a separate file -- because
     test_hardware_config.py's test_no_lidar_sdk_import_anywhere_under_src_vla guard
@@ -889,7 +887,7 @@ class VlaSafetyNode:
 
     def publish_emergency_stop(self):
         """Always publishable immediately -- bypasses the watchdog entirely rather than
-        depending on it (Part 10 requirement 6/src/vla/deployment.py's emergency_stop() docstring)."""
+        depending on it (see src/vla/deployment.py's emergency_stop() docstring)."""
         from vla.deployment import emergency_stop
 
         result = emergency_stop()

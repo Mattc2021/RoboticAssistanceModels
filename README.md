@@ -51,6 +51,23 @@ classical navigation.
 to grow the dataset and close the held-out generalization gap. Also verify the dashboard
 over a real network.
 
+### Open TODOs in the code
+
+Open work is marked in the source as `TODO(<AREA>)`. Find every one with
+`git grep -n "TODO("`.
+
+| Area | What's open | Where |
+|---|---|---|
+| SAFETY | Record validated hardware velocity limits and tighten the dataset action bounds to match | `configs/vla.physical_rover.yaml` |
+| SAFETY | No software E-stop: `estop.available: true` is rejected and the `X` key stays disabled | `src/vla/teleop/config.py`, `src/vla/teleop/terminal.py` |
+| EVAL | Closed-loop evaluation protocol and metrics computed from live-run CSV logs | `src/vla/evaluation.py` |
+| DATA | Physical teleop EDA still assumes schema 2.0. Make it schema-3.0-aware or retire it | `scripts/run_physical_teleop_eda.py` |
+| HARDWARE | Record the camera node's published resolution | `configs/hardware.yaml` |
+| HARDWARE | turns/s → m/s wheel conversion (gear ratio, wheel diameter). Not needed by schema 3.0 | `src/vla/teleop/ros2_sources.py` |
+| HARDWARE | No accepted/applied motor-command feedback topic | `src/vla/teleop/sources.py` |
+| TEST | ROS2 hardware test that reads a real camera frame | `tests/vla/teleop/test_hardware_webcam.py` |
+| NAV-OWNED | `demo_navigation.py` imports navigation modules that don't exist | `scripts/demo_navigation.py` |
+
 ---
 
 ## How it works

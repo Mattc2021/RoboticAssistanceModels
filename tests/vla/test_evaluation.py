@@ -270,7 +270,7 @@ def test_evaluate_offline_without_postprocessor_keeps_historical_behavior():
     assert summary.mae_angular_velocity == 0.0
 
 
-# --- evaluation noise control (Part 5/6) -------------------------------------
+# --- evaluation noise control -------------------------------------
 
 
 def test_generate_fixed_noise_same_seed_reproduces_identical_tensor():

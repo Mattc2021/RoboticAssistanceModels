@@ -99,7 +99,7 @@ def test_new_chunk_immediately_replaces_remaining_old_actions():
 
     new_plan = _plan([(9.0, 9.0), (9.1, 9.1)], obs_ts=100.1, created_ts=100.15, chunk_gen=2)
     result2, state = get_next_action(state, new_plan=new_plan, now=100.15, instruction_generation=1, max_plan_age_s=0.5)
-    # Part 4: does NOT finish the old 3-action prefix (a1=0.2) -- jumps straight to the new chunk's a0.
+    # Does NOT finish the old 3-action prefix (a1=0.2) -- jumps straight to the new chunk's a0.
     assert result2.v == pytest.approx(9.0)
     assert result2.chunk_generation == 2
     assert state.action_index == 1
@@ -312,7 +312,7 @@ def test_apply_action_pipeline_defaults_are_a_true_noop():
 
 
 # =============================================================================
-# InferenceWorker (Part 3) -- synchronous process_one() tests (deterministic,
+# InferenceWorker -- synchronous process_one() tests (deterministic,
 # no real threading), then a small set of real-thread start()/stop() tests.
 # =============================================================================
 
@@ -322,7 +322,7 @@ def test_worker_processes_latest_observation_only_when_several_submitted_before_
     worker = InferenceWorker(lambda obs: calls.append(obs) or None)
     worker.submit_observation("a")
     worker.submit_observation("b")
-    worker.submit_observation("c")  # Part 3: never queues -- only the latest survives
+    worker.submit_observation("c")  # never queues -- only the latest survives
     processed = worker.process_one()
     assert processed is True
     assert calls == ["c"]

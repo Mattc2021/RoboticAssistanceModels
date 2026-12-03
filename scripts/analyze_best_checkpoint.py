@@ -1,5 +1,5 @@
-"""Parts 6/7/8 of the full-dataset continuous-action SmolVLA production run: deeper,
-single-checkpoint analysis of whichever checkpoint
+"""Diagnostic from the full-dataset continuous-action SmolVLA production run (see
+docs/devlog.md): deeper, single-checkpoint analysis of whichever checkpoint
 scripts/analyze_production_checkpoints.py selected as the deployment candidate.
 
 Reads ONLY what scripts/evaluate_rover_vla.py already wrote for each of the (up to three)
@@ -35,9 +35,9 @@ ANGULAR_MAE_TARGET = 0.20
 OMEGA_CORRELATION_TARGET = 0.95
 TURN_AGREEMENT_TARGET = 0.80
 STOP_ACCURACY_TARGET = 0.70
-# Documented judgment call for Part 8's GOOD/BAD split classification: a split counts as
-# "GOOD" if it clears a MAJORITY (3 of 4) of the established pass thresholds -- not all 4
-# (that's the stricter full-PASS bar used elsewhere), since Part 8's purpose is narrower:
+# Documented judgment call for the train-vs-test GOOD/BAD split classification: a split counts
+# as "GOOD" if it clears a MAJORITY (3 of 4) of the established pass thresholds -- not all 4
+# (that's the stricter full-PASS bar used elsewhere), since this check's purpose is narrower:
 # distinguishing underfitting from a generalization gap, not a deployment go/no-go.
 GOOD_SPLIT_THRESHOLDS_REQUIRED = 3
 
@@ -76,7 +76,7 @@ def confusion_matrix(rows: list[dict], *, expert_key: str, pred_key: str, classi
 
 
 def build_confusion_matrices(eval_dir: Path) -> dict:
-    """Part 6: angular (left/straight/right) and motion (forward/stop/reverse) confusion
+    """Angular (left/straight/right) and motion (forward/stop/reverse) confusion
     matrices for the fixed-noise test-split evaluation of the selected best checkpoint."""
     rows = load_frame_rows(Path(eval_dir) / "failure_analysis.csv")
     angular_cm = confusion_matrix(rows, expert_key="expert_omega", pred_key="pred_omega",
@@ -87,7 +87,7 @@ def build_confusion_matrices(eval_dir: Path) -> dict:
 
 
 def fixed_vs_stochastic_comparison(fixed_summary: dict, stochastic_summary: dict) -> list[dict]:
-    """Part 7: compares the fixed-noise (seed=42) result against the 30-sample stochastic
+    """Compares the fixed-noise (seed=42) result against the 30-sample stochastic
     mean-prediction result on the same held-out split. The stochastic-only diagnostics
     (mean_prediction_std_v/omega, angular_sign_consistency, stop_move_consistency) have no
     fixed-noise counterpart -- reported with fixed=None rather than omitted, so the table
@@ -110,7 +110,7 @@ def fixed_vs_stochastic_comparison(fixed_summary: dict, stochastic_summary: dict
 
 
 def classify_split_quality(metrics: dict) -> bool:
-    """Part 8's per-split GOOD/BAD call: GOOD if at least GOOD_SPLIT_THRESHOLDS_REQUIRED of
+    """Per-split GOOD/BAD call: GOOD if at least GOOD_SPLIT_THRESHOLDS_REQUIRED of
     the 4 established pass-criteria thresholds are met on that split alone."""
     checks = (
         metrics.get("angular_mae") is not None and metrics["angular_mae"] < ANGULAR_MAE_TARGET,
@@ -122,7 +122,7 @@ def classify_split_quality(metrics: dict) -> bool:
 
 
 def train_vs_test_rows(train_eval_dir: Path, test_eval_dir: Path) -> tuple[list[dict], dict, dict]:
-    """Part 8: builds the train-vs-test metric table plus each split's own corr(v)/corr(omega)
+    """Builds the train-vs-test metric table plus each split's own corr(v)/corr(omega)
     (computed from each split's failure_analysis.csv, same as the production comparison
     script) and returns (rows, train_metrics, test_metrics) so the caller can classify."""
 
@@ -184,7 +184,7 @@ def main() -> int:
     output_dir = ensure_dir(args.output)
     report: dict = {}
 
-    print("=== Part 6: confusion matrices (fixed-noise, test split, selected best checkpoint) ===")
+    print("=== Confusion matrices (fixed-noise, test split, selected best checkpoint) ===")
     confusion = build_confusion_matrices(args.fixed_test)
     report["confusion_matrices"] = confusion
     for name in ("angular_confusion_matrix", "motion_confusion_matrix"):
@@ -194,7 +194,7 @@ def main() -> int:
     print(f"Wrote: {output_dir / 'confusion_matrices.json'}")
 
     if args.stochastic_test is not None:
-        print("\n=== Part 7: fixed-noise vs. stochastic (30-sample) robustness ===")
+        print("\n=== Fixed-noise vs. stochastic (30-sample) robustness ===")
         fixed_summary = load_summary(args.fixed_test / "summary.json")
         stochastic_summary = load_summary(args.stochastic_test / "summary.json")
         comparison_rows = fixed_vs_stochastic_comparison(fixed_summary, stochastic_summary)
@@ -206,7 +206,7 @@ def main() -> int:
         print("NOTE: this 30-sample mean is a robustness diagnostic only -- NOT the intended deployed controller.")
 
     if args.fixed_train is not None:
-        print("\n=== Part 8: train-split vs. test-split (underfitting vs. generalization check) ===")
+        print("\n=== Train-split vs. test-split (underfitting vs. generalization check) ===")
         rows, train_metrics, test_metrics = train_vs_test_rows(args.fixed_train, args.fixed_test)
         verdict = train_vs_test_verdict(train_metrics, test_metrics)
         for row in rows:

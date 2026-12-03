@@ -1,4 +1,4 @@
-"""Part 4-6 of the continuous-action memorization follow-up investigation:
+"""Diagnostic from the continuous-action memorization follow-up investigation (docs/devlog.md):
 does residual angular-velocity-near-zero error keep improving with more
 optimization (longer training on the SAME two memorization episodes,
 v3's exact masked-action-dim + SmolVLA-optimizer-preset recipe), or has it
@@ -42,7 +42,7 @@ from analysis.common import (
     write_json,
 )
 
-# --- Part 6 decision-rule targets, verbatim from the task spec ---------------------
+# --- Decision-rule targets ----------------------------------------------------------
 PASS_ANGULAR_MAE_TARGET = 0.20
 PASS_OMEGA_CORRELATION_TARGET = 0.95
 PASS_TURN_AGREEMENT_TARGET = 0.80
@@ -125,7 +125,7 @@ def load_checkpoint_metrics(step: int, eval_dir: Path) -> dict:
 
 
 def decision_rule(checkpoint_metrics: list[dict]) -> dict:
-    """Part 6's verdict. `checkpoint_metrics` must be sorted ascending by
+    """Convergence verdict. `checkpoint_metrics` must be sorted ascending by
     step; the LAST entry is treated as the most-trained checkpoint."""
     first, final = checkpoint_metrics[0], checkpoint_metrics[-1]
 

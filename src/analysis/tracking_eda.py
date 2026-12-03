@@ -1,6 +1,6 @@
-"""EDA for the project's own live-session outputs: Day 4.75's
-`outputs/live_tracking/<session>/{frames,events,failures}.csv` and Day 4's
-`outputs/live_grounding/<session>/session_log.csv`. Reads only -- never
+"""EDA for the project's own live-session outputs: tracking sessions'
+`outputs/live_tracking/<session>/{frames,events,failures}.csv` and
+pre-tracking grounding sessions' `outputs/live_grounding/<session>/session_log.csv`. Reads only -- never
 writes into a session directory, never infers a field that isn't actually
 logged (e.g. a session with no `target_state` column reports "not
 available", not a guessed state).

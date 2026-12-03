@@ -1,6 +1,6 @@
 """Loader for configs/hardware.yaml -- a descriptive record of the physical
 rover, not driver code. This module never imports a sensor SDK (no
-`rplidar`, no ROS) and never will for Day 6: the RPLIDAR C1 is
+`rplidar`, no ROS): the RPLIDAR C1 is
 navigation-owned, and the IMU is not a VLA input. `HardwareConfig` enforces
 that boundary at load time (raises if hardware.yaml ever tries to flip
 `lidar.vla_input`/`imu.vla_input` to true, or point the VLA at a camera
@@ -45,18 +45,18 @@ class HardwareConfig:
             raise ValueError(
                 "hardware.yaml sets lidar.vla_input=true -- the RPLIDAR C1 is "
                 "navigation-owned and must never feed the VLA model directly "
-                "(Day 6 scope). If this is a deliberate future change, it needs "
+                "(VLA scope). If this is a deliberate future change, it needs "
                 "a schema revision, not a config flip."
             )
         if self.imu_vla_input:
             raise ValueError(
-                "hardware.yaml sets imu.vla_input=true -- the IMU is not a Day 6 "
+                "hardware.yaml sets imu.vla_input=true -- the IMU is not a "
                 "VLA input."
             )
         if self.primary_camera != "front_left":
             raise ValueError(
                 f"hardware.yaml's vla.primary_camera is {self.primary_camera!r}, "
-                "expected 'front_left' for Day 6's single-camera baseline."
+                "expected 'front_left' for the single-camera VLA contract."
             )
 
 

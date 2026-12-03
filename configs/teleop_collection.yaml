@@ -1,4 +1,8 @@
-# Field-day configuration for scripts/collect_rover_dataset.py.
+# ROS-free default configuration for scripts/collect_rover_dataset.py.
+#
+# The test suite copies and mutates this file, so it stays ROS-free and
+# unconfigured: preflight fails until sources are set. The physical rover's
+# real configuration is configs/teleop_collection.ros2_rover.yaml.
 #
 # Status labels used in this file:
 #   REQUIRED FOR FIRST CONTACT -- must be filled in before collection can start
@@ -6,9 +10,9 @@
 #   LEGACY                     -- kept only for old data; not used by new collection
 #   FUTURE                     -- declared but not implemented
 #
-# Every value that depends on hardware we have NOT confirmed is left empty or
-# unconfigured on purpose. Do not fill these with guesses.
-# See docs/teleop_collection.md ("Open hardware questions", numbered 1-13).
+# Hardware-dependent values are left empty or unconfigured on purpose. Do not
+# fill them with guesses. "hardware question N" refers to the numbered list
+# in docs/teleop_collection.md ("Open hardware questions").
 
 session:
   raw_root: datasets/raw/teleop
@@ -20,10 +24,8 @@ session:
 #   unconfigured  -- placeholder; FAILS preflight (the safe default)
 #   webcam_dev    -- laptop webcam, DEV ONLY, never rover data (cameras only)
 #   mock          -- echoes commands to a mock sink, for rehearsal only (motor only)
-#   ros2_image / ros2_odrive / ros2_twist -- real ROS2 adapters (src/vla/teleop/ros2_sources.py).
-#     This file intentionally stays ROS-free (the test suite copies/mutates it as a safe
-#     template, and `pytest` must never require ROS2) -- see
-#     configs/teleop_collection.ros2_rover.yaml for the real rover's ROS2 configuration.
+#   ros2_image / ros2_odrive / ros2_twist -- real ROS2 adapters (src/vla/teleop/ros2_sources.py),
+#     used by configs/teleop_collection.ros2_rover.yaml.
 sources:
   front_left:
     type: unconfigured          # REQUIRED FOR FIRST CONTACT: Jetson/dev-laptop camera transport (hardware questions 9, 10, 12)
@@ -47,10 +49,10 @@ sources:
 # requires a code change, since telemetry rows are plain name -> float mappings.
 telemetry_fields: []
 
-# Canonical schema 2.0 action fields, wheel velocity in m/s, positive = forward
-# for both wheels. These are NOT the currently observed /cmd_vel Twist fields;
-# a verified control adapter must produce them before a physical session can be
-# promoted. Whether accepted/applied wheel velocity is published back is open.
+# Schema 2.0 (historical) action fields, wheel velocity in m/s, positive = forward
+# for both wheels. Kept because the tests exercise schema 2.0 promotion. The real
+# rover records body-space Twist fields instead and promotes to schema 3.0 (see
+# configs/teleop_collection.ros2_rover.yaml).
 command_fields:
   - left_wheel_velocity_mps
   - right_wheel_velocity_mps
@@ -74,11 +76,9 @@ alignment:                      # OPTIONAL: tune after the first pilot session
   camera_tolerance_s: 0.02
   min_usable_frames: 10
 
-# OPTIONAL (REQUIRED FOR FIRST CONTACT before training on bounds-checked data): per-wheel
-# velocity safety bounds in m/s. The schema 2.0 action mapping itself (left/right wheel
-# velocity, a direct pass-through) is already implemented in code and does not wait on this --
-# see src/vla/converters/teleop.py:wheel_velocity_action_mapping. Null means NOT CONFIGURED;
-# validation then reports a warning rather than fabricating limits (hardware question 4).
+# OPTIONAL: per-wheel velocity bounds in m/s for schema 2.0 data (not used by schema 3.0).
+# Null means NOT CONFIGURED; validation then reports a warning rather than fabricating
+# limits (hardware question 4).
 wheel_velocity_bounds: null
 #   left_wheel_velocity_min_mps: null
 #   left_wheel_velocity_max_mps: null

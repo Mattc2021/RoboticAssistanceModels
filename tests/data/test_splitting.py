@@ -11,7 +11,7 @@ def _sequence_frames(sequence_id: str, n: int) -> list[dict]:
 
 
 def test_frames_from_one_sequence_never_cross_splits():
-    """The critical Day 5 rule: every frame belonging to one sequence must
+    """The critical rule: every frame belonging to one sequence must
     land in the same split -- never split by individual frame."""
     records = _sequence_frames("seq_a", 20) + _sequence_frames("seq_b", 20) + _sequence_frames("seq_c", 20)
     assignment = split_by_group(records, group_by="sequence_id")

@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from analysis.common import descriptive_stats, ensure_dir, pearson_correlation, write_json
 from vla.evaluation import _is_stop, _motion_category
 
-# Part 4's own diagnostic targets, verbatim -- NOT rover deployment requirements.
+# Diagnostic targets for the memorization test -- NOT rover deployment requirements.
 LINEAR_MAE_TARGET = 0.10
 ANGULAR_MAE_TARGET = 0.30
 TURN_AGREEMENT_TARGET = 0.80
@@ -55,7 +55,7 @@ def load_failure_rows(path: Path) -> list[dict]:
         ]
 
 
-# --- Part 4: memorization PASS/FAIL ------------------------------------------------
+# --- Memorization PASS/FAIL --------------------------------------------------------
 
 
 def memorization_verdict(eval_summary: dict, angular_correlation: Optional[float]) -> dict:
@@ -91,7 +91,7 @@ def memorization_verdict(eval_summary: dict, angular_correlation: Optional[float
     }
 
 
-# --- Part 5: per-action-dimension loss trend ---------------------------------------
+# --- Per-action-dimension loss trend -----------------------------------------------
 
 
 def load_action_dim_loss_rows(path: Path) -> list[dict]:
@@ -124,7 +124,7 @@ def action_dim_loss_trend(rows: list[dict]) -> dict:
     return result
 
 
-# --- Part 6: stop behavior breakdown ------------------------------------------------
+# --- Stop behavior breakdown --------------------------------------------------------
 
 
 def stop_behavior_breakdown(rows: list[dict]) -> dict:
@@ -155,7 +155,7 @@ def print_report(verdict: dict, loss_trend: dict, stop_breakdown: dict) -> None:
     for key, value in verdict["values"].items():
         print(f"  {key}: {value}")
 
-    print("\nPer-action-dimension loss trend (Part 5):")
+    print("\nPer-action-dimension loss trend:")
     if not loss_trend.get("available"):
         print("  no training_loss_by_action_dim.csv rows found")
     else:
@@ -164,7 +164,7 @@ def print_report(verdict: dict, loss_trend: dict, stop_breakdown: dict) -> None:
                   f"last-decile mean={loss_trend[f'{key}_last_decile_mean']:.4f}  "
                   f"decreased={loss_trend[f'{key}_decreased']}")
 
-    print("\nStop behavior breakdown on expert-stop frames (Part 6):")
+    print("\nStop behavior breakdown on expert-stop frames:")
     if stop_breakdown.get("expert_stop_frame_count", 0) == 0:
         print("  no expert-stop frames in this evaluation split")
     else:

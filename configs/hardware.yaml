@@ -1,13 +1,14 @@
 # Descriptive record of what the physical rover actually carries -- not
 # driver code. Nothing under src/vla/ imports a sensor SDK because of this
 # file; it exists so the project has one place recording hardware reality,
-# and so src/vla/hardware.py can assert the Day 6 architecture boundary
+# and so src/vla/hardware.py can assert the architecture boundary
 # (LiDAR/IMU are never a VLA input) against something concrete instead of
 # a comment.
 #
-# sensor_id values stay null until the actual Jetson Orin bring-up
-# determines which physical camera maps to which CSI sensor -- never guess
-# that mapping ahead of the real hardware.
+# The cameras are read through the rover's ROS2 camera node
+# (/camera/left/image_raw = front_left, /camera/right/image_raw =
+# front_right; see configs/teleop_collection.ros2_rover.yaml). CSI sensor
+# ids are handled by that node, so sensor_id stays null here.
 
 compute:
   platform: jetson_orin_nano
@@ -16,17 +17,17 @@ cameras:
   model: waveshare_imx219_83_stereo
 
   # Confirmed by the sensor datasheet -- the IMX219's full native resolution.
-  # This is NOT the capture resolution (how the Jetson actually streams frames,
-  # still TODO(HARDWARE) below) and NOT the model input resolution (whatever
-  # SmolVLA's own preprocessing resizes to -- see src/vla/config.py /
-  # configs/vla.yaml; no downsample size is hard-coded here since none exists
-  # in the training pipeline yet).
+  # This is NOT the capture resolution (what the ROS2 camera node publishes,
+  # see the TODO below) and NOT the model input resolution (whatever
+  # SmolVLA's own preprocessing resizes to; no downsample size is hard-coded
+  # in this repo).
   sensor_resolution:
     width_px: 3280
     height_px: 2464
 
-  # TODO(HARDWARE): capture resolution (what the Jetson actually streams at)
-  # is not yet decided. Do not assume it matches sensor_resolution above.
+  # TODO(HARDWARE): record the resolution the ROS2 camera node publishes (the
+  # width/height fields of a /camera/left/image_raw message). Do not assume it
+  # matches sensor_resolution above.
   capture_resolution:
     width_px: null
     height_px: null
@@ -43,11 +44,9 @@ cameras:
 
   baseline_m: 0.060
 
-  # TODO(HARDWARE): confirm the Jetson-side camera access method (ROS2 node,
-  # GStreamer, V4L2, or other), the dev-laptop stream method, the frame
-  # timestamp source, and which physical camera is front_left vs. front_right
-  # (hardware questions 9-12 in docs/teleop_collection.md). None of these are
-  # guessed here.
+  # Camera access is the ROS2 camera node described in the header. Frame
+  # timestamps come from each message's header stamp, falling back to receipt
+  # time when the stamp is missing (src/vla/teleop/ros2_sources.py).
 
 imu:
   model: icm20948

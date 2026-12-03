@@ -84,7 +84,7 @@ def test_real_training_run_and_checkpoint_reload(tiny_lerobot_dataset, tmp_path)
     # total >= train compute alone, since total also includes batch loading.
     assert summary.median_total_step_latency_ms >= summary.median_step_latency_ms
 
-    # Fresh-process-style reload, same guarantee Day 6.0 established.
+    # Fresh-process-style reload, same guarantee as the smoke test.
     from vla.config import load_vla_config, select_device
     from vla.policy import reload_policy_for_inference
 
@@ -134,7 +134,7 @@ def test_short_action_horizon_training_and_reload_preserves_chunk_size(tiny_lero
     """Real GPU run of the next experiment's exact configuration: chunk_size=10,
     n_action_steps=10 (vs. the 50/50 default), with the action-padding-mask
     alias active and action_horizon_diagnostics.json written. Also covers
-    Part 7 item 10: checkpoint save/reload must preserve chunk_size/n_action_steps."""
+    checkpoint save/reload must preserve chunk_size/n_action_steps."""
     from vla.training import TrainingConfig, train
 
     dataset_root, splits_path = tiny_lerobot_dataset
@@ -150,12 +150,12 @@ def test_short_action_horizon_training_and_reload_preserves_chunk_size(tiny_lero
     assert summary.chunk_size == 10
     assert summary.n_action_steps == 10
 
-    # Part 1.2: saved in training_config.yaml and summary.json.
+    # Saved in training_config.yaml and summary.json.
     training_config_yaml = yaml.safe_load((output_dir / "training_config.yaml").read_text(encoding="utf-8"))
     assert training_config_yaml["chunk_size"] == 10
     assert training_config_yaml["n_action_steps"] == 10
 
-    # Part 4: horizon diagnostics written, scoped to chunk_size=10, never failing training
+    # Horizon diagnostics written, scoped to chunk_size=10, never failing training
     # merely because this tiny fixture's short episodes are heavily padded at chunk_size=10.
     diagnostics_path = output_dir / "action_horizon_diagnostics.json"
     assert diagnostics_path.is_file()
@@ -163,7 +163,7 @@ def test_short_action_horizon_training_and_reload_preserves_chunk_size(tiny_lero
     assert diagnostics["chunk_size"] == 10
     assert diagnostics["total_samples"] > 0
 
-    # Part 7 item 10: fresh-process-style reload preserves chunk_size/n_action_steps.
+    # Fresh-process-style reload preserves chunk_size/n_action_steps.
     from vla.config import load_vla_config, select_device
     from vla.policy import reload_policy_for_inference
 
@@ -175,7 +175,7 @@ def test_short_action_horizon_training_and_reload_preserves_chunk_size(tiny_lero
 
 
 def test_fixed_noise_evaluation_is_deterministic_on_real_checkpoint(tiny_lerobot_dataset, tmp_path):
-    """Real GPU confirmation of Part 5: same checkpoint + same input + same
+    """Real GPU confirmation of fixed-noise determinism: same checkpoint + same input + same
     noise seed must reproduce identical predictions; a different seed need not."""
     from vla.config import load_vla_config, select_device
     from vla.evaluation import evaluate_offline
@@ -249,7 +249,7 @@ def test_offline_evaluation_on_held_out_split(tiny_lerobot_dataset, tmp_path):
 
 
 def test_true_resume_continues_optimizer_and_global_step(tiny_lerobot_dataset, tmp_path):
-    """Part 4's real-GPU proof: a SECOND, separate train() call with resume_from must
+    """Real-GPU proof of true resume: a SECOND, separate train() call with resume_from must
     restore real optimizer state and continue the global step count, not restart at 0."""
     from vla.training import TRAINING_STATE_FILENAME, TrainingConfig, load_training_state, train
 
@@ -297,7 +297,7 @@ def test_true_resume_continues_optimizer_and_global_step(tiny_lerobot_dataset, t
 
 
 def test_resume_from_weights_only_checkpoint_is_refused(tiny_lerobot_dataset, tmp_path):
-    """A checkpoint saved before this feature existed (or with its state file removed) has
+    """A weights-only checkpoint (or one with its state file removed) has
     no training_state.pt -- must be refused, never silently treated as a valid resume."""
     from vla.training import TRAINING_STATE_FILENAME, TrainingConfig, train
 

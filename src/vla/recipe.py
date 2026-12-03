@@ -1,9 +1,9 @@
 """Canonical, frozen TRAINING-HYPERPARAMETER recipe for the continuous
-`[linear_velocity_mps, angular_velocity_radps]` rover policy (Part 5 of the
+`[linear_velocity_mps, angular_velocity_radps]` rover policy (from the
 continuous-action SmolVLA deployment-path investigation) -- a single place
 to look when launching a production run, instead of re-deriving the
 known-good hyperparameters from scattered memorization-experiment notes
-(docs/vla.md / the project CLAUDE.md's day-by-day log).
+(docs/vla.md / docs/devlog.md).
 
 This does NOT duplicate the rover's input/output CONTRACT (cameras, state
 fields, action fields, normalization, safety bounds) -- that already lives

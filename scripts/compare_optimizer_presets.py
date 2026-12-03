@@ -1,4 +1,4 @@
-"""Part 5 of the continuous-action SmolVLA fitting investigation: compare
+"""Diagnostic from the continuous-action SmolVLA fitting investigation (docs/devlog.md): compare
 the rover's own ("legacy") optimizer construction in src/vla/training.py's
 train() against SmolVLAConfig.get_optimizer_preset()/get_scheduler_preset().
 

@@ -426,11 +426,11 @@ def _write_markdown_summary(output: Path, summary: dict, inventory_rows: list[di
     if day2 or day35:
         observed_bits = []
         if day2:
-            observed_bits.append(f"Day 2 zero-shot baseline (n=100): Recall@0.50={day2['recall_at_50']:.2f}, {day2['failed_detection_count']} failed detections.")
+            observed_bits.append(f"Zero-shot baseline (n=100): Recall@0.50={day2['recall_at_50']:.2f}, {day2['failed_detection_count']} failed detections.")
         if day35:
             observed_bits.append(f"Full split (n={day35['number_samples']}): baseline Recall@0.50={day35['baseline_recall_at_50']:.3f} -> "
                                   f"reranked {day35['reranked_recall_at_50']:.3f}; regression rate {day35['regression_rate']:.1%}.")
-        observed_bits.append(f"Canonical hard-negative count (deduplicated across Day 2-4 stages): {g.get('hard_negative_count', 0)}, "
+        observed_bits.append(f"Canonical hard-negative count (deduplicated across grounding/tracking stages): {g.get('hard_negative_count', 0)}, "
                               f"categories: {g.get('hard_negative_failure_counts', {})}.")
         unknown_frac = (g.get('hard_negative_failure_counts', {}).get('UNKNOWN', 0) / g['hard_negative_count']) if g.get('hard_negative_count') else 0
         _section(lines, "03-05", "Grounding DINO evaluation",
@@ -448,7 +448,7 @@ def _write_markdown_summary(output: Path, summary: dict, inventory_rows: list[di
         rates = [s["temporal_stats"]["mean_hz"] for s in sessions if s["temporal_stats"]["mean_hz"]]
         total_switches = sum(s["identity_switch_count"] for s in sessions)
         _section(lines, "06-09", "Tracking sessions",
-                  measured="Per-session frame count and duration, tracking-state frequency (only states actually logged, no fixed list assumed), and event-type counts, from Day 4.75's real recorded live-tracking sessions.",
+                  measured="Per-session frame count and duration, tracking-state frequency (only states actually logged, no fixed list assumed), and event-type counts, from real recorded live-tracking sessions.",
                   observed=(f"{len(sessions)} real sessions, {sum(s['frame_count'] for s in sessions)} total frames. "
                             f"Mean sample rate ranges {min(rates):.1f}-{max(rates):.1f}Hz across sessions -- the longest session "
                             f"(1,821 frames, 133s) runs far faster (mean {max(rates):.1f}Hz) than the shortest two (~2.7Hz), consistent with "
@@ -529,7 +529,7 @@ def _write_markdown_summary(output: Path, summary: dict, inventory_rows: list[di
     if ref.get("available"):
         lines.append(f"`{ref['repo_id']}`: {ref['episode_count']} episodes, {ref['frame_count']} frames, cameras={ref['camera_keys']}, "
                       f"action_dim={ref['action_dim']}, state_dim={ref['state_dim']}. This is a **6-DoF robot arm** pick-place dataset used "
-                      "only to validate that the SmolVLA software pipeline works in this environment (Day 6.0) -- it is never rover evidence "
+                      "only to validate that the SmolVLA software pipeline works in this environment -- it is never rover evidence "
                       "and its statistics are never mixed with rover statistics anywhere in this report.")
     else:
         lines.append(f"{DATA_NOT_YET_AVAILABLE}: {ref.get('reason', 'not loaded this run')}.")

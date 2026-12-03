@@ -3,7 +3,7 @@ tracking-sequence continuity.
 
 Never silently repairs invalid data -- a malformed box is reported, never
 coordinate-swapped or clamped; a missing field fails validation rather
-than being fabricated. See Day 5 spec section 11.
+than being fabricated.
 """
 from __future__ import annotations
 

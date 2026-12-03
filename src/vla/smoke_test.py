@@ -1,4 +1,4 @@
-"""Orchestrates the Day 6.0 VLA smoke test:
+"""Orchestrates the VLA stack smoke test:
 
     known LeRobot dataset -> SmolVLA -> forward -> backward ->
     mini training -> checkpoint -> (fresh process) reload -> inference

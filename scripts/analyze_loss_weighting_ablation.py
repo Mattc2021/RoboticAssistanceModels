@@ -1,8 +1,8 @@
-"""Parts 5/6 of the targeted continuous-action loss-weighting investigation: compare the
+"""Diagnostic from the continuous-action loss-weighting investigation (docs/devlog.md): compare the
 four tiny memorization-split ablation variants (A/B/C/D, each trained+evaluated by
 scripts/train_rover_vla.py + scripts/evaluate_rover_vla.py onto
 outputs/vla/evaluation/loss_weighting_ablation_<name>), and select one weighting recipe
-(or reject all of them) by the task's explicit, documented rule.
+(or reject all of them) by an explicit, documented rule.
 
 Reads ONLY each variant's own summary.json + failure_analysis.csv -- never re-runs
 inference, never touches a checkpoint or dataset. Reuses vla.evaluation's own
@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from analysis.common import angular_near_zero_diagnostic, ensure_dir, pearson_correlation, write_csv_table, write_json
 from vla.evaluation import _angular_class  # noqa: F401 -- see module docstring; same deadband as the rest of the pipeline
 
-# Part 6's pass bar for "preserving turning": corr(omega) must stay above this for a
+# Pass bar for "preserving turning": corr(omega) must stay above this for a
 # candidate to even be considered -- below it, turning itself is already broken.
 CORR_OMEGA_MIN = 0.95
 
@@ -52,7 +52,7 @@ def load_frame_rows(csv_path: Path) -> list[dict]:
 
 
 def direction_breakdown(rows: list[dict], *, threshold: float = 0.05) -> dict:
-    """Part 5's "do not destroy turning while fixing zero" check: splits frames by the
+    """"Do not destroy turning while fixing zero" check: splits frames by the
     RAW expert omega sign/magnitude into three disjoint groups and reports each group's own
     angular error and class-agreement rate (via _angular_class, so "agreement" here means
     the SAME left/straight/right deadband classification the rest of the pipeline uses --
@@ -81,7 +81,7 @@ def direction_breakdown(rows: list[dict], *, threshold: float = 0.05) -> dict:
 
 
 def load_variant_metrics(name: str, eval_dir: Path) -> dict:
-    """Part 5's full per-variant metrics bundle, assembled entirely from files
+    """Full per-variant metrics bundle, assembled entirely from files
     scripts/evaluate_rover_vla.py already wrote."""
     eval_dir = Path(eval_dir)
     summary = load_summary(eval_dir)
@@ -111,8 +111,8 @@ def load_variant_metrics(name: str, eval_dir: Path) -> dict:
 
 
 def select_weighting_recipe(variants: list[dict]) -> dict:
-    """Part 6's explicit, documented selection rule -- NOT a weighted score (the task asks
-    for a qualitative preference rule here, unlike Part 5 of the prior full-dataset task).
+    """Explicit, documented selection rule -- deliberately a qualitative preference rule,
+    NOT a weighted score (unlike scripts/analyze_production_checkpoints.py).
 
     A variant (B/C/D only -- the control A is never itself "selected", it is the baseline
     everything else is compared against) is an ELIGIBLE candidate only if, relative to A:
@@ -121,9 +121,9 @@ def select_weighting_recipe(variants: list[dict]) -> dict:
         tolerance -- see TURN_AGREEMENT_NOISE_TOLERANCE)
       - linear_mae is not materially worsened (<= A's * (1 + LINEAR_MAE_REGRESSION_TOLERANCE))
     Among eligible candidates, the winner is the one with the LOWEST median |pred omega| on
-    near-zero-expert-omega frames (Part 6's primary ask: "reduces median |pred omega| on
-    zero-omega frames"), with stop_accuracy as the documented tie-break (never the primary
-    criterion, per the task's explicit "do NOT choose purely by stop accuracy").
+    near-zero-expert-omega frames (the goal of the investigation), with stop_accuracy as the
+    documented tie-break (never the primary criterion -- choosing purely by stop accuracy
+    is deliberately avoided).
 
     If no candidate is eligible, returns a LOSS WEIGHTING REJECTED verdict and keeps A."""
     by_name = {v["variant"]: v for v in variants}

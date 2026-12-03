@@ -45,7 +45,7 @@ def test_run_inference_without_reranker_matches_day2_behavior(tmp_path):
 
     result = run_inference(model, sample)
 
-    assert result.metrics.top1_iou == 0.0  # highest confidence (wrong box) wins, as in Day 2
+    assert result.metrics.top1_iou == 0.0  # highest confidence (wrong box) wins, as in the zero-shot baseline
     assert result.reranking_result is None
     assert result.baseline_metrics is None
 

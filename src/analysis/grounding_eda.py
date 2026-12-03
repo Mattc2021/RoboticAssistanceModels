@@ -1,6 +1,6 @@
 """EDA for the RefCOCO/RefCOCO+/RefCOCOg grounding data and existing
-Grounding DINO evaluation outputs (Day 2/3/3.5/3.75's `outputs/grounding/`
-runs).
+Grounding DINO evaluation outputs (the baseline and reranker runs under
+`outputs/grounding/`).
 
 Language-corpus statistics are read directly from the raw refer-toolkit
 files (`refs(<partition>).p` + `instances.json`) -- the same files
@@ -8,7 +8,7 @@ files (`refs(<partition>).p` + `instances.json`) -- the same files
 (which doesn't expose category_id), and never through any code path that
 could write back into `datasets/raw/`. Evaluation-run statistics are read
 from each run directory's own `metrics.json`/`predictions.csv`; failure
-categories reuse `data.hard_negatives.aggregate_failures` (Day 5's own
+categories reuse `data.hard_negatives.aggregate_failures` (the shared
 cross-stage canonicalization, read-only) rather than re-deriving a second
 taxonomy.
 """
@@ -206,7 +206,7 @@ def plot_failure_categories(failure_type_counts: dict[str, int], output_path: Pa
 
 def plot_model_comparison(metrics: dict, run_label: str, output_path: Path) -> None:
     """Uses the baseline_*/reranked_* fields a full-split run's own
-    metrics.json already carries (Day 3.5/3.75 compute both in one pass) --
+    metrics.json already carries (full-split runs compute both in one pass) --
     never recomputes model inference."""
     labels = ["Recall@0.50", "Recall@0.75", "Mean IoU", "Wrong-instance count"]
     baseline = [metrics.get("baseline_recall_at_50"), metrics.get("baseline_recall_at_75"),

@@ -308,7 +308,7 @@ def row_from_telemetry(telemetry: dict) -> dict:
     """Projects a received telemetry message down to exactly StepLog's own
     field set (dropping the server-added envelope fields: type/
     protocol_version/session_id/message_sequence/rover_monotonic_timestamp)
-    -- Part 20's optional --save-csv writes THIS. Note this is StepLog's
+    -- the optional --save-csv writes THIS. Note this is StepLog's
     full field set including `step`, which is one column wider than
     scripts/run_rover_vla.py's own --log-csv (whose CSV_FIELDS omits
     `step`) -- not byte-identical, but every other column matches, and the
@@ -576,7 +576,7 @@ def register_callbacks(app, client: RoverTelemetryClient) -> None:
         # Only ever enqueues (non-blocking) via the client's own sender
         # thread -- never calls a socket method directly from this Dash
         # callback. "Current prompt" is deliberately NOT updated here
-        # (no optimistic reporting, Part 12) -- it only ever reflects
+        # (no optimistic reporting) -- it only ever reflects
         # telemetry/ack, both read in the _poll callback above.
         if value:
             client.send_set_instruction(value)

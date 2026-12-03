@@ -50,7 +50,7 @@ class VLAConfig:
         if self.hardware_features.lidar_used_by_vla:
             raise ValueError(
                 "configs/vla.yaml sets hardware_features.lidar_used_by_vla=true -- "
-                "LiDAR must never be a Day 6 VLA input (see configs/hardware.yaml)."
+                "LiDAR must never be a VLA input (see configs/hardware.yaml)."
             )
 
 

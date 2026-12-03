@@ -8,8 +8,8 @@ reporting.
 
 Nothing in this module interprets a motor command's units. Command and
 state payloads are plain name -> float mappings exactly as the source
-reported them; the field names are recorded verbatim so a later converter
-can decide what they mean once the hardware interface is confirmed.
+reported them; the field names are recorded verbatim so the converter
+(src/vla/converters/teleop.py) decides what they mean at promotion time.
 """
 from __future__ import annotations
 

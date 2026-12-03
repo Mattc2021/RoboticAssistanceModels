@@ -2,9 +2,7 @@
 
 Deliberately thin: this module reads and writes the registry file; it does
 not decide *when* a dataset's status should change (validate_data.py does
-that, and only it should -- per Day 5 spec, "Do not manually mark a
-dataset VALIDATED. The validation script should determine validation
-state").
+that, and only it should: never mark a dataset VALIDATED by hand).
 """
 from __future__ import annotations
 

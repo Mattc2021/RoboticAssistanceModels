@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""Live camera grounding with persistent target tracking (Day 4.75).
+"""Live camera grounding with persistent target tracking.
 
-Grounding DINO + the Day 3.75 reranker acquire a target; a CSRT tracker
+Grounding DINO + the v2 spatial reranker acquire a target; a CSRT tracker
 then follows it frame-to-frame so semantic inference only has to run on
 acquisition, periodic verification, and reacquisition after loss -- not
 every frame. See src/tracking/target_manager.py for the state machine.

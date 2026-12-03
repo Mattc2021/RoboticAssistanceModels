@@ -303,7 +303,7 @@ def test_compute_action_horizon_diagnostics_empty_train_indices_returns_none_sta
     assert diagnostics["mean_valid_actions"] is None
 
 
-# --- per-action-dimension loss diagnostic (memorization test, Part 5) -----------
+# --- per-action-dimension loss diagnostic (memorization test) ------------------
 
 
 def test_training_config_log_action_dim_loss_defaults_false(tmp_path):
@@ -390,7 +390,7 @@ def test_compute_action_dim_losses_truncates_away_extra_action_dims():
 
 
 # --- compute_full_action_dim_losses / per_dimension_loss_means / classify_action_dim_participation /
-# compute_masked_action_dim_loss (continuous-action-fitting investigation, Parts 1-3) ------------------
+# compute_masked_action_dim_loss (continuous-action-fitting investigation) -------------------------
 
 
 class _FakeFullDimAction:
@@ -543,7 +543,7 @@ def test_compute_zero_omega_mask_would_misclassify_if_given_normalized_values():
     this function has no normalization-stats parameter, so passing the RAW tensor (as
     train()'s _next_batch does) is what keeps the classification normalization-invariant.
     Passing something normalization-shaped instead demonstrably breaks it, which is exactly
-    why Part 2 requires the raw tensor."""
+    why the raw tensor is required."""
     import torch
 
     raw = torch.tensor([[[0.1, 0.03]]])  # raw omega = 0.03 -- near-zero (<= 0.05)
@@ -705,7 +705,7 @@ def test_training_config_accepts_custom_loss_weights(tmp_path):
     assert (config.linear_action_weight, config.angular_action_weight, config.zero_omega_weight) == (1.0, 2.0, 3.0)
 
 
-# --- Part 4: resume-safe checkpointing (save_training_state/load_training_state/RNG) --------
+# --- Resume-safe checkpointing (save_training_state/load_training_state/RNG) ----------------
 
 
 def test_save_and_load_training_state_roundtrip(tmp_path):

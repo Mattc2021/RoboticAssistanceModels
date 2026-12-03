@@ -4,7 +4,7 @@ src/vla/lerobot_writer.py from generated/converted RoverEpisode
 directories) -- never on lerobot/svla_so100_pickplace, which stays
 pipeline-validation-only (see docs/vla.md). Reuses the same
 make_policy/make_pre_post_processors/resolve_delta_timestamps calls as
-src/vla/policy.py and Day 6.0's smoke test; nothing about SmolVLA's own
+src/vla/policy.py and the smoke test; nothing about SmolVLA's own
 training mechanics is reimplemented here.
 
 Loss trending down during training is recorded for observability only --
@@ -130,11 +130,11 @@ class TrainingConfig:
     # without needing true optimizer/scheduler-state resume (which this module does not
     # implement -- see train()'s docstring note on weights-only vs. true resume).
     checkpoint_steps: Optional[tuple[int, ...]] = None
-    # True optimizer/scheduler/global-step resume (Part 4). None (default) preserves exact
+    # True optimizer/scheduler/global-step resume. None (default) preserves exact
     # historical behavior: a fresh run from `pretrained`, starting at global step 0. When
     # set, this must be a checkpoint directory saved by THIS module (containing both the
-    # usual policy/preprocessor/postprocessor files AND training_state.pt) -- a checkpoint
-    # saved before this feature existed (weights-only) is refused, never silently treated
+    # usual policy/preprocessor/postprocessor files AND training_state.pt) -- a weights-only
+    # checkpoint is refused, never silently treated
     # as a valid resume point (see train()'s resume branch).
     resume_from: Optional[Path] = None
     # Targeted continuous-action loss weighting investigation (additive; only takes effect
@@ -250,7 +250,7 @@ def compute_action_horizon_diagnostics(ds_meta, train_indices: list[int], action
     train-split episode's [dataset_from_index, dataset_to_index) bounds --
     the same formula LeRobotDataset._get_query_indices() itself uses, so this
     never needs to call __getitem__ (no image decoding) to get exact counts.
-    Scoped to the TRAIN split only, per spec. Never fails training merely
+    Scoped to the TRAIN split only. Never fails training merely
     because some samples are padded -- this is purely descriptive."""
     chunk_size = len(action_delta_indices)
     valid_counts: list[int] = []
@@ -336,9 +336,9 @@ def compute_full_action_dim_losses(policy, batch: dict):
     policy.model.forward() + time-mask sequence forward() and
     compute_action_dim_losses() both use -- never forks SmolVLAPolicy.forward().
 
-    Call under torch.no_grad() for read-only inspection (Part 1's shape/
+    Call under torch.no_grad() for read-only inspection (the shape/
     per-dimension-loss report); call with grad enabled (a fresh call, no
-    no_grad) to test gradient flow into policy.model.action_out_proj (Part 2)."""
+    no_grad) to test gradient flow into policy.model.action_out_proj."""
     from lerobot.policies.smolvla.modeling_smolvla import OBS_LANGUAGE_ATTENTION_MASK, OBS_LANGUAGE_TOKENS
 
     images, img_masks = policy.prepare_images(batch)
@@ -362,7 +362,7 @@ def per_dimension_loss_means(losses) -> list[float]:
 
 
 def classify_action_dim_participation(per_dim_means: list[float], real_action_dim: int, epsilon: float = 1e-6) -> dict:
-    """Part 1's explicit verdict: do action dimensions >= real_action_dim
+    """Verdict: do action dimensions >= real_action_dim
     (padding -- see pad_vector() in modeling_smolvla.py, which zero-pads at
     the END of the last dimension) contribute to the scalar loss
     SmolVLAPolicy.forward() actually returns. `epsilon` only absorbs
@@ -385,7 +385,7 @@ def classify_action_dim_participation(per_dim_means: list[float], real_action_di
 
 
 def compute_masked_action_dim_loss(policy, batch: dict):
-    """Part 3's minimal local compatibility fix, only used when
+    """Minimal local compatibility fix, only used when
     TrainingConfig.mask_padded_action_dims=True: identical to
     compute_full_action_dim_losses() except the mean is taken only over the
     real action width -- read from policy/dataset metadata via
@@ -407,7 +407,7 @@ def resolve_action_dim_index(action_fields: tuple[str, ...], field_name: str) ->
     """Looks up `field_name`'s position within `action_fields` BY NAME, never a hardcoded
     index -- schema 1.0/3.0's action_fields happen to be
     ('linear_velocity_mps', 'angular_velocity_radps'), but this must not assume that order
-    is fixed forever (see Part 1's explicit instruction not to hardcode dimension indices)."""
+    is fixed forever, so dimension indices are never hardcoded."""
     try:
         return action_fields.index(field_name)
     except ValueError:
@@ -417,7 +417,7 @@ def resolve_action_dim_index(action_fields: tuple[str, ...], field_name: str) ->
 def build_action_dim_weights(
     action_fields: tuple[str, ...], *, linear_action_weight: float = 1.0, angular_action_weight: float = 1.0,
 ) -> list[float]:
-    """Part 1: per-real-action-dimension static weight vector (length len(action_fields)),
+    """Per-real-action-dimension static weight vector (length len(action_fields)),
     built by NAME lookup against the dataset's own action_fields metadata -- never a
     hardcoded [w0, w1] literal. Defaults to all-1.0, which is a no-op weight vector."""
     weights = [1.0] * len(action_fields)
@@ -427,7 +427,7 @@ def build_action_dim_weights(
 
 
 def compute_zero_omega_mask(raw_actions, *, angular_dim_index: int, threshold: float):
-    """Part 2: boolean mask, shape (batch, chunk_size) -- True where the RAW (unnormalized)
+    """Boolean mask, shape (batch, chunk_size) -- True where the RAW (unnormalized)
     expert angular_velocity_radps target at that timestep satisfies abs(raw_omega) <=
     threshold. `raw_actions` MUST be captured before the preprocessor's normalization step
     (see train()'s _next_batch, which saves a copy of batch[ACTION] right before calling
@@ -451,15 +451,15 @@ def compute_action_dim_weight_tensor(
 
     All weights default to 1.0, producing an all-ones tensor: multiplying `losses` by it and
     taking `.mean()` is mathematically identical to compute_masked_action_dim_loss()'s own
-    `.mean()` -- Part 3's "defaults reproduce current behavior" requirement holds by
-    construction, not just by testing.
+    `.mean()` -- default weights reproduce the unweighted loss by construction, not just
+    by testing.
 
     angular_action_weight and zero_omega_weight combine MULTIPLICATIVELY on the angular
     dimension only: a near-zero-expert-omega timestep's effective angular weight is
     angular_action_weight * zero_omega_weight; a normal-turning timestep's is just
-    angular_action_weight. This is a documented design choice for Part 4's "combined"
-    variant D -- the task's worked example only specifies the two weights independently,
-    not how they compose, so the combination rule is spelled out here rather than left
+    angular_action_weight. This is a deliberate design choice (the "combined" variant of the
+    loss-weighting ablation): the two weights are specified independently, so how they
+    compose is spelled out here rather than left
     implicit.
 
     `raw_actions` is used ONLY to decide the zero-omega mask (see compute_zero_omega_mask) --
@@ -489,7 +489,7 @@ def compute_weighted_masked_action_dim_loss(
     linear_action_weight: float = 1.0, angular_action_weight: float = 1.0,
     zero_omega_weight: float = 1.0, zero_omega_threshold_radps: float = 0.05,
 ):
-    """Parts 1-2's generalization of compute_masked_action_dim_loss(): identical masking
+    """Generalization of compute_masked_action_dim_loss(): identical masking
     (time-padding, then truncation to the real action width read from
     policy.config.action_feature.shape[0], never hardcoded) PLUS optional per-action-dimension
     and near-zero-omega loss weighting, applied only to the real action dimensions, after both
@@ -527,7 +527,7 @@ def _set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-# Part 4: resume-safe checkpointing. Every checkpoint this module writes (intermediate or
+# Resume-safe checkpointing. Every checkpoint this module writes (intermediate or
 # final) saves this file alongside the usual policy/preprocessor/postprocessor files, so any
 # of them can later be passed to TrainingConfig.resume_from for a TRUE optimizer/scheduler/
 # global-step resume -- never a weights-only one silently presented as equivalent.
@@ -535,8 +535,8 @@ TRAINING_STATE_FILENAME = "training_state.pt"
 
 
 def capture_rng_state() -> dict:
-    """python/numpy/torch(+cuda) RNG state -- "RNG state where practical" per Part 4's own
-    wording. Does NOT capture the DataLoader's own worker/iterator position: a resumed run
+    """python/numpy/torch(+cuda) RNG state, where practical. Does NOT capture
+    the DataLoader's own worker/iterator position: a resumed run
     starts a fresh pass over the dataset rather than continuing mid-epoch (see train()'s
     resume branch docstring) -- this is an explicit, documented limitation, never silently
     claimed as full determinism."""
@@ -645,9 +645,9 @@ def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> Trainin
     summary.chunk_size = effective_chunk_size
     summary.n_action_steps = effective_n_action_steps
 
-    # Part 4: true resume vs. fresh training. resume_from must be a checkpoint THIS module
-    # saved (policy weights + training_state.pt) -- a weights-only checkpoint (e.g. one
-    # saved before this feature existed) is refused rather than silently resumed as if it
+    # True resume vs. fresh training. resume_from must be a checkpoint THIS module
+    # saved (policy weights + training_state.pt) -- a weights-only checkpoint is refused
+    # rather than silently resumed as if it
     # carried optimizer/scheduler state it does not have.
     training_state = None
     pretrained_path_for_processors = config.pretrained

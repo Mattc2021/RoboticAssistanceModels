@@ -1,19 +1,18 @@
-# TEMPLATE for the real rover's ROS2 configuration. NOT used by any test, and
-# not loaded by default -- pass it explicitly:
+# The physical rover's ROS2 configuration: camera, ODrive telemetry, and
+# teleop command topics. Used by scripts/run_rover_vla.py (its default
+# --teleop-config) and by the bin/*.sh wrappers; pass it explicitly to the
+# collection script:
 #
 #   python scripts/collect_rover_dataset.py --config configs/teleop_collection.ros2_rover.yaml --preflight-only
 #
-# configs/teleop_collection.yaml (the default) is deliberately left as the
-# ROS-free "unconfigured" template: the test suite copies/mutates that exact
-# file, and normal `pytest` must never require a ROS2 installation (see
-# docs/teleop_collection.md's "Physical ROS2 data path" section). This file
-# is where the real rover's ROS2 topic names belong instead.
+# configs/teleop_collection.yaml (the collection default) stays ROS-free on
+# purpose: the test suite copies and mutates that file, and plain `pytest`
+# must never require a ROS2 installation. Not used by any test.
 #
-# Everything marked CONFIRMED below comes from the first observed ROS2 graph
-# during rover integration (joystick -> teleop_twist_joy -> /cmd_vel_joy ->
-# twist_mux -> /cmd_vel -> odrive_driver). Everything marked NOT YET CONFIRMED
-# is left blank on purpose -- do not fill it with a guess; see
-# docs/teleop_collection.md's "Open hardware questions".
+# Topic names and message types match the rover's ROS2 graph
+# (joystick -> teleop_twist_joy -> /cmd_vel_joy -> twist_mux -> /cmd_vel ->
+# odrive_driver) and were used for the full_episode_v1 collection and the
+# live VLA runs. Values left null are unknown; do not fill them with a guess.
 
 session:
   raw_root: datasets/raw/teleop
@@ -22,41 +21,41 @@ session:
   camera_queue_size: 8
   ros2_node_name: teleop_data_logger_bridge   # OPTIONAL: rclpy node name for the shared bridge
 
-# Source types now include three ROS2 adapters (src/vla/teleop/ros2_sources.py):
+# ROS2 source types (src/vla/teleop/ros2_sources.py):
 #   ros2_image   -- sensor_msgs/Image camera topic (cameras only)
 #   ros2_odrive  -- 6 raw ODrive telemetry topics, one per field (robot_telemetry only)
 #   ros2_twist   -- geometry_msgs/Twist command topic, reported as operator_requested (teleop_input only)
 sources:
   front_left:
     type: ros2_image
-    topic: /camera/left/image_raw   # OBSERVED on the rover ROS2 graph; encoding/timestamp behavior still verified at runtime
+    topic: /camera/left/image_raw   # the model's camera; encoding and header timestamps are checked at runtime
   front_right:
     type: ros2_image
     optional: true
-    topic: /camera/right/image_raw  # OBSERVED on the rover ROS2 graph; physical left/right mapping still requires bench confirmation
+    topic: /camera/right/image_raw  # recorded when present; not a model input
   robot_telemetry:
     type: ros2_odrive
     message_type: std_msgs/Float32   # fallback only; override each field below after `ros2 topic type` verification
     max_skew_s: 0.075                # reject mixed-age telemetry snapshots rather than fabricating coherence
-    topics:
+    topics:                          # message types verified against `ros2 topic type` on the rover
       left_encoder_count:
         topic: /odrive/left/encoder_count
-        message_type: std_msgs/Int32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Int32
       right_encoder_count:
         topic: /odrive/right/encoder_count
-        message_type: std_msgs/Int32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Int32
       left_position_turns:
         topic: /odrive/left/position
-        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Float32
       right_position_turns:
         topic: /odrive/right/position
-        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Float32
       left_velocity_turns_s:
         topic: /odrive/left/velocity
-        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Float32
       right_velocity_turns_s:
         topic: /odrive/right/velocity
-        message_type: std_msgs/Float32   # TODO(HARDWARE): verify exact scalar type
+        message_type: std_msgs/Float32
   teleop_input:
     type: ros2_twist
     topic: /cmd_vel_joy          # CONFIRMED: observed operator_requested_twist topic (joystick -> teleop_twist_joy)
@@ -77,9 +76,8 @@ telemetry_fields:
 # These are body-space Twist fields (linear.x, angular.z) from /cmd_vel_joy -- exactly what
 # schema 3.0's default mapping (twist_passthrough_action_mapping) needs; this is NOT the
 # historical schema 2.0 wheel-velocity action (left/right_wheel_velocity_mps), which no real
-# ROS2 session has ever produced (see docs/teleop_collection.md's "Physical ROS2 data path").
-# A session recorded with this config promotes to schema 3.0 (promote_teleop_dataset.py's
-# default) once the camera/ODrive topics above are confirmed at the bench.
+# ROS2 session has ever produced. Sessions recorded with this config promote to schema 3.0
+# (promote_teleop_dataset.py's default).
 command_fields:
   - linear_velocity_mps
   - angular_velocity_radps
@@ -97,5 +95,6 @@ alignment:
   camera_tolerance_s: 0.02
   min_usable_frames: 10
 
-# NOT YET CONFIRMED (hardware question 4) -- left null on purpose.
+# Schema 2.0 (wheel-velocity action) bounds only; not used by schema 3.0. Left null because
+# no per-wheel limits have been specified.
 wheel_velocity_bounds: null

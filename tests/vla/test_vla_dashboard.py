@@ -367,7 +367,7 @@ def test_register_callbacks_against_a_fake_client():
 
 def test_dashboard_cannot_send_velocity_or_deadman_commands():
     """The dashboard's ONLY outbound message type is set_instruction
-    (Part 7) -- confirmed by reading every call to client.send_* across
+    -- confirmed by reading every call to client.send_* across
     this module's source rather than trusting a docstring claim."""
     import inspect
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env python
-"""Aggregate failure logs from Day 2/3.5/3.75/4/4.75 into one hard-negatives dataset.
+"""Aggregate grounding/tracking failure logs into one hard-negatives dataset.
 
 Discovers whichever failure-log formats are actually present under
 --outputs (does not assume every run directory has the same files),
 normalizes them into a canonical failure taxonomy, and deduplicates the
 same underlying failure when independently observed by more than one
-stage (e.g. a RefCOCO regression seen in both Day 3.5 and Day 3.75).
+stage (e.g. a RefCOCO regression seen by both reranker versions). Stage
+keys are listed in src/data/hard_negatives.py.
 
 Example:
     python scripts/aggregate_failures.py --outputs outputs/ --output datasets/custom/hard_negatives/v1

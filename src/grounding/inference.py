@@ -40,7 +40,7 @@ def run_inference(
     When `reranker` is given, it reorders the detector's raw predictions
     before scoring; both the raw (baseline) and reranked metrics are kept so
     the two can be compared sample-by-sample. Passing no reranker reproduces
-    Day 2 behavior exactly.
+    the zero-shot baseline exactly.
     """
     image = PILImage.open(sample.image_path).convert("RGB")
 

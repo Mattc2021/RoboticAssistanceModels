@@ -124,7 +124,7 @@ def test_unsupported_hint_status():
     assert classify_expression("the closest chair", c) == ExpressionStatus.UNSUPPORTED
 
 
-# --- Day 3.75: parse_expression_v2 expanded vocabulary ---------------------
+# --- parse_expression_v2 expanded vocabulary ---------------------------------
 
 
 def test_v2_upper_rt_parses_both_axes():
@@ -156,13 +156,13 @@ def test_v2_rhs_lhs_and_centre():
 
 def test_v1_parser_unaffected_by_v2_vocabulary():
     """rt/lt/lhs/rhs/topmost/lowermost/centre must NOT be recognized by the
-    frozen Day 3/3.5 parser -- only parse_expression_v2 knows them."""
+    frozen v1 parser -- only parse_expression_v2 knows them."""
     c = parse_expression("tan cake at upper rt")
     assert c.horizontal is None  # "rt" unrecognized by v1
     assert c.vertical == "top"  # "upper" is v1 vocabulary
 
 
-# --- Day 3.75: target noun / attribute extraction ---------------------------
+# --- v2 target noun / attribute extraction ---------------------------------
 
 
 def test_extract_target_noun_post_modifier_phrasing():
@@ -194,7 +194,7 @@ def test_extract_color_and_clothing_terms():
     assert extract_clothing_terms("woman in white shirt") == ["shirt"]
 
 
-# --- Day 3.75: parse confidence ---------------------------------------------
+# --- v2 parse confidence ---------------------------------------------------
 
 
 def test_parse_confidence_full_when_fully_resolved():

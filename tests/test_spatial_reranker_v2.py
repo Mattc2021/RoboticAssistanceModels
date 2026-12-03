@@ -38,7 +38,7 @@ def test_middle_object_selects_cluster_middle_not_image_center_low_cluster():
 
 def test_middle_object_selects_cluster_middle_not_image_center_high_cluster():
     # Cluster sits at x=0.60-0.80, nowhere near the image center (0.5) --
-    # this is exactly the "middle fruit" Day 3.5 regression pattern.
+    # this is exactly the "middle fruit" reranker v1 regression pattern.
     candidates = [box_at_normalized_x(0.60, score=0.5), box_at_normalized_x(0.70, score=0.5), box_at_normalized_x(0.80, score=0.5)]
     reranked, result = rerank_v2(candidates, "middle object", image_width=IMAGE_W, image_height=IMAGE_H)
     assert reranked[0].bbox_xyxy == candidates[1].bbox_xyxy  # x=0.70, not the one nearest 0.5

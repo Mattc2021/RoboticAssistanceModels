@@ -1,8 +1,7 @@
 # Schema 3.0 (current physical rover contract) VLA configuration.
 #
-# configs/vla.yaml is left untouched -- it is schema 1.0's config, used by
-# the existing simulation/fixture smoke tests, and normal pytest must keep
-# working against it unchanged. This file is the physical rover's own
+# configs/vla.yaml is the historical schema 1.0 config, still used by the
+# fixture and smoke tests. This file is the physical rover's own
 # input/output contract: SmolVLA learns to output the SAME body-space
 # Twist command the rover already consumes directly (/cmd_vel_joy), with
 # no wheel-m/s or geometry conversion anywhere in this pipeline -- see
@@ -15,8 +14,8 @@ model:
 device:
   preferred: cuda
 
-# Same Day 6.0 software-validation-only reference dataset as configs/vla.yaml --
-# not rover training data either way.
+# Software-validation-only reference dataset (same as configs/vla.yaml) --
+# not rover training data.
 reference_dataset:
   repo_id: lerobot/svla_so100_pickplace
 
@@ -44,9 +43,12 @@ outputs:
     - linear_velocity_mps
     - angular_velocity_radps
 
-# Placeholder bounds -- NOT sourced from any real safety analysis, same caveat
-# as configs/vla.yaml's. Tighten/loosen once the robot/safety team specifies
-# real limits; validate_vla_dataset.py rejects any action outside these.
+# Dataset-validation bounds: validate_vla_dataset.py rejects any recorded
+# action outside these. They are NOT hardware or deployment limits -- the
+# live runner takes its limits from --max-linear-velocity/--max-angular-velocity.
+# TODO(SAFETY): record the validated hardware velocity limits for the rover
+# (currently chosen per run by the operator) and tighten these bounds to
+# match. Owner: hardware/safety.
 safety:
   action_bounds:
     linear_velocity:

@@ -1,15 +1,15 @@
 """Reusable inference-precision abstraction shared by the Jetson benchmark
 (scripts/benchmark_smolvla_jetson.py) and the live rover runner
-(scripts/run_rover_vla.py) -- added to evaluate FP16 autocast as an optional
-deployment/benchmark mode on top of the EXISTING trained SmolVLA rover
-checkpoint. Nothing here retrains, changes model weights, changes the
+(scripts/run_rover_vla.py): optional FP16 autocast and torch.compile modes
+for inference with an existing trained SmolVLA rover checkpoint. Nothing
+here retrains, changes model weights, changes the
 action/state schema, or adds TensorRT/ONNX -- FP16 is applied purely via
 `torch.autocast` around an inference call, never by mutating the policy's
 own parameter dtype (`policy.half()`), so both precision modes run the
 exact same checkpoint weights.
 
-Also holds the FP32-vs-FP16 output-equivalence comparison helper (Part 4/5
-of that task): given a pair of actions produced from the SAME checkpoint,
+Also holds the output-equivalence comparison helpers (FP32 vs FP16, eager
+vs compiled): given a pair of actions produced from the SAME checkpoint,
 input, and fixed noise, it reports differences only -- there is no
 pass/fail threshold here, and this module does not invent one.
 """
@@ -49,8 +49,7 @@ def inference_context(device, precision: str):
     """Context manager to wrap ONE inference call (select_action() or
     predict_action_chunk()) in -- never the whole model's parameter dtype.
 
-    fp32: a true no-op (nullcontext) -- identical behavior/precision to
-    every pre-existing call site.
+    fp32: a true no-op (nullcontext).
 
     fp16: torch.autocast(device_type="cuda", dtype=torch.float16). Requires
     a CUDA device; fp16 autocast on CPU is neither meaningful nor supported
@@ -95,9 +94,8 @@ def build_inference_metadata(
 
     `compile_requested` is a sentinel, not a real flag: leaving it at its
     default (None, "not supplied at all") reproduces the exact original
-    return value `{"precision": precision}` with zero extra keys -- this is
-    what the pre-existing build_inference_metadata("fp16") unit test still
-    asserts. Real callers (scripts/benchmark_smolvla_jetson.py) always pass
+    return value `{"precision": precision}` with zero extra keys (a unit
+    test asserts this). Real callers (scripts/benchmark_smolvla_jetson.py) always pass
     compile_requested=True/False explicitly and get the extended shape
     below, which adds the torch.compile fields without ever changing the
     meaning of the original precision-only shape."""
@@ -204,8 +202,8 @@ def compile_policy_for_inference(policy, *, enabled: bool, mode: str = "reduce-o
 def collect_dynamo_graph_break_diagnostics() -> Optional[dict]:
     """Best-effort torch._dynamo graph-break counters, meant to be read AFTER
     at least one compiled call has actually run. Never required for a normal
-    run (Part 8: "do not make verbose Dynamo diagnostics mandatory for every
-    run") and never raises -- any failure to introspect Dynamo's internals
+    run (verbose Dynamo diagnostics are never mandatory) and never raises --
+    any failure to introspect Dynamo's internals
     (different torch version, counters empty/absent, etc.) returns None
     rather than failing the benchmark. A non-empty result means at least one
     graph break was recorded; an empty/None result does NOT by itself prove
@@ -222,7 +220,7 @@ def collect_dynamo_graph_break_diagnostics() -> Optional[dict]:
 
 
 # =============================================================================
-# FP32-vs-FP16 output-equivalence comparison (Part 4/5)
+# FP32-vs-FP16 output-equivalence comparison
 # =============================================================================
 
 
@@ -245,9 +243,8 @@ class PrecisionComparisonResult:
 
 def _compute_action_diff(action_a: Sequence[float], action_b: Sequence[float]) -> dict:
     """Core diff/agreement math shared by compare_precision_actions
-    (FP32 vs FP16, Part 4/5) and compare_action_pair (any other labeled
-    pair -- e.g. FP16-eager vs FP16-compiled, Part 5/6) -- added so the
-    comparison logic is not hardcoded to any one pair of run labels.
+    (FP32 vs FP16) and compare_action_pair (any other labeled pair -- e.g.
+    FP16-eager vs FP16-compiled), so the comparison logic is not hardcoded to any one pair of run labels.
     Returns a plain dict of generic fields; callers below repackage it into
     whichever dataclass matches their own field-naming convention.
 
@@ -322,7 +319,7 @@ def compare_precision_actions(fp32_action: Sequence[float], fp16_action: Sequenc
 
 
 def aggregate_precision_comparisons(results: Sequence[PrecisionComparisonResult]) -> dict:
-    """Aggregates repeated single-call comparisons (Part 4/5's benchmark
+    """Aggregates repeated single-call comparisons (the benchmark's
     --compare-to-fp32 mode runs more than one) into one summary dict.
     Every field is None (never a fabricated 0) when no comparison produced
     a usable value for it -- e.g. every call was non-finite."""
@@ -360,7 +357,7 @@ def aggregate_precision_comparisons(results: Sequence[PrecisionComparisonResult]
 
 
 # =============================================================================
-# Generic two-run action comparison (Part 5/6) -- NOT hardcoded to FP32 vs
+# Generic two-run action comparison -- NOT hardcoded to FP32 vs
 # FP16. Used by --compare-to-eager (FP16-eager vs FP16-compiled) but equally
 # usable for any future pair of labeled inference runs.
 # =============================================================================

@@ -1,11 +1,18 @@
 """Hard-negative schema, canonical failure taxonomy, and deduplication.
 
-Different project stages invented their own failure-label strings (Day 2's
-failure_analysis.csv, Day 3.5/3.75's regressions.csv/comparison_v2.csv,
-Day 4/4.75's failures.csv). This module normalizes all of them into one
-taxonomy without discarding the original label, and deduplicates the same
-underlying failure when it was independently observed by more than one
-experiment (e.g. a RefCOCO regression seen in both Day 3.5 and Day 3.75).
+Different project stages invented their own failure-label strings. This
+module normalizes all of them into one taxonomy without discarding the
+original label, and deduplicates the same underlying failure when it was
+independently observed by more than one experiment (e.g. a RefCOCO
+regression seen by both reranker versions).
+
+Stage keys (stored in every record's source_stage/observed_in, so they are
+kept as-is) name the grounding experiments in docs/devlog.md:
+    day_2     zero-shot Grounding DINO baseline   failure_analysis.csv
+    day_3_5   spatial reranker v1, full split     regressions.csv
+    day_3_75  spatial reranker v2, full split     regressions_v2.csv / comparison_v2.csv
+    day_4     live grounding sessions             session_log.csv
+    day_4_75  live tracking sessions              failures.csv
 """
 from __future__ import annotations
 
@@ -33,7 +40,7 @@ CANONICAL_FAILURE_TYPES = [
 ]
 
 # Fast path: source-specific labels that are already an exact (or
-# near-exact) canonical spelling -- Day 4/4.75's failures.csv writes these
+# near-exact) canonical spelling -- live_grounding.py's failures.csv writes these
 # directly (see FAILURE_CATEGORIES in scripts/live_grounding.py).
 _EXACT_FAILURE_LABEL_MAP = {
     "NO_DETECTION": "NO_DETECTION",
@@ -51,8 +58,8 @@ _EXACT_FAILURE_LABEL_MAP = {
     "OTHER": "UNKNOWN",
 }
 
-# Slow path: Day 2's failure_analysis.csv uses short free-text phrases
-# ("spatial-relation confusion", "no detection"), and Day 3.5/3.75's
+# Slow path: the baseline's failure_analysis.csv uses short free-text phrases
+# ("spatial-relation confusion", "no detection"), and the rerankers'
 # regressions.csv `failure_reason` is a full analysis sentence ("incorrect
 # category filtering: a spurious off-category detection..."). Matched by
 # substring against the lowercased original, in order (first match wins),
@@ -157,9 +164,8 @@ def merge_observations(existing: HardNegativeRecord, new_stage: str) -> HardNega
 
 # ---------------------------------------------------------------------------
 # Discovery and normalization: understands the *different* failure-log
-# formats each project stage happens to use (Day 2's failure_analysis.csv,
-# Day 3.5/3.75's regressions(_v2).csv, Day 4's session_log.csv, Day 4.75's
-# failures.csv) and maps all of them into HardNegativeRecord.
+# formats each project stage happens to use (see the stage-key table in the
+# module docstring) and maps all of them into HardNegativeRecord.
 # ---------------------------------------------------------------------------
 
 
@@ -191,7 +197,7 @@ def _parse_bbox_str(value: str | None) -> tuple[float, float, float, float] | No
 
 def discover_experiment_dirs(outputs_root: Path) -> dict[str, list[Path]]:
     """Finds every known failure-log source under `outputs_root`, without
-    assuming every run directory has the same files (Day 5 spec section 16)."""
+    assuming every run directory has the same files."""
     found: dict[str, list[Path]] = {
         "day2_failure_analysis": [],
         "day3_regressions": [],

@@ -19,7 +19,7 @@ RoverState/RoverAction/CameraObservation objects, so a malformed row raises
 immediately. The dataset validator (`src/vla/validation.py`) deliberately
 does NOT go through this loader -- it reads the raw CSV rows itself so it
 can accumulate a report instead of stopping at the first bad row (the same
-split between "strict construction" and "lenient reporting" Day 5 used for
+split between "strict construction" and "lenient reporting" used for
 promoted tracking/grounding datasets).
 """
 from __future__ import annotations
@@ -73,10 +73,9 @@ def step_fields_for_schema(schema_version: str) -> tuple[str, ...]:
 class RoverEpisodeConverter(ABC):
     """Interface every future data-source converter implements.
 
-    Concrete implementations (HabitatConverter, TeleopConverter,
-    ClassicalNavigationConverter) are NOT built here -- Day 6.5 only
-    establishes the interface (plus a dummy converter under tests/, for
-    testing).
+    The one concrete implementation in use is TeleopConverter
+    (src/vla/converters/teleop.py); tests/ also has a dummy converter.
+    Other planned sources (Habitat, classical navigation) were never built.
     """
 
     @abstractmethod

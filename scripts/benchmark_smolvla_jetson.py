@@ -204,7 +204,7 @@ def main() -> int:
         return _run(args, device, torch, LeRobotDataset, output_dir, process, system_monitor, tegra_monitor,
                     nvpmodel_mode, jetson_clocks)
     finally:
-        # Cleanup must happen even if the benchmark above raises (Task 4).
+        # Cleanup must happen even if the benchmark above raises.
         system_monitor.set_phase("done")
         tegra_monitor.set_phase("done")
         time.sleep(args.monitor_interval_ms / 1000.0 * 1.1)
@@ -228,7 +228,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
     # --- Load model -----------------------------------------------------------
     # "model_loading" is its own phase, set BEFORE the load starts, so this
     # (potentially long, on an Orin Nano) load is never counted as baseline
-    # idle time (Task 16).
+    # idle time.
     set_phase("model_loading")
     reset_cuda_peak_stats(device)
     print("\nLoading SmolVLA...")
@@ -247,7 +247,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
           f"Process RSS={process_rss_after_load_mb:.1f} MB")
     time.sleep(args.loaded_idle_seconds)
 
-    # --- Fixed dataset sample / batch, prepared once, never timed (Task 10) ---
+    # --- Fixed dataset sample / batch, prepared once, never timed -------------
     dataset = LeRobotDataset(args.repo_id, root=args.dataset_root) if args.dataset_root else LeRobotDataset(args.repo_id)
     if args.sample_index >= len(dataset):
         print(f"Sample index {args.sample_index} out of range for dataset length {len(dataset)}")
@@ -260,7 +260,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         return 2
     batch = prepare_batch(sample, device, preprocessor)
 
-    # --- Optional torch.compile setup (Part 1/2/7/8) --------------------------
+    # --- Optional torch.compile setup --------------------------
     # Wraps VLAFlowMatching.denoise_step (see vla.inference.DENOISE_STEP_COMPILE_TARGET)
     # in torch.compile BEFORE any warmup/timed call -- this only WRAPS the target; it
     # never invokes it, so compile_setup_time_s below is just the (fast) wrap itself,
@@ -295,7 +295,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         try:
             _, first_compiled_call_ms = time_single_call(lambda: policy.predict_action_chunk(batch), device)
         except Exception as exc:  # noqa: BLE001 -- a compile failure must fail this run clearly, never
-            # silently fall back to eager while still labelling the result "compiled" (Part 8).
+            # silently fall back to eager while still labelling the result "compiled".
             compile_succeeded = False
             print(f"\nCOMPILE ERROR: the first compiled predict_action_chunk() call failed: {exc}")
             print("Refusing to silently fall back to eager and report results as compiled -- failing "
@@ -390,7 +390,7 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
         )
         print(f"  predict_action_chunk median={summary_sections['predict_action_chunk']['latency_ms']['median']:.2f}ms")
 
-    # --- Optional Phase: FP32-vs-FP16 output-equivalence comparison (Part 4/5) ---
+    # --- Optional Phase: FP32-vs-FP16 output-equivalence comparison ---
     # Always exercises BOTH precisions on the SAME checkpoint/sample, regardless of
     # --precision, since the point is to measure the gap, not to repeat the main run.
     precision_comparison_summary: Optional[dict] = None
@@ -419,11 +419,11 @@ def _run(args, device, torch, LeRobotDataset, output_dir, process, system_monito
               f"max_abs_action_diff={precision_comparison_summary['max_abs_action_diff']} "
               f"finite_output_agreement_rate={precision_comparison_summary['finite_output_agreement_rate']}")
 
-    # --- Optional Phase: FP16-eager-vs-FP16-compiled output-equivalence comparison (Part 5/6) ---
+    # --- Optional Phase: FP16-eager-vs-FP16-compiled output-equivalence comparison ---
     # Uses a SEPARATE, freshly-loaded policy instance per side (rather than toggling the SAME
     # instance's denoise_step back and forth) specifically so SmolVLA's internal action queue/cache
     # state (self._queues, populated by predict_action_chunk() on every call) cannot leak between the
-    # eager and compiled runs -- Part 6's requirement, satisfied without needing to assume anything
+    # eager and compiled runs, without needing to assume anything
     # about the queue's maxlen/behavior.
     compile_comparison_summary: Optional[dict] = None
     if args.compare_to_eager:

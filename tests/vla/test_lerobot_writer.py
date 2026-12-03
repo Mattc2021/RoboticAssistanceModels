@@ -407,7 +407,7 @@ def test_real_fixture_converts_and_reloads(tmp_path):
 
 @pytest.mark.vla_integration
 def test_smolvla_forward_pass_on_written_dataset(tmp_path):
-    """The Task 1 DoD, as an explicit integration test: a tiny dataset built
+    """End-to-end writer check, as an explicit integration test: a tiny dataset built
     from test fixtures can be written, reloaded by LeRobot, and passed
     through SmolVLA forward inference without schema/shape errors. Requires
     GPU/internet/SmolVLA -- run explicitly with `pytest -m vla_integration`.

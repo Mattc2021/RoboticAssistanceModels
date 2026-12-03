@@ -1,4 +1,4 @@
-"""Part 1/2 of the continuous-action SmolVLA fitting investigation:
+"""Diagnostic from the continuous-action SmolVLA fitting investigation (docs/devlog.md):
 numerically verify (not just infer from source) whether SmolVLA's padded
 action dimensions (2..31, beyond the rover's real 2-D [v, omega] action)
 contribute to the scalar training loss policy.forward() returns, and
@@ -10,7 +10,7 @@ reused via vla.policy.build_dataset(), never reimplemented) and reports
 exact tensor shapes plus a per-action-dimension loss breakdown.
 
 Read-only: never writes to the checkpoint, dataset, or split manifests, and
-never calls optimizer.step() -- Part 2's gradient test calls .backward()
+never calls optimizer.step() -- the gradient test calls .backward()
 only to inspect .grad, then discards it.
 
 Usage:
@@ -98,7 +98,7 @@ def main() -> int:
     prepared_action = policy.prepare_action(batch)
     prepared_action_shape = list(prepared_action.shape)
 
-    # ---- Part 1: shapes + per-dimension loss (read-only) ------------------------------------
+    # ---- Shapes + per-dimension loss (read-only) --------------------------------------------
     with torch.no_grad():
         losses = compute_full_action_dim_losses(policy, batch)
     raw_loss_shape = list(losses.shape)
@@ -120,7 +120,7 @@ def main() -> int:
     print(f"  padded dims ({participation['num_padded_dims']}) loss sum: {participation['padded_dims_loss_sum']:.6f}  "
           f"({participation['padded_dims_fraction_of_total']:.4%} of total)")
 
-    # ---- Part 2: gradient flow into action_out_proj ------------------------------------------
+    # ---- Gradient flow into action_out_proj --------------------------------------------------
     action_out_proj = policy.model.action_out_proj
 
     def _grad_norm_from_loss(loss) -> float:

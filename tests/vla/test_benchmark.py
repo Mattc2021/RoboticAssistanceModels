@@ -255,7 +255,7 @@ def test_hardware_monitor_background_thread_produces_samples_and_stops_cleanly()
 
 
 def test_benchmark_phases_separate_baseline_from_model_loading():
-    # Task 16: a multi-second model load must never be silently counted as
+    # A multi-second model load must never be silently counted as
     # baseline idle time -- "model_loading" has to be its own, distinct phase.
     assert "baseline" in BENCHMARK_PHASES
     assert "model_loading" in BENCHMARK_PHASES
@@ -853,7 +853,7 @@ def test_format_jetson_terminal_report_includes_compile_comparison_section():
     assert "FP16-EAGER-vs-FP16-COMPILED COMPARISON" in report
 
 
-# --- cross-platform comparison (Task 20) -------------------------------------
+# --- cross-platform comparison -----------------------------------------------
 
 
 def _windows_summary_fixture() -> dict:

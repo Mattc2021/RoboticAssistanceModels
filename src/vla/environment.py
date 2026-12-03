@@ -1,6 +1,6 @@
 """Capture and check the external VLA stack's environment: Python/torch/
 CUDA/LeRobot/transformers versions, GPU, and reachability of the Hub
-resources Day 6.0 depends on. Nothing here touches the rover schema layer
+resources the smoke test depends on. Nothing here touches the rover schema layer
 (src/vla/schemas.py etc.) -- this module is entirely about the external
 stack (LeRobot + SmolVLA) working at all.
 """
@@ -98,7 +98,7 @@ class PreflightReport:
 
 
 def run_preflight(config=None) -> PreflightReport:
-    """Check every dependency Day 6.0 needs, one at a time, so a failure
+    """Check every dependency the VLA stack needs, one at a time, so a failure
     points at exactly what's missing instead of an opaque import trace deep
     in smoke_test.py."""
     report = PreflightReport()

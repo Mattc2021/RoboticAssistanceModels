@@ -1,6 +1,6 @@
-"""Day 3.75 reranker: candidate filtering + safer spatial reasoning.
+"""Spatial reranker v2: candidate filtering + safer spatial reasoning.
 
-Builds on `spatial_reranker.py` (frozen, Day 3/3.5) rather than modifying
+Builds on `spatial_reranker.py` (v1, frozen) rather than modifying
 it, so those runs stay exactly reproducible. This version adds, in order:
 
   1. semantic candidate filtering (candidate_filter.filter_candidates)
@@ -10,7 +10,7 @@ it, so those runs stay exactly reproducible. This version adds, in order:
   5. a minimum override margin before replacing the detector's own top-1
   6. ordinal reranking gated off by default (parsed for analysis, not acted on)
 
-Confidence/spatial weights (0.4/0.6) stay identical to Day 3 -- this file
+Confidence/spatial weights (0.4/0.6) stay identical to v1 -- this file
 changes *decision logic*, not scoring weights.
 """
 from __future__ import annotations
@@ -64,7 +64,7 @@ def compute_cluster_center(
 
     "Middle fruit" means the middle one *among these fruit*, not whichever
     one happens to sit near the photo's (0.5, 0.5) -- that was a confirmed
-    Day 3.5 regression cause (IoU 0.96 -> 0.04 on exactly this expression).
+    reranker v1 regression cause (IoU 0.96 -> 0.04 on exactly this expression).
     """
     if not geometries:
         return (0.5, 0.5)

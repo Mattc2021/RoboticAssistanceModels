@@ -1,7 +1,7 @@
 """Target acquisition/tracking/verification/reacquisition state machine.
 
-Purely perception-side (per spec: not tied to navigation). Orchestrates a
-GroundingModel + reranker (the Day 3.75 semantic pipeline, called exactly
+Purely perception-side (deliberately not tied to navigation). Orchestrates a
+GroundingModel + reranker (the reranker v2 semantic pipeline, called exactly
 as-is -- no reimplementation) and a TargetTracker (high-frequency, cheap)
 so semantic (Grounding DINO) inference only has to run on acquisition,
 periodic verification, and reacquisition -- not every frame.
@@ -131,7 +131,7 @@ class TargetManager:
 
     def set_prompt(self, prompt: str) -> None:
         """A new prompt always starts a fresh target: no information from
-        the old one carries over, per spec."""
+        the old one carries over."""
         if prompt == self.prompt:
             return
         self.prompt = prompt

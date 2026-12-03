@@ -1,5 +1,5 @@
-"""Parts 3/4/5/9 of the full-dataset continuous-action SmolVLA production run:
-compare every evaluated checkpoint from scripts/evaluate_rover_vla.py, select a
+"""Diagnostic from the full-dataset continuous-action SmolVLA production run (see
+docs/devlog.md): compare every evaluated checkpoint from scripts/evaluate_rover_vla.py, select a
 deployment candidate by an explicit documented rule, and check for the same
 peak-then-regress overtraining pattern seen in the memorization investigation.
 
@@ -40,12 +40,11 @@ from analysis.common import (
 # distributions/confusion matrices are GUARANTEED identical to the thresholds
 # turn_direction_agreement/motion_category_agreement were themselves computed with --
 # reimplementing the same deadband logic in a second place is exactly the kind of drift bug
-# this project has hit before (see CLAUDE.md's Day 1/Day 5 "check the real on-disk format
-# before assuming" lessons).
+# this project has hit before.
 from vla.evaluation import _angular_class, _motion_category  # noqa: F401 (re-exported below)
 
-# --- Part 5's pre-established pass-criteria thresholds, reused for the "engineering review"
-# perspective and for Part 8's per-split GOOD/BAD classification -- same constants as
+# --- Pre-established pass-criteria thresholds, reused for the "engineering review"
+# perspective and for the per-split GOOD/BAD classification -- same constants as
 # scripts/compare_production_checkpoints.py / scripts/analyze_memorization_convergence.py.
 ANGULAR_MAE_TARGET = 0.20
 OMEGA_CORRELATION_TARGET = 0.95
@@ -56,7 +55,7 @@ STOP_ACCURACY_TARGET = 0.70
 # "too few frames for a meaningful conclusion" rather than silently given a mean/median.
 STRAIGHT_MOVING_MIN_FRAMES = 5
 
-# Documented judgment call for Part 9's verdict: the final checkpoint's weighted score must
+# Documented judgment call for the overtraining verdict: the final checkpoint's weighted score must
 # trail the best-seen score by more than this RELATIVE margin (of the best score's magnitude)
 # to call it "OVERTRAINING OBSERVED" rather than "INCONCLUSIVE" -- mirrors
 # analyze_memorization_convergence.py's DEGRADATION_RELATIVE_MARGIN.
@@ -84,7 +83,7 @@ def load_frame_rows(csv_path: Path) -> list[dict]:
 
 
 def load_checkpoint_eval(step: int, eval_dir: Path) -> dict:
-    """Part 2/3's per-checkpoint metrics, assembled entirely from files
+    """Per-checkpoint metrics, assembled entirely from files
     scripts/evaluate_rover_vla.py already wrote -- no re-evaluation."""
     eval_dir = Path(eval_dir)
     summary_path = eval_dir / "summary.json"
@@ -157,7 +156,7 @@ def normalize_min_max(value: float, population: list[float]) -> float:
 
 
 def compute_weighted_score(metrics: dict, all_metrics: list[dict]) -> float:
-    """Part 5's explicit scoring rule, verbatim weights from the task spec:
+    """Explicit scoring rule, with fixed documented weights:
 
         score = 0.30*turn_agreement + 0.25*stop_accuracy + 0.20*normalized_corr_omega
                 + 0.10*motion_agreement - 0.10*normalized_angular_mae - 0.05*wrong_turn_rate
@@ -213,10 +212,10 @@ def select_by_weighted_score(all_metrics: list[dict]) -> tuple[dict, dict[int, f
 
 
 def engineering_review_recommendation(all_metrics: list[dict]) -> dict:
-    """The independent "hard pass-criteria" perspective Part 5 asks for alongside the
+    """The independent "hard pass-criteria" perspective, alongside the
     continuous weighted score: count how many of the 4 already-established pass thresholds
     (angular MAE<0.20, corr(omega)>0.95, turn agreement>0.80, stop accuracy>0.70) each
-    checkpoint meets, tie-broken by lowest angular MAE -- this is the project's pre-existing
+    checkpoint meets, tie-broken by lowest angular MAE -- this is the project's established
     threshold-count rule (scripts/compare_production_checkpoints.py's score_checkpoint),
     reused here deliberately: a checkpoint can score well on a continuous weighted average
     while still failing a hard operational requirement (e.g. never properly stopping), and
@@ -239,7 +238,7 @@ def engineering_review_recommendation(all_metrics: list[dict]) -> dict:
 
 
 def overtraining_verdict(all_metrics: list[dict], scores: dict[int, float]) -> dict:
-    """Part 9's verdict, based on the SAME weighted score used for selection (so "peak" means
+    """Overtraining verdict, based on the SAME weighted score used for selection (so "peak" means
     the same thing as "best deployment candidate" throughout this report)."""
     sorted_metrics = sorted(all_metrics, key=lambda m: m["step"])
     final_step = sorted_metrics[-1]["step"]

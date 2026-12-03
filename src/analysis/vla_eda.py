@@ -3,11 +3,12 @@
 Reuses `vla.episode.load_episode` (read-only) for everything
 schema-stable (task, metadata, per-step state, timestamps) rather than
 re-parsing CSVs by hand. The one thing that genuinely needs raw-CSV
-introspection is action-schema detection: schema 2.0 (current, physical
-teleop) episodes carry `action_left_wheel_velocity_mps`/
-`action_right_wheel_velocity_mps` columns and schema 1.0 (legacy,
-simulation/fixture) episodes carry the `[linear_velocity_mps,
-angular_velocity_radps]` columns. This module reports whichever schema the
+introspection is action-schema detection: schema 2.0 (historical
+wheel-velocity) episodes carry `action_left_wheel_velocity_mps`/
+`action_right_wheel_velocity_mps` columns, while schema 1.0 (simulation/
+fixture) and schema 3.0 (current physical teleop) episodes both carry the
+`[linear_velocity_mps, angular_velocity_radps]` columns, which this module
+labels LEGACY_VELOCITY_ACTION_SCHEMA_1_0. It reports whichever columns the
 on-disk `steps.csv` actually has. It never fabricates one schema's values
 from the other and never renames a field to make a plot work.
 Wheel-velocity-specific plots are skipped, with a stated reason, for
@@ -472,7 +473,7 @@ def validate_rover_dataset(episodes_dir: Path) -> dict:
 
 
 def load_reference_dataset_summary(repo_id: str = "lerobot/svla_so100_pickplace") -> dict:
-    """Documents the Day 6.0 software-validation dataset only. This is a
+    """Documents the smoke-test (software-validation) dataset only. This is a
     6-DoF robot ARM dataset, never rover evidence -- every caller must
     label output with common.REFERENCE_ARM_LABEL. Returns
     {"available": False, ...} rather than raising if lerobot isn't

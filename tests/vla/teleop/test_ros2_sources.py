@@ -242,7 +242,7 @@ def test_joint_state_to_fields_reads_names_positions_velocities():
     assert fields == {"names": ["left_wheel", "right_wheel"], "positions": [1.0, 2.0], "velocities": [0.1, 0.2]}
 
 
-# --- diagnostic sign-candidate helper (Task 16) -----------------------------------
+# --- diagnostic sign-candidate helper ---------------------------------------------
 
 
 def test_default_sign_candidate_flips_only_left():
@@ -336,7 +336,7 @@ def test_estimate_rate_hz_ignores_non_increasing_timestamps():
     assert _estimate_rate_hz([5.0, 5.0, 5.0]) is None
 
 
-# --- thread-safety of the cache dict itself (Task 19) -----------------------------
+# --- thread-safety of the cache dict itself ---------------------------------------
 
 
 def test_fake_bridge_cache_is_safe_under_concurrent_push_and_read():
@@ -639,7 +639,7 @@ def test_vla_safety_node_emergency_stop_publishes_a_zero_twist(monkeypatch):
 
 
 def test_vla_safety_node_evaluate_model_output_never_publishes(monkeypatch):
-    # Added for the live runner's compile-warmup health check (Part 14 of that task):
+    # Added for the live runner's compile-warmup health check:
     # evaluate_model_output must compute the IDENTICAL compute_safe_twist() decision as
     # publish_model_output but never call _publish_twist()/the real ROS2 publisher --
     # confirms /cmd_vel_vla stays the only, and only ever INTENTIONALLY, published topic.

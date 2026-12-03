@@ -3,7 +3,7 @@
 CSRT is the spec's preferred starting point: it prioritizes accuracy and
 robustness over raw FPS, appropriate for this proof-of-concept stage.
 Tracker comparison (CSRT vs. KCF vs. a learned tracker) is explicitly out
-of scope for Day 4.75 -- this is "one reliable lightweight tracker," not a
+of scope -- this is "one reliable lightweight tracker," not a
 benchmarked choice, and swapping it later means writing one new class here,
 not touching target_manager.py.
 

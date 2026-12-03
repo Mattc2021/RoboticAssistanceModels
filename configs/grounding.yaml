@@ -7,9 +7,9 @@ grounding:
     confidence_weight: 0.4
     spatial_weight: 0.6
 
-  # Day 3.75 (src/grounding/spatial_reranker_v2.py). Confidence/spatial
-  # weights above stay frozen -- these are the new decision-logic knobs
-  # added to reduce the Day 3.5 full-split regression rate (9.1%).
+  # Reranker v2 (src/grounding/spatial_reranker_v2.py). Uses the same
+  # confidence/spatial weights as above; these knobs control its decision
+  # logic (they cut the full-split regression rate from 9.1% to 1.5%).
   reranker_v2:
     min_override_margin: 0.05
     ordinal_reranking_enabled: false
@@ -17,7 +17,7 @@ grounding:
     enable_candidate_filter: true
     enable_subregion_suppression: true
 
-# Day 4.75 (src/tracking/target_manager.py). Keeps Grounding DINO off the
+# Persistent target tracking (src/tracking/target_manager.py). Keeps Grounding DINO off the
 # hot path between acquisition/verification/reacquisition -- see
 # TrackingConfig for what each of these controls.
 tracking:

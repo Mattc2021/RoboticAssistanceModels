@@ -39,10 +39,10 @@ class GroundingSample:
 
 
 # ---------------------------------------------------------------------------
-# Day 5: persistent, serialization-oriented dataset records.
+# Persistent, serialization-oriented dataset records.
 #
 # GroundingSample above is the *runtime* representation used while a model
-# is actually running (Day 1-4.75) -- it is untouched by the below. These
+# is actually running -- it is untouched by the below. These
 # are the *curated dataset* representations that scripts/promote_session.py
 # writes to datasets/custom/{grounding,tracking}/, deliberately kept
 # separate so a future schema change here never has to touch the perception

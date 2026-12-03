@@ -96,7 +96,7 @@ def test_backward_pass_produces_nonzero_gradients(config, device, loaded_policy)
 def test_checkpoint_save_and_fresh_process_style_reload(tmp_path, config, device, loaded_policy):
     """Doesn't literally spawn a new OS process (that's what
     `scripts/vla_smoke_test.py --checkpoint ... --inference-only` is for and
-    is exercised manually/in the Day 6.0 report) -- this test instead builds
+    is exercised manually) -- this test instead builds
     a brand-new policy object purely from the saved files, the same call
     reload_policy_for_inference() makes, so it still verifies the checkpoint
     is self-contained rather than relying on any in-memory state."""

@@ -56,7 +56,7 @@ def _make_manager_and_step(predictions, prompt="person on the right"):
     return manager, obs, step
 
 
-# --- TerminalController._parse (unchanged behavior from Day 4) -------------
+# --- TerminalController._parse -----------------------------------------------
 
 
 def test_parse_plain_text_is_a_new_prompt():

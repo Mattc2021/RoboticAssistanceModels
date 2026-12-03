@@ -341,7 +341,7 @@ class RoverTelemetryServer:
         if message.get("type") == MESSAGE_TYPE_SET_INSTRUCTION:
             self._handle_set_instruction(connection, message)
         # Any other (or missing) message type is a no-op by construction --
-        # this is the entire remote command surface (Part 7): there is no
+        # this is the entire remote command surface: there is no
         # code path anywhere in this class that reads a "v"/"omega"/
         # "deadman"/"max_velocity"/"compile"/shell-ish field off an inbound
         # message, set_instruction or otherwise.
@@ -419,7 +419,7 @@ class RoverTelemetryClient:
         self._connect_timeout_s = connect_timeout_s
         self._recv_poll_interval_s = recv_poll_interval_s
         # Optional synchronous hook, called on the reader thread with every
-        # telemetry message as soon as it's parsed (Part 20 -- --save-csv).
+        # telemetry message as soon as it's parsed (used by --save-csv).
         # Never required for correctness of get_snapshot()/history; wrapped
         # in try/except so a raising callback can never kill the reader
         # thread or affect the rover-facing side of this client in any way.
@@ -562,7 +562,7 @@ class RoverTelemetryClient:
             self._last_message_time = now
             session_id = message.get("session_id")
             if session_id is not None and session_id != self._session_id:
-                # Part 19: a new session -> the previous rolling history is
+                # A new session -> the previous rolling history is
                 # from an earlier run of the runner and is cleared, not mixed in.
                 self._history.clear()
                 self._session_id = session_id

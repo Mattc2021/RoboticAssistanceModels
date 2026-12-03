@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Compute Day 4 live-evaluation metrics from a live_grounding.py session log.
+"""Compute live-evaluation metrics from a pre-tracking live_grounding.py session log.
 
 Example:
     python scripts/summarize_live_session.py outputs/live_grounding/session_20260911_140000

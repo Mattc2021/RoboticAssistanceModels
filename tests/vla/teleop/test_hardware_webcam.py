@@ -8,8 +8,10 @@ import pytest
 
 from vla.teleop.sources import WebcamDevCameraSource
 
-# TODO(TEST): Add a CSI camera hardware test once the IMX219 transport is confirmed (hardware
-# open question 3). Until then this only covers the DEV-ONLY laptop webcam.
+# TODO(TEST): Add a ros2_hardware test that reads one real frame from /camera/left/image_raw
+# through Ros2CameraSource (the rover's cameras are read over ROS2, not direct CSI).
+# tests/vla/teleop/test_ros2_hardware_integration.py only covers the Twist command so far.
+# This file only covers the DEV-ONLY laptop webcam.
 pytestmark = pytest.mark.teleop_hardware
 
 

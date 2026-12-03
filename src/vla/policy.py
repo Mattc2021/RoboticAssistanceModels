@@ -1,6 +1,6 @@
 """Thin wrappers around LeRobot's SmolVLA policy factory. Nothing here is
 rover-specific -- this is purely "does the external stack work" plumbing
-for Day 6.0's smoke test. src/vla/schemas.py and friends never import this
+for the smoke test. src/vla/schemas.py and friends never import this
 module.
 """
 from __future__ import annotations

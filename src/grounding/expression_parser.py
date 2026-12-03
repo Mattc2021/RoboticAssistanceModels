@@ -80,8 +80,8 @@ def _parse_with_vocab(
 ) -> SpatialConstraints:
     """Shared matching algorithm, parameterized by vocabulary.
 
-    `parse_expression` (frozen, Day 3/3.5 vocabulary) and `parse_expression_v2`
-    (expanded, Day 3.75 vocabulary) both call this so the underlying
+    `parse_expression` (frozen, reranker v1 vocabulary) and `parse_expression_v2`
+    (expanded, reranker v2 vocabulary) both call this so the underlying
     left/right/top/bottom/center/ordinal *algorithm* never diverges between
     versions -- only which words it recognizes does.
     """
@@ -152,9 +152,8 @@ def parse_expression(text: str) -> SpatialConstraints:
     the supported-language spec); a bare ordinal word like "second" with no
     direction is not resolvable and is left unset.
 
-    This is the frozen Day 3/3.5 vocabulary -- do not add words here; add
-    them to `parse_expression_v2` instead, so Day 3/3.5 runs stay
-    reproducible.
+    This is the frozen reranker v1 vocabulary -- do not add words here; add
+    them to `parse_expression_v2` instead, so v1 runs stay reproducible.
     """
     return _parse_with_vocab(
         text,
@@ -191,10 +190,9 @@ def classify_expression(text: str, constraints: SpatialConstraints) -> Expressio
 
 
 # ---------------------------------------------------------------------------
-# Day 3.75: expanded vocabulary, target-noun/attribute extraction, and parse-
-# confidence, used only by the v2 reranker. `parse_expression` above (Day
-# 3/3.5, frozen) is untouched -- these are additive so those runs stay
-# reproducible.
+# Expanded vocabulary, target-noun/attribute extraction, and parse-
+# confidence, used only by the v2 reranker. `parse_expression` above (v1,
+# frozen) is untouched so v1 runs stay reproducible.
 # ---------------------------------------------------------------------------
 
 _LEFT_SPECIFIC_V2 = [*_LEFT_SPECIFIC, r"\blhs\b"]
@@ -224,7 +222,7 @@ class ConstraintParseConfidence(str, Enum):
 
 
 def parse_expression_v2(text: str) -> SpatialConstraints:
-    """Expanded Day 3.75 vocabulary: adds lt/rt/lhs/rhs, topmost, lowermost, centre.
+    """Expanded reranker v2 vocabulary: adds lt/rt/lhs/rhs, topmost, lowermost, centre.
 
     Same underlying algorithm as `parse_expression` (see `_parse_with_vocab`)
     -- only the recognized word list differs, so e.g. "tan cake at upper rt"

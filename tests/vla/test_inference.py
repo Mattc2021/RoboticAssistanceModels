@@ -171,8 +171,8 @@ def test_compare_precision_actions_handles_action_widths_other_than_two():
 
 
 def test_generate_fixed_noise_is_identical_for_the_same_seed():
-    # vla.evaluation.generate_fixed_noise is the exact helper Part 5 requires both
-    # precision modes to share -- confirms it is deterministic given the same inputs,
+    # vla.evaluation.generate_fixed_noise is the exact helper both precision modes
+    # must share -- confirms it is deterministic given the same inputs,
     # which is what makes an FP32-vs-FP16 comparison meaningful in the first place.
     import torch
 
@@ -225,8 +225,8 @@ def test_aggregate_precision_comparisons_never_fabricates_a_rate_when_all_are_no
 
 
 # =============================================================================
-# Generic compare_action_pair / aggregate_action_comparisons (Part 5/6:
-# the comparison math generalized beyond "FP32 vs FP16" -- used by
+# Generic compare_action_pair / aggregate_action_comparisons (the comparison math
+# generalized beyond "FP32 vs FP16" -- used by
 # --compare-to-eager, but not hardcoded to that pair of labels).
 # =============================================================================
 
@@ -414,8 +414,8 @@ def test_build_inference_metadata_with_compile_fields():
 
 
 def test_build_inference_metadata_without_compile_kwargs_is_unchanged():
-    # The pre-existing call shape (no compile kwargs at all) must still return exactly
-    # {"precision": ...} -- zero new keys -- so this change is additive, not a format break.
+    # The call shape without compile kwargs must return exactly {"precision": ...} --
+    # zero extra keys -- so older consumers of this metadata keep working.
     assert build_inference_metadata("fp16") == {"precision": "fp16"}
     assert build_inference_metadata("fp32") == {"precision": "fp32"}
 

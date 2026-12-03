@@ -1,10 +1,10 @@
-"""Promote raw experiment sessions (Day 4/4.75 live_grounding.py output)
+"""Promote raw experiment sessions (live_grounding.py output)
 into curated, versioned datasets under datasets/custom/.
 
 Raw experiment directories under outputs/ are never modified by anything
 in this module -- promotion only ever reads from a session directory and
-writes to a separate output directory. See Day 5 spec's "Critical Design
-Rule": outputs/ is immutable evidence, datasets/custom/ is curated data.
+writes to a separate output directory. Design rule: outputs/ is immutable
+evidence, datasets/custom/ is curated data.
 """
 from __future__ import annotations
 
@@ -317,10 +317,10 @@ def promote_grounding_session(
     media_mode: str = "reference",
     dry_run: bool = False,
 ) -> PromotionResult:
-    """Promotes a Day 4-style live_grounding.py session (session_log.csv of
+    """Promotes a pre-tracking live_grounding.py session (session_log.csv of
     ok/fail judgments) into GroundingSampleRecords.
 
-    Note: Day 4 sessions don't reliably save an image per judged command
+    Note: these sessions don't reliably save an image per judged command
     (only on an explicit screenshot keypress), so `image_path` is left None
     here rather than fuzzy-matched to a screenshot by timestamp -- an
     uncertain match would be worse than an honest gap.

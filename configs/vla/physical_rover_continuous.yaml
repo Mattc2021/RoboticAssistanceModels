@@ -2,8 +2,7 @@
 # [linear_velocity_mps, angular_velocity_radps] rover policy (schema 3.0).
 #
 # This is the result of the continuous-action SmolVLA fitting investigation
-# (see the project CLAUDE.md's day-by-day log: "Continuous-action SmolVLA
-# fitting investigation" and its 10k/20k-step follow-ups). Every value below
+# (docs/devlog.md, sections 26-33, and its 10k/20k-step follow-ups). Every value below
 # is a value that was actually run and measured, not a guess -- do not change
 # any of them without rerunning the tiny 2-episode memorization diagnostic
 # first (scripts/analyze_memorization_convergence.py) to confirm the change

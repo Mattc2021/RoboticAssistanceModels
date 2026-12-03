@@ -21,7 +21,7 @@ SCRIPT_PATH = ROOT / "scripts" / "benchmark_smolvla_windows.py"
 def _find_a_local_checkpoint() -> Path | None:
     """Reuses whatever checkpoint a previous smoke test or training run
     already produced on this machine -- never hard-codes one timestamped
-    path, per Task 13."""
+    path."""
     candidates = sorted((ROOT / "outputs" / "vla" / "smoke_tests").glob("*/checkpoint"), reverse=True)
     candidates += sorted((ROOT / "outputs" / "vla" / "training").glob("*/checkpoint"), reverse=True)
     for candidate in candidates:

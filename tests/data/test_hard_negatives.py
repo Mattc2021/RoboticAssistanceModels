@@ -73,7 +73,7 @@ def test_discover_experiment_dirs_empty_when_nothing_present(tmp_path):
 
 
 def test_same_refcoco_failure_in_day35_and_day375_merges_to_one_record(tmp_path):
-    """The exact scenario Day 5 section 18 describes: the same (image,
+    """The core dedup scenario: the same (image,
     expression) failure observed by two stages must merge into one
     canonical record with both stages recorded as provenance."""
     day35_dir = tmp_path / "grounding" / "refcoco_val_full_spatial_reranker_20260911_021347"

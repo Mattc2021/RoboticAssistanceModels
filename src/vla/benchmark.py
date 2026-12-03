@@ -80,7 +80,7 @@ def latency_stats(values_ms: list[float]) -> dict:
     }
 
 
-# --- spike classification (Task 2) ------------------------------------------
+# --- spike classification ---------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -156,7 +156,7 @@ def classify_spikes(latencies_ms: list[float], threshold_ms: Optional[float] = N
     )
 
 
-# --- nvidia-smi (Task 4/5) ---------------------------------------------------
+# --- nvidia-smi --------------------------------------------------------------
 
 REQUIRED_GPU_FIELDS = ("utilization.gpu", "memory.used", "memory.total", "temperature.gpu", "power.draw")
 OPTIONAL_GPU_FIELDS = ("clocks.current.graphics", "clocks.current.memory")
@@ -207,7 +207,7 @@ def parse_nvidia_smi_values(values: Optional[list[str]], *, has_optional_fields:
 def query_nvidia_smi(include_optional: bool = True, runner=subprocess.run) -> dict:
     """One GPU hardware sample. A single unsupported optional field (e.g.
     clocks.current.* on an older driver) retries with only the required
-    fields rather than failing the whole sample -- see Task 5."""
+    fields rather than failing the whole sample."""
     fields = REQUIRED_GPU_FIELDS + (OPTIONAL_GPU_FIELDS if include_optional else ())
     values = _run_nvidia_smi(fields, runner=runner)
     has_optional = include_optional
@@ -217,7 +217,7 @@ def query_nvidia_smi(include_optional: bool = True, runner=subprocess.run) -> di
     return parse_nvidia_smi_values(values, has_optional_fields=has_optional)
 
 
-# --- background hardware-sampling thread (Task 4/5/6) -----------------------
+# --- background hardware-sampling thread ------------------------------------
 
 GPU_SAMPLE_FIELDS = (
     "timestamp", "elapsed_s", "benchmark_phase", "gpu_util_percent", "gpu_memory_used_mb",
@@ -297,7 +297,7 @@ class HardwareMonitor:
     def _loop(self) -> None:
         import psutil
 
-        # Prime both stateful counters before the first real reading (Task 6).
+        # Prime both stateful counters before the first real reading.
         self.process.cpu_percent(interval=None)
         psutil.cpu_percent(interval=None)
         while not self._stop_event.is_set():
@@ -350,7 +350,7 @@ def summarize_cpu_phase(system_samples: list[dict], phase: str) -> dict:
     }
 
 
-# --- torch CUDA memory (Task 7) ---------------------------------------------
+# --- torch CUDA memory ------------------------------------------------------
 
 
 def reset_cuda_peak_stats(device) -> None:
@@ -430,7 +430,7 @@ def validate_checkpoint_sample_compatibility(policy_config, sample: dict) -> Non
 
 def prepare_batch(sample: dict, device, preprocessor) -> dict:
     """Builds the one fixed batch reused for every timed call, identically
-    on both platforms. Runs once, outside any timed section (Task 9/10) --
+    on both platforms. Runs once, outside any timed section --
     no disk/image loading is ever inside an inference loop."""
     batch = {}
     for key, value in sample.items():
@@ -452,14 +452,12 @@ def run_timed_calls(
     precision: str = "fp32",
 ) -> tuple[list[float], list[tuple], list[bool]]:
     """`iterations` timed calls to call_fn(), CUDA-synchronized immediately
-    before and after each one (Task 9/12). Returns (latencies_ms, shapes,
+    before and after each one. Returns (latencies_ms, shapes,
     finite_flags); never includes warmup calls, which the caller must run
     separately before calling this.
 
     `precision` ("fp32" default, or "fp16") wraps each timed call in
-    vla.inference.inference_context -- fp32 is a true no-op, so every
-    pre-existing caller (scripts/benchmark_smolvla_windows.py) is
-    byte-for-byte unaffected by this parameter's addition."""
+    vla.inference.inference_context -- fp32 is a true no-op."""
     import torch
 
     monitor.set_phase(phase)
@@ -522,7 +520,7 @@ def ensure_output_dir(path: Path) -> Path:
     return path
 
 
-# --- argument validation (Task 14) -------------------------------------------
+# --- argument validation -----------------------------------------------------
 
 
 def validate_counts(iterations: int, warmup: int) -> None:
@@ -532,7 +530,7 @@ def validate_counts(iterations: int, warmup: int) -> None:
         raise ValueError(f"--warmup must be >= 0, got {warmup}")
 
 
-# --- summary assembly (Task 10) ----------------------------------------------
+# --- summary assembly --------------------------------------------------------
 
 
 def build_mode_summary(latencies_ms: list[float], spike_classification: Optional[SpikeClassification],
@@ -555,7 +553,7 @@ def build_mode_summary(latencies_ms: list[float], spike_classification: Optional
 
 
 def format_terminal_report(summary: dict) -> str:
-    """The Task 11 human-readable terminal block. Pulls only from
+    """The human-readable terminal block. Pulls only from
     `summary` (never re-derives numbers), so what's printed always matches
     what's written to summary.json."""
     lines = []
@@ -629,7 +627,7 @@ def _fmt(value) -> str:
 # single unified system-memory pool. Nothing below fabricates a fake VRAM
 # number or a fake GPU metric: every optional field tegrastats does not
 # report comes back None, and tegrastats not being found is a hard,
-# clearly-reported configuration error (Task 3), never a silent fallback.
+# clearly-reported configuration error, never a silent fallback.
 
 JETSON_SAMPLE_FIELDS = (
     "timestamp", "elapsed_s", "benchmark_phase",
@@ -640,14 +638,14 @@ JETSON_SAMPLE_FIELDS = (
     "cpu_temp_c", "gpu_temp_c", "soc_temp_c",
     "power_vdd_in_mw", "power_vdd_in_average_mw",
     "emc_util_percent",
-    "other_temps_c", "other_power_mw",  # preserved extras (Task 5/6), JSON-stringified in the CSV
+    "other_temps_c", "other_power_mw",  # preserved extras, JSON-stringified in the CSV
 )
 
 
 class TegrastatsNotFoundError(RuntimeError):
     """Raised when the real tegrastats binary cannot be located. Never
     caught silently -- the benchmark must fail with a clear message rather
-    than fabricate GPU metrics (Task 3)."""
+    than fabricate GPU metrics."""
 
 
 def find_tegrastats_binary() -> Optional[str]:
@@ -714,7 +712,7 @@ def parse_tegrastats_line(line: str) -> TegrastatsSample:
     """Tolerant, regex-based tegrastats parser: every field is searched
     for independently, so a JetPack version that renames or omits one
     field never breaks the rest of the line, and a field tegrastats did
-    not print comes back None, never a fabricated 0 (Task 5)."""
+    not print comes back None, never a fabricated 0."""
     line = line or ""
 
     ram_used = ram_total = ram_pct = None
@@ -786,7 +784,7 @@ def tegrastats_sample_to_row(sample: TegrastatsSample, *, timestamp: str, elapse
 
 class TegrastatsMonitor:
     """Launches ONE long-running `tegrastats --interval <ms>` process
-    (never one per inference call -- Task 4) and reads its stdout on a
+    (never one per inference call) and reads its stdout on a
     background thread, tagging each parsed line with whichever
     benchmark_phase was active when it arrived. `stop()` terminates the
     subprocess and is safe to call from a `finally` block, so cleanup
@@ -864,7 +862,7 @@ class TegrastatsMonitor:
             self._reader_thread.join(timeout=5)
 
 
-# --- nvpmodel / jetson_clocks / platform metadata (Task 11/12, read-only) ---
+# --- nvpmodel / jetson_clocks / platform metadata (read-only) ---------------
 
 
 def read_nvpmodel_mode(runner=subprocess.run) -> Optional[str]:
@@ -952,8 +950,8 @@ def summarize_jetson_temperature_phase(jetson_samples: list[dict], phase: str) -
 
 def summarize_jetson_cpu_phase(jetson_samples: list[dict], system_samples: list[dict], phase: str) -> dict:
     """Combines tegrastats' own per-core CPU view with psutil's
-    process/total view for the same phase -- Task 7's point of keeping
-    psutil independent of tegrastats."""
+    process/total view for the same phase -- psutil is kept independent of
+    tegrastats on purpose, as a cross-check."""
     jrows = samples_for_phase(jetson_samples, phase)
     srows = samples_for_phase(system_samples, phase)
     return {
@@ -965,7 +963,7 @@ def summarize_jetson_cpu_phase(jetson_samples: list[dict], system_samples: list[
 
 
 def format_jetson_terminal_report(summary: dict) -> str:
-    """The Task 15 human-readable terminal block. Pulls only from
+    """The Jetson human-readable terminal block. Pulls only from
     `summary`, like format_terminal_report, so the printout always matches
     summary.json. Power is converted mW -> W for display only; the raw
     mW values (tegrastats' native unit) are what is actually stored."""
@@ -1080,7 +1078,7 @@ def format_jetson_terminal_report(summary: dict) -> str:
     return "\n".join(lines)
 
 
-# --- cross-platform comparison (Task 20) -------------------------------------
+# --- cross-platform comparison -----------------------------------------------
 
 
 def extract_comparable_metrics(summary: dict) -> dict:

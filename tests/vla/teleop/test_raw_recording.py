@@ -115,7 +115,7 @@ def test_episode_define_start_end_success(tmp_path):
 
 
 def test_start_recording_resets_every_source_against_stale_pre_episode_samples(tmp_path):
-    """Phase 3 (stale preflight sample protection): starting a new episode
+    """Stale preflight sample protection: starting a new episode
     must call reset_for_new_episode() on every source slot before any
     read() of that episode happens, so a sample a long-lived subscription
     received before this moment (e.g. a cached ROS2 topic value) can never

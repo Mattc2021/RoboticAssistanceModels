@@ -1,4 +1,4 @@
-"""Part 7 of the continuous-action SmolVLA deployment-path investigation:
+"""Diagnostic from the continuous-action SmolVLA deployment-path investigation (docs/devlog.md):
 evaluate every checkpoint from a production training run against the SAME
 held-out split, with fixed-noise evaluation (seed=42), and select a "best"
 checkpoint by an EXPLICIT, documented scoring rule -- never just "the final
@@ -80,8 +80,8 @@ def score_checkpoint(metrics: dict) -> tuple:
     """Explicit scoring rule (never an implicit "pick the final checkpoint" or an
     unexplained weighted blend): rank primarily by how many of this investigation's own
     4 established pass-criteria thresholds (angular MAE < 0.20, corr(omega) > 0.95, turn
-    agreement > 0.80, stop accuracy > 0.70 -- see docs/vla.md / the project CLAUDE.md's
-    continuous-action investigation log) the checkpoint meets, then breaks ties by the
+    agreement > 0.80, stop accuracy > 0.70 -- see docs/devlog.md's continuous-action
+    investigation) the checkpoint meets, then breaks ties by the
     LOWEST angular MAE (the metric this investigation found hardest to fix). A tuple
     sorts lexicographically, so max(checkpoints, key=score_checkpoint) picks correctly."""
     thresholds_met = sum((

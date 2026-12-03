@@ -1,4 +1,4 @@
-"""Part 9 of the continuous-action SmolVLA deployment-path investigation:
+"""Part of the continuous-action SmolVLA deployment-path investigation (docs/devlog.md):
 log ONE manually-run physical sign-validation command per invocation.
 
 This tool is PREPARED but NOT meant to be run automatically -- it exists so

@@ -5,8 +5,8 @@ than going through `episode.load_episode` -- that loader's dataclasses
 raise immediately on the first bad value, which is right for trusted
 in-memory construction but wrong for a validator, whose whole job is to
 keep going and report *everything* wrong with a dataset in one pass (the
-same "never silently repair, but do accumulate a report" split Day 5 used
-for tracking/grounding validation).
+same "never silently repair, but do accumulate a report" split used for
+tracking/grounding validation in src/data/validation.py).
 
 Checks the mistakes most likely to poison VLA training: non-finite state/
 action, backwards or duplicate timestamps, missing primary-camera
@@ -38,9 +38,8 @@ from vla.schemas import (
 # verbatim (see src/vla/schemas.py), so the same bounds concept applies to both.
 _BODY_VELOCITY_ACTION_SCHEMAS = (LEGACY_VELOCITY_SCHEMA_VERSION, PHYSICAL_TELEOP_SCHEMA_VERSION)
 
-# TODO(SAFETY): No per-wheel velocity bounds exist for schema 2.0 yet. They must come from the
-# hardware team (min/max m/s per wheel) and are never invented here. Unblocked by real limits
-# from the rover builder; see WheelVelocityActionBounds below and docs/teleop_collection.md.
+# Schema 2.0 (historical) per-wheel velocity bounds are optional and unset by default; they are
+# never invented here. See WheelVelocityActionBounds below.
 
 
 def action_bounds_from_config(config) -> ActionBounds:

@@ -1,4 +1,4 @@
-"""Part 9 of the continuous-action SmolVLA deployment-path investigation:
+"""Part of the continuous-action SmolVLA deployment-path investigation (docs/devlog.md):
 tooling to RESOLVE whether the physical rover's real wheel response
 actually matches the software sign convention this codebase already
 assumes and tests (tests/vla/test_conventions.py):
@@ -15,10 +15,9 @@ command. Comparing that against the expected convention (below) is
 reporting a disagreement for a human to resolve, not the tool deciding
 physical reality on its own.
 
-Prepared but NOT executed: this dev environment has no physical rover, so
-nothing here has been run against real hardware. See
-scripts/validate_physical_sign_convention.py for the (also unexecuted)
-CLI entry point.
+Unit-tested only (the environment it was written in had no rover). It is
+meant to be run manually at the rover through
+scripts/validate_physical_sign_convention.py.
 """
 from __future__ import annotations
 

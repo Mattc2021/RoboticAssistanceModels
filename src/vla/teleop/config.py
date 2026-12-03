@@ -76,9 +76,8 @@ _WHEEL_VELOCITY_BOUNDS_FIELDS = (
 
 
 def _wheel_velocity_bounds_block(raw: dict) -> Optional[WheelVelocityActionBounds]:
-    """None means NOT CONFIGURED -- never a fabricated default. Real limits
-    must come from the hardware team (see docs/teleop_collection.md,
-    TODO(HARDWARE): confirm min/max per-wheel velocity limits)."""
+    """Schema 2.0 per-wheel bounds. None means NOT CONFIGURED -- never a
+    fabricated default. Not used by schema 3.0."""
     block = raw.get("wheel_velocity_bounds")
     if block is None:
         return None

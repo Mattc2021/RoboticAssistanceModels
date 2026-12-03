@@ -25,11 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-# TODO(HARDWARE): these topic names come from the first observed ROS2 graph during rover
-# integration (joystick -> teleop_twist_joy -> twist_mux -> odrive_driver) and are the best
-# information available, but the odrive_driver side of the chain is not yet proven end to end.
-# Confirm against a real `ros2 topic list`/`ros2 node info` before relying on these for anything
-# beyond this diagnostic.
+# Default topic names from the rover's ROS2 graph (joystick -> teleop_twist_joy -> /cmd_vel_joy
+# -> twist_mux -> /cmd_vel -> odrive_driver), the same ones used for collection and live VLA runs
+# (configs/teleop_collection.ros2_rover.yaml). Override with the --*-topic flags if the graph changes.
 DEFAULT_TOPICS = {
     "joy": "/joy",
     "cmd_vel_joy": "/cmd_vel_joy",

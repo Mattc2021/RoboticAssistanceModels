@@ -1,5 +1,4 @@
-"""Part 10 of the continuous-action SmolVLA deployment-path investigation:
-the pure decision logic for the continuous deployment safety wrapper.
+"""The pure decision logic for the continuous deployment safety wrapper.
 
 Pipeline:
 
@@ -86,11 +85,10 @@ def compute_safe_twist(
 ) -> SafeTwist:
     """A STOP (zero Twist) is always a valid, immediately-returnable result of this
     function for every failure reason below -- there is no "don't publish" state; the
-    caller always has something safe to publish (Part 10 requirement 6).
+    caller always has something safe to publish.
 
-    `enforce_deadman` (default True, so every existing/real-publish caller is
-    byte-for-byte unaffected) lets a caller explicitly opt OUT of the deadman check --
-    added for the live runner's compile/runtime warmup health check, which must judge
+    `enforce_deadman` (default True) lets a caller explicitly opt OUT of the deadman
+    check -- used only by the live runner's compile/runtime warmup health check, which must judge
     model/runtime health (finite output, camera/state/model-output freshness)
     independently of operator deadman state, while the real motion-publication path
     (VlaSafetyNode.publish_model_output) always keeps enforce_deadman=True and must

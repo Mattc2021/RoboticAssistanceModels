@@ -86,7 +86,7 @@ def test_benchmark_cli_compare_iterations_has_a_default():
 
 
 # =============================================================================
-# torch.compile CLI flags (Part 3)
+# torch.compile CLI flags
 # =============================================================================
 
 

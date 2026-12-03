@@ -132,7 +132,7 @@ def main() -> int:
     # --- Load model -----------------------------------------------------------
     # A distinct "model_loading" phase, set BEFORE the load call starts, so a
     # multi-second load is never silently counted as baseline idle time in
-    # the hardware samples (Task 16).
+    # the hardware samples.
     monitor.set_phase("model_loading")
     reset_cuda_peak_stats(device)
     print("\nLoading SmolVLA...")
@@ -150,7 +150,7 @@ def main() -> int:
     print(f"Model load time: {load_time_s:.2f}s   Process RAM={process_ram_after_load_mb:.1f} MB   VRAM={gpu_after_load.get('gpu_memory_used_mb')} MB")
     time.sleep(args.loaded_idle_seconds)
 
-    # --- Fixed dataset sample / batch, prepared once, never timed (Task 9) ---
+    # --- Fixed dataset sample / batch, prepared once, never timed ------------
     dataset = LeRobotDataset(args.repo_id, root=args.dataset_root) if args.dataset_root else LeRobotDataset(args.repo_id)
     if args.sample_index >= len(dataset):
         print(f"Sample index {args.sample_index} out of range for dataset length {len(dataset)}")

@@ -2,7 +2,7 @@
 
 Every promoted dataset directory gets manifest.json (machine-readable
 sample/sequence index) and metadata.yaml (provenance: when, by what, from
-which sources) -- see Day 5 spec sections 7-8.
+which sources).
 """
 from __future__ import annotations
 

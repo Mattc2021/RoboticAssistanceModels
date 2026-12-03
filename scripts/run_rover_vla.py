@@ -1,9 +1,11 @@
 """Live closed-loop SmolVLA runner for the physical rover.
 
 Loads a trained checkpoint, reads the live front_left camera + ODrive state
-over ROS2, runs ONE inference step at a time (observe -> infer -> execute
-first action -> observe again -- never the whole predicted chunk open-loop),
-passes the result through the existing safety wrapper
+over ROS2, and runs closed-loop inference in one of two modes:
+first_action (observe -> infer -> execute action 0 -> observe again) or
+receding_horizon (execute a short prefix of each predicted chunk while the
+next prediction runs; never the whole chunk open-loop). Every command
+passes through the safety wrapper
 (src/vla/deployment.py), and publishes ONLY to /cmd_vel_vla. Never publishes
 to /cmd_vel or /cmd_vel_joy, never edits twist_mux, never enables autonomous
 motion by itself -- starting this script does not make the rover move
@@ -69,9 +71,8 @@ Note on the live batch's image key: the written dataset (see
 src/vla/lerobot_writer.py's IMAGE_KEY) stores the single front camera under
 the LeRobot feature key "observation.images.front", NOT
 "observation.images.front_left" -- confirmed against a real checkpoint's
-config.json (input_features) and with a real end-to-end smoke test against
-a real trained checkpoint before this file was written. This runner uses
-the real key, not a guessed one.
+config.json (input_features) and with an end-to-end smoke test against a
+real trained checkpoint.
 
 Usage (dry run, the first mode to actually run on the Jetson):
     python scripts/run_rover_vla.py \\
@@ -175,8 +176,8 @@ CONTROL_STATE_DRY_RUN = "dry_run"
 
 def validate_args(args: argparse.Namespace) -> list[str]:
     """Config errors as plain strings (empty = ok). Never raises -- the
-    caller decides whether/how to exit. Part 11's "fail safe, keep output
-    zero, print a clear reason" starts here: if --require-deadman is set
+    caller decides whether/how to exit. "Fail safe, keep output zero,
+    print a clear reason" starts here: if --require-deadman is set
     without a configured button index, this is caught BEFORE the control
     loop ever starts, rather than silently running with a deadman that can
     never be satisfied."""
@@ -224,8 +225,8 @@ def validate_checkpoint_horizon(policy_config, recipe: TrainingRecipe) -> None:
     """Fails clearly (never silently continues) when the checkpoint's own
     saved action horizon doesn't match the recipe this runner was told to
     use -- a mismatched chunk_size/n_action_steps is exactly the kind of
-    silent-corruption bug the project has already hit once (Day 3's
-    assume_sorted lesson, restated at full scale here)."""
+    silent-corruption bug the project has already hit once (the grounding
+    evaluator's assume_sorted bug)."""
     if policy_config.chunk_size != recipe.chunk_size or policy_config.n_action_steps != recipe.n_action_steps:
         raise ValueError(
             f"Checkpoint horizon mismatch: checkpoint has chunk_size={policy_config.chunk_size}, "
@@ -294,7 +295,7 @@ def move_batch_to_device(batch: dict, device) -> dict:
 
 
 def select_first_action(action_chunk):
-    """Part 8 requirement 6: select ONLY the first action -- never execute
+    """first_action mode: select ONLY the first action -- never execute
     the whole predicted chunk open-loop."""
     return action_chunk[:, 0, :]
 
@@ -332,7 +333,7 @@ class StepLog:
     right_velocity_turns_s: Optional[float]
     camera_age_s: Optional[float]
     state_age_s: Optional[float]
-    # Diagnostic only (Part 3) -- age of the OLDEST required input (camera or state) as of
+    # Diagnostic only -- age of the OLDEST required input (camera or state) as of
     # the post-inference safety decision point. Never used as a separate safety rule; the
     # camera/state watchdog in vla.deployment.compute_safe_twist already covers staleness.
     observation_to_command_age_s: Optional[float]
@@ -343,10 +344,8 @@ class StepLog:
     control_state: str
     warmup_good_count: int
     warmup_required_count: int
-    # Receding-horizon action-execution diagnostics (Part 17) -- all default to a value that
-    # makes sense for first_action mode (which never populates most of these beyond the
-    # trivial single-action-per-call case), so first_action's StepLog construction sites
-    # needed no changes beyond the two explicit assignments below.
+    # Receding-horizon action-execution diagnostics. Defaults make sense for first_action
+    # mode, which never populates most of these beyond the single-action-per-call case.
     action_execution_mode: str = ACTION_EXECUTION_MODE_FIRST_ACTION
     inference_in_flight: bool = False
     chunk_generation: Optional[int] = None
@@ -390,7 +389,7 @@ def run_control_step(
     linear_gain: float = 1.0, angular_gain: float = 1.0, linear_deadband: float = 0.0,
     angular_deadband: float = 0.0, ema_alpha: float = 1.0, ema_state: Optional[EmaState] = None,
 ) -> tuple[StepLog, object, object]:
-    """One observe -> infer -> execute-first-action iteration (Part 8).
+    """One observe -> infer -> execute-first-action iteration.
 
     `last_frame`/`last_state` are the caller's held state from the previous
     iteration (functional style -- this function never hides mutable state
@@ -408,15 +407,15 @@ def run_control_step(
     from vla.teleop.ros2_sources.Ros2TeleopBridge's receipt callback, which
     stamps every sample with `time.monotonic()`, never wall-clock time.
     Comparing a `time.time()` "now" against a `time.monotonic()` sample
-    timestamp produces a meaningless ~epoch-sized age (this was a real,
-    previously shipped bug -- see CLAUDE.md). `wall_time_fn` (default
+    timestamp produces a meaningless ~epoch-sized age (a real bug this
+    project has shipped before). `wall_time_fn` (default
     `time.time`) is used ONLY for StepLog.timestamp, the human-readable/
     CSV-logged field -- it never participates in any age or watchdog
     comparison.
 
     `now_fn()` is called for the watchdog/safety-relevant `now` AFTER
-    inference (predict_action_chunk + postprocessing), not before (a second
-    real, previously shipped bug -- see CLAUDE.md): capturing `now` before a
+    inference (predict_action_chunk + postprocessing), not before (another
+    real bug this project has shipped before): capturing `now` before a
     multi-second inference call and then reusing it for both the logged
     camera/state age AND the `now` passed to `safety.publish_model_output()`
     would let a frame that was fresh when inference STARTED still be
@@ -431,9 +430,8 @@ def run_control_step(
     above in any way: `now_fn()` is still called after this block.
 
     `compile_enabled`/`warmup_good_count`/`warmup_required_count` implement the
-    compile-warmup/arming state machine. When `compile_enabled` is False, behavior is
-    BYTE-FOR-BYTE identical to before this feature existed -- the warmup counter is
-    never consulted. When True: before ARMED (warmup_good_count < warmup_required_count),
+    compile-warmup/arming state machine. When `compile_enabled` is False, the warmup
+    counter is never consulted. When True: before ARMED (warmup_good_count < warmup_required_count),
     the ACTUAL published command is always the unconditional
     `safety.publish_emergency_stop()` -- `safety.publish_model_output()` is never called
     pre-arming, so no real (even momentarily nonzero) command can reach /cmd_vel_vla.
@@ -463,15 +461,14 @@ def run_control_step(
     (run_loop) threads it into the next call the same way it threads last_frame/last_state.
 
     `linear_gain`/`angular_gain`/`linear_deadband`/`angular_deadband`/`ema_alpha`/`ema_state`
-    implement Part 10's exact pipeline (vla.action_executor.apply_action_pipeline): raw VLA
-    action -> gain -> deadband -> EMA -> this function's existing SafetyWrapper call -- the
-    PROCESSED (filtered) value, not the raw one, is what gets published. Every default here
-    (gain=1.0, deadband=0.0, alpha=1.0) makes the pipeline a bit-for-bit no-op, so this
-    parameter addition does not change this function's pre-existing behavior at all when
-    callers omit them. EMA state is threaded via `StepLog.filtered_v`/`filtered_omega`
+    implement the post-processing pipeline (vla.action_executor.apply_action_pipeline): raw
+    VLA action -> gain -> deadband -> EMA -> the SafetyWrapper call -- the PROCESSED
+    (filtered) value, not the raw one, is what gets published. Every default here
+    (gain=1.0, deadband=0.0, alpha=1.0) makes the pipeline a bit-for-bit no-op. EMA state
+    is threaded via `StepLog.filtered_v`/`filtered_omega`
     (`None` means "the caller should reset EMA before the next call", since this tick's
-    actual published reason was not REASON_OK -- Part 7: never let a forced-zero/dry-run/
-    warmup/stale/deadman-released tick's value leak into the next tick's smoothing history)
+    actual published reason was not REASON_OK -- a forced-zero/dry-run/warmup/stale/
+    deadman-released tick's value must never leak into the next tick's smoothing history)
     rather than as a separate return value, for the same 3-tuple-preservation reason above.
     """
     import torch
@@ -490,8 +487,7 @@ def run_control_step(
 
     if last_frame is None or last_state is None:
         # Never received a first sample at all -- there is nothing to build a real batch
-        # from. Never fabricate an input; publish an unconditional zero instead (Part 6:
-        # "DO NOT publish motion ... remain in safe-zero mode").
+        # from. Never fabricate an input; stay in safe-zero mode instead.
         result = safety.publish_emergency_stop()
         return (
             StepLog(
@@ -537,7 +533,7 @@ def run_control_step(
     state_age_s = now - last_state.timestamp_s
     observation_to_command_age_s = now - min(last_frame.timestamp_s, last_state.timestamp_s)
 
-    # Part 10's pipeline (gain -> deadband -> EMA), applied to EVERY tick's raw action before
+    # Post-processing pipeline (gain -> deadband -> EMA), applied to EVERY tick's raw action before
     # it is ever offered to the SafetyWrapper -- a true no-op under the default args above.
     processed = apply_action_pipeline(
         raw_v, raw_omega, linear_gain=linear_gain, angular_gain=angular_gain,
@@ -547,8 +543,8 @@ def run_control_step(
     filtered_v, filtered_omega = processed.filtered_v, processed.filtered_omega
 
     if not compile_enabled:
-        # UNCHANGED from before this feature existed (Part 15 test 12/13): dry-run still
-        # runs the full pipeline (observe/infer/safety-decision) for logging, but the
+        # No torch.compile: dry-run still runs the full pipeline (observe/infer/
+        # safety-decision) for logging, but the
         # PUBLISHED command is always the unconditional emergency-stop zero, never the
         # model's output, regardless of deadman/watchdog state; non-dry-run defers fully
         # to the existing SafetyWrapper -- with the PROCESSED (filtered) value, which equals
@@ -557,8 +553,8 @@ def run_control_step(
         control_state = CONTROL_STATE_DRY_RUN if dry_run else CONTROL_STATE_ARMED
         new_warmup_good_count = warmup_good_count
     else:
-        # Compile-warmup/arming state machine (Part 1-8 of the compile-warmup task). Never
-        # calls safety.publish_model_output() before armed -- that is the ONLY thing that
+        # Compile-warmup/arming state machine. Never calls safety.publish_model_output()
+        # before armed -- that is the ONLY thing that
         # can put a real (even momentarily nonzero) command on /cmd_vel_vla.
         #
         # evaluate_model_health() (NOT evaluate_model_output()) -- warmup health checks
@@ -575,7 +571,7 @@ def run_control_step(
         is_armed = new_warmup_good_count >= warmup_required_count
 
         if dry_run:
-            # Permanently unarmed from a motion perspective (Part 6): always zero, forever,
+            # Permanently unarmed from a motion perspective: always zero, forever,
             # regardless of is_armed -- warmup/arming bookkeeping still runs above purely
             # for diagnostics (control_state still reports "dry_run", never "armed").
             result = safety.publish_emergency_stop()
@@ -585,11 +581,11 @@ def run_control_step(
             control_state = CONTROL_STATE_COMPILE_WARMUP
         else:
             # ARMED: defer fully to the existing, unmodified SafetyWrapper decision
-            # (deadman/stale-data/finite/clamp) -- Part 8, never bypassed.
+            # (deadman/stale-data/finite/clamp) -- never bypassed.
             result = safety.publish_model_output(filtered_v, filtered_omega, now=now)
             control_state = CONTROL_STATE_ARMED
 
-    # Part 7: never let a forced-zero/dry-run/warmup/stale/deadman-released tick's filtered
+    # Never let a forced-zero/dry-run/warmup/stale/deadman-released tick's filtered
     # value leak into the NEXT tick's EMA history -- signaled to the caller as None (see
     # run_loop, which reconstructs EmaState() instead of EmaState(filtered_v, filtered_omega)
     # whenever it sees None here).
@@ -749,14 +745,13 @@ def write_csv_row(writer, log: StepLog) -> None:
 
 
 class InstructionHolder:
-    """Thread-safe mutable active instruction (Part 16).
+    """Thread-safe mutable active instruction.
 
     `_generation` increments only when the VALUE actually changes (never on
-    an idempotent re-set) -- Part 13 of the receding-horizon task uses this
-    to invalidate any action plan/in-flight inference result that belongs to
-    a superseded instruction the instant it changes. `get()`/`set()` are
-    unchanged from before this feature existed; `get_with_generation()` is
-    purely additive."""
+    an idempotent re-set) -- the receding-horizon executor uses this to
+    invalidate any action plan/in-flight inference result that belongs to
+    a superseded instruction the instant it changes. `get_with_generation()`
+    returns the value and generation together."""
 
     def __init__(self, initial: str):
         self._lock = threading.Lock()
@@ -822,7 +817,7 @@ def run_loop(
     telemetry_server: Optional[RoverTelemetryServer] = None,
 ) -> int:
     """Runs control iterations until max_steps (or forever) or an
-    exception/KeyboardInterrupt. Part 13: the `finally` block unconditionally
+    exception/KeyboardInterrupt. The `finally` block unconditionally
     publishes an emergency stop on EVERY exit path -- normal completion,
     Ctrl-C, or any exception -- independent of why the loop ended.
 
@@ -842,13 +837,13 @@ def run_loop(
     `warmup_good_count` is threaded across iterations by reading
     `log.warmup_good_count` back out after each run_control_step call --
     the same functional-threading pattern already used for
-    last_frame/last_state, so run_control_step's 3-tuple return shape never
-    had to change for this feature. `ema_state` is threaded the same way, via
+    last_frame/last_state, so run_control_step keeps its 3-tuple return
+    shape. `ema_state` is threaded the same way, via
     `log.filtered_v`/`log.filtered_omega` (None means "reset" -- see
     run_control_step's docstring).
 
-    This is the `--action-execution-mode first_action` loop (the default and
-    pre-existing behavior); see run_loop_receding_horizon for the other
+    This is the `--action-execution-mode first_action` loop (the default);
+    see run_loop_receding_horizon for the other
     mode."""
     step = 0
     last_frame = None
@@ -952,7 +947,7 @@ def run_receding_horizon_control_step(
     angular_gain: float, linear_deadband: float, angular_deadband: float, ema_alpha: float, horizon: int,
     now_fn: Callable[[], float] = time.monotonic, wall_time_fn: Callable[[], float] = time.time,
 ) -> tuple[StepLog, object, object, ExecutorState, EmaState, int, int]:
-    """One receding-horizon control iteration -- Part 2-10/13/14/16. Called
+    """One receding-horizon control iteration. Called
     only once the compile-warmup/arming state machine (run_control_step) has
     already reached ARMED; see run_loop_receding_horizon.
 
@@ -963,8 +958,8 @@ def run_receding_horizon_control_step(
     which may be a forced zero with a diagnostic reason (no_plan/plan_stale/
     buffer_empty), never an invented or looped command. Applies the SAME
     gain/deadband/EMA pipeline as run_control_step, then hands the result to
-    the EXISTING, unmodified safety wrapper -- deadman/stale-data/finite/
-    clamp all still apply every tick (Part 16), on top of (not instead of)
+    the safety wrapper -- deadman/stale-data/finite/clamp all still apply
+    every tick, on top of (not instead of)
     this function's own plan-age check.
 
     `plan_generation` is a plain monotonic counter, separate from
@@ -1105,15 +1100,15 @@ def run_loop_receding_horizon(
     `run_loop` above -- same non-blocking in-memory contract, same logging
     call site.
 
-    Reuses run_control_step UNCHANGED for the compile-warmup phase (Part 15:
-    "compile warmup predictions must NOT become executable action chunks" --
-    the warmup chunk from each single-shot run_control_step() call is
+    Reuses run_control_step for the compile-warmup phase (compile-warmup
+    predictions must NOT become executable action chunks -- the warmup chunk
+    from each single-shot run_control_step() call is
     discarded completely, never handed to the executor). Once
     run_control_step reports CONTROL_STATE_ARMED, starts the async
     InferenceWorker and switches every subsequent tick to
     run_receding_horizon_control_step -- which starts with an EMPTY
-    ExecutorState, so Part 15's "request/accept a fresh post-arm VLA chunk
-    before motion" holds structurally: there is nothing to execute until the
+    ExecutorState, so "require a fresh post-arm VLA chunk before motion"
+    holds structurally: there is nothing to execute until the
     worker's first post-arm plan lands.
 
     If --compile is not set at all, there is no warmup phase to run --
@@ -1231,9 +1226,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--compile", action="store_true",
                        help="Wrap VLAFlowMatching.denoise_step in torch.compile(...) -- the SAME helper "
                             "scripts/benchmark_smolvla_jetson.py uses, never a second implementation. "
-                            "Only supported together with --dry-run (see validate_args): the first "
-                            "compiled call's latency is unbounded, and this runner has no safe real-"
-                            "observation pre-warmup path for non-dry-run motion-enabled control yet.")
+                            "Output stays zero until --compile-warmup-calls consecutive healthy calls "
+                            "(state ARMED). Without --dry-run it requires --require-deadman "
+                            "(see validate_args).")
     parser.add_argument("--compile-mode", choices=list(SUPPORTED_COMPILE_MODES), default="reduce-overhead",
                        help="torch.compile's own mode argument, only used when --compile is set")
     parser.add_argument("--compile-warmup-calls", type=int, default=DEFAULT_COMPILE_WARMUP_CALLS,
@@ -1470,10 +1465,9 @@ def main() -> int:
         updater.start()
         print("\n(Type a new instruction and press Enter to change the active command; Ctrl-C to stop.)")
 
-    # Created AFTER instruction_holder exists (Part 8 requirement 1) -- the telemetry server's
-    # ONLY remote command routes directly into this same InstructionHolder.set(), never a second
-    # instruction-holding path. Purely additive: with --telemetry-server unset, telemetry_server
-    # stays None and every loop_fn call below behaves byte-for-byte as it did before this feature.
+    # Created AFTER instruction_holder exists -- the telemetry server's ONLY remote command
+    # routes directly into this same InstructionHolder.set(), never a second instruction-holding
+    # path. With --telemetry-server unset, telemetry_server stays None and nothing is served.
     telemetry_server: Optional[RoverTelemetryServer] = None
     if args.telemetry_server:
         telemetry_server = RoverTelemetryServer(
@@ -1520,7 +1514,7 @@ def main() -> int:
         print(f"\nRunner failed: {exc} (zero Twist already published).")
         exit_code = 1
     finally:
-        # Ordering (Part 23): by the time we get here, run_loop's own `finally` has already
+        # Ordering: by the time we get here, run_loop's own `finally` has already
         # unconditionally published the emergency stop -- networking shutdown below can never
         # delay that. telemetry_server.stop() joins its accept thread with a bounded (2s)
         # timeout, never waiting indefinitely for a socket thread.

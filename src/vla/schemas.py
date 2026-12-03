@@ -19,8 +19,8 @@ appear here -- see src/vla/hardware.py.
 
 Frozen dataclasses (RoverTask, RoverEpisodeMetadata) raise in
 `__post_init__` for structurally invalid values -- fail fast at
-construction time, the same "never silently repair" philosophy as Day 5's
-dataset schemas. RoverState/RoverAction/CameraObservation/RoverObservation/
+construction time, the same "never silently repair" philosophy as the
+dataset schemas in src/data/schemas.py. RoverState/RoverAction/CameraObservation/RoverObservation/
 RoverStep/RoverEpisode are plain (mutable) dataclasses, but still validate
 their inputs at construction. Dataset-level checks that need to accumulate
 a report instead of raising (missing media, non-monotonic timestamps,
@@ -87,7 +87,7 @@ The rover builder clarified that the motor-control software works in wheel
 velocity, not torque, and that the motor-driver node (not the VLA/dataset
 layer) owns the velocity -> turns/second -> ODrive conversion. That torque
 design was never used for a real training run; it is recorded here, not
-erased, because the Day 6.5/teleop-collection history in docs/vla.md and
+erased, because the schema history in docs/vla.md, docs/devlog.md, and
 docs/teleop_collection.md references it. Schema 2.0's own wheel-m/s design
 was itself superseded by schema 3.0 for the same reason: first real
 hardware integration showed the rover does not expose that interface either.
@@ -119,11 +119,9 @@ STATE_FIELDS_BY_SCHEMA = {
     ROVER_EPISODE_SCHEMA_VERSION: STATE_FIELDS,
     PHYSICAL_TELEOP_SCHEMA_VERSION: PHYSICAL_STATE_FIELDS,
 }
-# Schema 3.0's model-facing default (Phase 6/7): a small subset of the canonical
-# physical state, raw turns/second, never converted to m/s. Schema 1.0/2.0's default
-# here is the FULL canonical state -- this is WriterConfig's own pre-existing default
-# (previously hardcoded as `state_fields: tuple[str, ...] = STATE_FIELDS`), kept
-# byte-identical; only schema 3.0 gets a reduced default.
+# Schema 3.0's model-facing default: a small subset of the canonical physical state,
+# raw turns/second, never converted to m/s. Schema 1.0/2.0's default is the FULL
+# canonical state; only schema 3.0 gets a reduced default.
 DEFAULT_MODEL_STATE_FIELDS_BY_SCHEMA = {
     LEGACY_VELOCITY_SCHEMA_VERSION: STATE_FIELDS,
     ROVER_EPISODE_SCHEMA_VERSION: STATE_FIELDS,
@@ -165,15 +163,11 @@ class RoverTask:
             raise ValueError("RoverTask.instruction must be a non-empty string")
 
 
-# TODO(HARDWARE): The physical source of every RoverState field below is unconfirmed on the
-# real rover -- this applies to schema 1.0/2.0 only. x_m/y_m/yaw_rad need a localization source
-# (not yet chosen -- navigation-owned, never fabricated here); linear/angular velocity need
-# either odometry or a kinematic estimate from the two wheel velocities (wheelbase-dependent,
-# not yet implemented). None of these are invented: schema 1.0/2.0 promotion keeps rejecting an
-# episode that is missing any of the five, per Day 6.5's strict RoverState contract, until the
-# hardware team confirms what the rover actually reports. Schema 3.0 (current physical contract)
-# does not have this problem -- see PhysicalRoverState below, which records exactly the raw
-# telemetry the rover actually publishes, nothing derived or assumed.
+# Schema 1.0/2.0 only (historical): the rover has no source for these fields. x_m/y_m/yaw_rad
+# would need localization, and linear/angular velocity would need odometry or a kinematic
+# estimate from the two wheel velocities. None are invented: schema 1.0/2.0 promotion rejects an
+# episode missing any of the five. Schema 3.0 (the current physical contract) avoids this --
+# see PhysicalRoverState below, which records exactly the raw telemetry the rover publishes.
 @dataclass
 class RoverState:
     """Schema 1.0/2.0 state: s_t = [x, y, yaw, v, omega]. Historical/legacy --
@@ -275,7 +269,7 @@ STATE_CLASS_BY_SCHEMA = {
 @dataclass
 class CameraObservation:
     """One camera's frame at one moment. `image_path` is a media reference
-    (per Day 5's convention) -- never an embedded array in the persisted
+    (same convention as src/data/schemas.py) -- never an embedded array in the persisted
     form. Each camera carries its own timestamp; two cameras on the same
     RoverObservation are NOT assumed to be hardware-synchronized."""
 

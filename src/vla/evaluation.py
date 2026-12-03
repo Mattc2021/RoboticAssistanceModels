@@ -1,7 +1,7 @@
 """Offline evaluation of a trained rover SmolVLA checkpoint against
 held-out RoverEpisode-derived data: compare the policy's predicted 2-D
 action against the recorded expert action for the same observation. Both
-schema 1.0 [v, omega] and schema 2.0 [left_wheel_mps, right_wheel_mps] are
+schema 1.0/3.0 [v, omega] and schema 2.0 [left_wheel_mps, right_wheel_mps] are
 supported; the exact semantics come from dataset metadata, never guessed.
 
 Reuses `predict_action_chunk` (stateless per call -- no cross-call action
@@ -9,10 +9,10 @@ queue, unlike `select_action`) so held-out frames can be evaluated as
 ordinary shuffled batches rather than needing strict per-episode temporal
 replay.
 """
-# TODO(EVAL): Add closed-loop rollout evaluation, where the policy's own actions drive a
-# rover. Blocked until a physical rover can safely execute schema 2.0 wheel-velocity actions
-# under an agreed safety envelope. Unblocked by validated per-wheel velocity bounds (see
-# vla.validation.WheelVelocityActionBounds) and that envelope from the hardware/safety team.
+# TODO(EVAL): Add closed-loop evaluation. Offline evaluation here compares predictions with
+# expert actions frame by frame; the rover now runs the policy live (scripts/run_rover_vla.py),
+# but there is no defined protocol or metric (e.g. target-reached rate, interventions per run)
+# computed from those runs' CSV logs. Needed to compare checkpoints by real driving outcome.
 from __future__ import annotations
 
 import csv
@@ -65,11 +65,11 @@ class OfflineEvalSummary:
     # must not guess at an association when it's absent (see scripts/plot_vla_history.py).
     checkpoint_dir: Optional[str] = None
     dataset_root: Optional[str] = None
-    # Noise-control provenance (Part 5) -- never affects any metric above by itself;
+    # Noise-control provenance -- never affects any metric above by itself;
     # "fixed" only changes behavior because it's actually passed to predict_action_chunk.
     noise_mode: Optional[str] = None
     noise_seed: Optional[int] = None
-    # Multi-sample stochastic evaluation (Part 6) -- None when num_noise_samples=1
+    # Multi-sample stochastic evaluation -- None when num_noise_samples=1
     # (the default), so existing single-sample evaluation runs are unaffected.
     mean_prediction_std_v: Optional[float] = None
     mean_prediction_std_omega: Optional[float] = None
@@ -239,8 +239,8 @@ def evaluate_offline(
     repeated N times would just repeat one prediction N times) to estimate the
     policy's own predictive spread: each observation's final pred_v/pred_omega
     becomes the MEAN of N stochastic draws (what MAE/agreement metrics use),
-    with the per-draw std recorded alongside. num_noise_samples=1 is fully
-    backward compatible with the pre-existing single-call behavior.
+    with the per-draw std recorded alongside. num_noise_samples=1 is a
+    single prediction per frame.
     """
     import torch
 

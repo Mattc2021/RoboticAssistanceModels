@@ -13,7 +13,7 @@ source code (not assumed):
    and `vla.lerobot_writer.ACTION_FIELD_EXTRACTORS`, both pure pass-throughs.
 3. The actual `odrive_driver`/ODrive wiring, sign convention, and
    turns-per-second -> m/s conversion are NOT implemented anywhere in this
-   repository (see the TODO(HARDWARE) comment above
+   repository (see the TODO(HARDWARE) comment below
    `vla.teleop.ros2_sources.apply_diagnostic_sign_candidate`) and are
    explicitly documented in docs/teleop_collection.md as unconfirmed hardware
    facts. This script therefore cannot "trace" that stage from code -- there
@@ -295,8 +295,8 @@ def determine_linear_sign_verdict(episode_rows: list[dict], overall: dict, poole
                 f"During straight driving, left_velocity_turns_s and right_velocity_turns_s have OPPOSITE raw "
                 f"sign {opp * 100:.1f}% of the time -- the expected signature of two differential-drive motors "
                 "mounted as mirror images reporting raw per-motor rotation with no orientation correction "
-                "applied (this matches the pre-existing DEFAULT_SIGN_CANDIDATE=(left=-1,right=+1) placeholder "
-                "already present in ros2_sources.py from an earlier session). This explains why the two wheel "
+                "applied (this matches DEFAULT_SIGN_CANDIDATE=(left=-1,right=+1) in ros2_sources.py). "
+                "This explains why the two wheel "
                 "correlations above have opposite sign -- it is a property of the raw ODrive telemetry's motor "
                 "mounting, not evidence of an inconsistent command<->wheel mapping. Each wheel's OWN correlation "
                 "magnitude being large and consistently-signed (not near zero, not flipping) shows the command "
