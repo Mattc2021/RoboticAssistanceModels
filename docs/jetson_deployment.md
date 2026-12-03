@@ -1,5 +1,9 @@
 # Jetson SmolVLA Deployment Guide
 
+> Formerly `README_JETSON_VLA.md` at the repo root. The top-level [README.md](../README.md)
+> has the short version and the `bin/rover.sh` wrapper. This guide is the full step-by-step
+> procedure and troubleshooting reference.
+
 This guide describes how to run the current **Seeing-Eye Rover continuous-action SmolVLA checkpoint** on the NVIDIA Jetson Orin Nano.
 
 The live runner is:

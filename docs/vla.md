@@ -464,7 +464,7 @@ trajectory. This is demonstration generation for pipeline verification,
 explicitly **not** the navigation team's production stack and **not**
 physical rover data.
 
-The generator and its commands were removed with the simulator. Current commands are listed in README.md under **Current commands**.
+The generator and its commands were removed with the simulator. Current commands are listed in the top-level [README.md](../README.md) under **CLI reference**.
 
 **Real generated dataset** (seed=42): 80 episodes, 3333 frames, 100%
 reached the stop condition within the step budget (zero timeouts). Object

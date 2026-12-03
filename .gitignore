@@ -234,3 +234,6 @@ datasets/custom/
 
 # macOS Finder metadata
 .DS_Store
+
+# Per-machine settings for bin/*.sh (safety limits, deadman index, rover IP)
+bin/rover.env

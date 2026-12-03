@@ -1,2 +1,6 @@
 *.safetensors filter=lfs diff=lfs merge=lfs -text
 *.pt filter=lfs diff=lfs merge=lfs -text
+
+# Shell scripts must keep LF endings or bash fails on the Jetson (and in Git Bash).
+*.sh text eol=lf
+bin/rover.env.example text eol=lf
