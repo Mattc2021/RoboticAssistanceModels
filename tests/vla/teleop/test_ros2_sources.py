@@ -762,15 +762,35 @@ def test_vla_safety_node_camera_and_state_fallback_timestamps_use_monotonic_cloc
 def test_vla_safety_node_publish_model_output_now_fallback_uses_monotonic_clock(monkeypatch):
     _install_fake_ros2_modules(monkeypatch)
     node = _make_safety_node()
-    node.note_camera_received()
-    node.note_state_received()
+    receipt_time = 100.0
+    node.note_camera_received(timestamp=receipt_time)
+    node.note_state_received(timestamp=receipt_time)
     node.set_deadman(True)
 
-    before = time.monotonic()
-    result = node.publish_model_output(0.1, 0.1)  # now=None -> exercises the fallback
-    after = time.monotonic()
+    # Control both clock domains so the test cannot depend on clock resolution
+    # or runner scheduling. Deliberately omit now to exercise the fallback.
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: 1_700_000_000.0)
+        clock.setattr(time, "monotonic", lambda: receipt_time + 0.1)
+        fresh = node.publish_model_output(0.1, 0.1)
 
-    # Fresh camera/state (just noted above) plus a `now` fallback in the SAME clock
-    # domain must pass the watchdog -- this is the regression the epoch/monotonic bug broke.
-    assert result.reason == "ok"
-    assert before <= node._state_timestamp <= after
+        # Advancing time without receiving new data must trip the watchdog.
+        clock.setattr(time, "monotonic", lambda: receipt_time + node.config.command_timeout_s + 0.1)
+        stale = node.publish_model_output(0.1, 0.1)
+
+    assert fresh.reason == "ok"
+    assert fresh.linear_velocity == pytest.approx(0.1)
+    assert fresh.angular_velocity == pytest.approx(0.1)
+    assert stale.reason == "stale_data"
+    assert stale.linear_velocity == 0.0
+    assert stale.angular_velocity == 0.0
+
+    # Publication must never refresh a sensor's receipt timestamp.
+    assert node._camera_timestamp == receipt_time
+    assert node._state_timestamp == receipt_time
+    published = node._publisher.published
+    assert len(published) == 2
+    assert published[0].linear.x == pytest.approx(0.1)
+    assert published[0].angular.z == pytest.approx(0.1)
+    assert published[1].linear.x == 0.0
+    assert published[1].angular.z == 0.0
