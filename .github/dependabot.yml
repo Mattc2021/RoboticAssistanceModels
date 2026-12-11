@@ -8,9 +8,10 @@ updates:
     groups:
       compatible-python-updates:
         patterns: ['*']
-        exclude-patterns: ['torch', 'torchvision', 'lerobot', 'transformers', 'opencv-*', 'numpy']
+        exclude-patterns: ['torch', 'torchvision', 'lerobot', 'transformers', 'opencv-*', 'numpy', 'diffusers', 'datasets', 'fsspec', 'asttokens', 'platformdirs', 'pygments', 'jupyter-core', 'tornado', 'filelock']
         update-types: ['minor', 'patch']
-    # No automatic merging; review major ML stack changes as a coordinated upgrade.
+    # Allowlisted supporting packages receive individual PRs; the patch gate decides eligibility.
+    # Review grouped updates and core ML stack changes manually.
   - package-ecosystem: github-actions
     directory: /
     schedule:
