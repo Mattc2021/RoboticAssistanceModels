@@ -5,8 +5,18 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    groups:
+      compatible-python-updates:
+        patterns: ['*']
+        exclude-patterns: ['torch', 'torchvision', 'lerobot', 'transformers', 'opencv-*', 'numpy']
+        update-types: ['minor', 'patch']
+    # No automatic merging; review major ML stack changes as a coordinated upgrade.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    groups:
+      compatible-action-updates:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
