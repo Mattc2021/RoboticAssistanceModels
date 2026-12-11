@@ -43,6 +43,7 @@ COMPILE="${COMPILE:-1}"
 ACTION_MODE="${ACTION_MODE:-receding_horizon}"
 TELEMETRY="${TELEMETRY:-1}"
 TELEMETRY_PORT="${TELEMETRY_PORT:-8765}"
+TELEMETRY_HOST="${TELEMETRY_HOST:-127.0.0.1}"
 
 require_var MAX_LINEAR_VELOCITY  "Use a limit validated on your rover (see bin/rover.env.example)."
 require_var MAX_ANGULAR_VELOCITY "Use a limit validated on your rover (see bin/rover.env.example)."
@@ -69,7 +70,7 @@ args=(
     --log-csv "$log_csv"
 )
 [[ "$COMPILE" == "1" ]] && args+=(--compile --compile-mode reduce-overhead --compile-warmup-calls 5)
-[[ "$TELEMETRY" == "1" ]] && args+=(--telemetry-server --telemetry-host 0.0.0.0 --telemetry-port "$TELEMETRY_PORT")
+[[ "$TELEMETRY" == "1" ]] && args+=(--telemetry-server --telemetry-host "$TELEMETRY_HOST" --telemetry-port "$TELEMETRY_PORT")
 
 if [[ "$mode" == "dryrun" ]]; then
     args+=(--dry-run)
@@ -91,7 +92,7 @@ EOF
 fi
 
 [[ "$COMPILE" == "1" ]] && note "torch.compile is on: the first inference call takes ~100 s; output stays zero until ARMED."
-[[ "$TELEMETRY" == "1" ]] && note "telemetry on port $TELEMETRY_PORT; on another machine run: bin/dashboard.sh <this-jetson-ip>"
+[[ "$TELEMETRY" == "1" ]] && note "telemetry at $TELEMETRY_HOST:$TELEMETRY_PORT; use an SSH tunnel for remote monitoring (SECURITY.md)"
 note "logging to $log_csv"
 
 run "$PY" scripts/run_rover_vla.py "${args[@]}" "$@"

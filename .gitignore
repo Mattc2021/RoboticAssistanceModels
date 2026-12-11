@@ -14,7 +14,7 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
+/lib/
 lib64/
 parts/
 sdist/
@@ -237,3 +237,30 @@ datasets/custom/
 
 # Per-machine settings for bin/*.sh (safety limits, deadman index, rover IP)
 bin/rover.env
+
+# Public-release privacy: local secrets, IDE settings and raw recordings
+.env.*
+!.env.example
+*.env
+!*.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+secrets.yaml
+secrets.toml
+.netrc
+.ssh/
+.vscode/
+.idea/
+wandb/
+mlruns/
+*.local.yaml
+*.local.json
+*.bag
+*.db3
+*.mcap
+security-audit/
+gitleaks-report.json

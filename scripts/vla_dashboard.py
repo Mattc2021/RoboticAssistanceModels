@@ -21,8 +21,8 @@ only enqueues and returns immediately) -- never blocks on `socket.recv()`/
 
 Usage:
     python scripts/vla_dashboard.py \\
-        --rover-host 192.168.1.42 --rover-port 8765 \\
-        --dashboard-host 0.0.0.0 --dashboard-port 8050
+        --rover-host 127.0.0.1 --rover-port 8765 \\
+        --dashboard-host 127.0.0.1 --dashboard-port 8050
 
 Then open http://localhost:8050 (or http://<this machine's IP>:8050 from
 another device on the network) in a browser.
@@ -50,7 +50,7 @@ from vla.telemetry_socket import (  # noqa: E402
 )
 
 DEFAULT_ROVER_PORT = 8765
-DEFAULT_DASHBOARD_HOST = "0.0.0.0"
+DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8050
 DEFAULT_POLL_INTERVAL_MS = 300
 DEFAULT_THEME = "dark"

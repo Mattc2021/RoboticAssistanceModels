@@ -231,7 +231,8 @@ bin/preflight.sh                             # CUDA, checkpoint, rclpy, ROS2 top
 
 ```bash
 pip install dash plotly        # or the full workstation env
-bin/dashboard.sh <jetson-ip>   # then open http://localhost:8050
+ssh -N -L 8765:127.0.0.1:8765 user@jetson  # in a separate terminal
+bin/dashboard.sh 127.0.0.1   # then open http://localhost:8050
 ```
 
 ### Datasets
@@ -274,7 +275,7 @@ precision/compile toggles. Anything set on the command line wins, for example
 | `bin/preflight.sh [--no-ros]` | Jetson, any | Read-only readiness check: torch/CUDA, lerobot, checkpoint present (not an LFS stub), rclpy, ROS2 topics, collection preflight |
 | `bin/rover.sh dryrun` | Jetson | Full live pipeline with `/cmd_vel_vla` forced to zero. **Always run this first.** |
 | `bin/rover.sh live [-y]` | Jetson | Supervised motion with `--require-deadman`. Asks for confirmation unless `-y` |
-| `bin/dashboard.sh <jetson-ip>` | laptop | Remote telemetry dashboard plus instruction box at `http://localhost:8050` |
+| `bin/dashboard.sh 127.0.0.1` | laptop | Remote telemetry dashboard plus instruction box at `http://localhost:8050` |
 | `bin/benchmark.sh [short\|full]` | Jetson, workstation | Latency/memory benchmark. Picks the Jetson or desktop script automatically |
 | `bin/collect.sh` | Jetson | Record teleop demonstrations into `datasets/raw/teleop/<session>/` |
 | `bin/promote.sh <session_dir>...` | any | Raw sessions → schema 3.0 RoverEpisodes in `datasets/custom/vla/rover_episodes/$COLLECTION` |
@@ -304,7 +305,7 @@ bin/rover.sh live --instruction "find the blue cup"   # any run_rover_vla.py fla
 **Watch it from a laptop:**
 
 ```bash
-bin/dashboard.sh 192.168.1.42
+bin/dashboard.sh 127.0.0.1  # after establishing the SSH tunnel
 ```
 
 **Collect, then retrain (Training Cycle 2):**
@@ -433,6 +434,8 @@ installs have silently broken CUDA and CSRT.
 ---
 
 ## Safety rules
+
+See [SECURITY.md](SECURITY.md) for authenticated remote monitoring, checkpoint trust, and release precautions. This is supervised academic research, not a certified autonomous assistive device.
 
 These are enforced in code where possible. The rest is procedure.
 

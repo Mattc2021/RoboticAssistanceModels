@@ -1696,12 +1696,13 @@ python scripts/run_rover_vla.py \
     --instruction "find the red shoe" \
     --max-linear-velocity 0.3 --max-angular-velocity 0.8 \
     --require-deadman --deadman-button-index 5 \
-    --telemetry-server --telemetry-host 0.0.0.0 --telemetry-port 8765
+    --telemetry-server --telemetry-host 127.0.0.1 --telemetry-port 8765
 
-# On the remote dashboard machine:
+# On the remote dashboard machine, first open a separate SSH tunnel:
+# ssh -N -L 8765:127.0.0.1:8765 user@jetson
 python scripts/vla_dashboard.py \
-    --rover-host 192.168.1.42 --rover-port 8765 \
-    --dashboard-host 0.0.0.0 --dashboard-port 8050
+    --rover-host 127.0.0.1 --rover-port 8765 \
+    --dashboard-host 127.0.0.1 --dashboard-port 8050
 
 # Browser: http://localhost:8050
 ```

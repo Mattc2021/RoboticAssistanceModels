@@ -543,9 +543,10 @@ def capture_rng_state() -> dict:
     import numpy as np
     import torch
 
+    numpy_state = np.random.get_state()
     return {
         "python": random.getstate(),
-        "numpy": np.random.get_state(),
+        "numpy": (numpy_state[0], numpy_state[1].tolist(), *numpy_state[2:]),
         "torch": torch.get_rng_state(),
         "torch_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     }
@@ -556,7 +557,8 @@ def restore_rng_state(state: dict) -> None:
     import torch
 
     random.setstate(state["python"])
-    np.random.set_state(state["numpy"])
+    numpy_state = state["numpy"]
+    np.random.set_state((numpy_state[0], np.asarray(numpy_state[1], dtype=np.uint32), *numpy_state[2:]))
     torch.set_rng_state(state["torch"])
     if state.get("torch_cuda") is not None and torch.cuda.is_available():
         torch.cuda.set_rng_state_all(state["torch_cuda"])
@@ -587,9 +589,20 @@ def save_training_state(path: Path, *, optimizer, scheduler, global_step: int, c
 
 
 def load_training_state(path: Path) -> dict:
+    """Use restricted deserialization; legacy files require explicit trust."""
+    import os
+    import pickle
     import torch
 
-    return torch.load(path, map_location="cpu", weights_only=False)
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError as exc:
+        if os.environ.get("ROVER_TRUST_LEGACY_CHECKPOINT") != "1":
+            raise ValueError(
+                "Restricted checkpoint load failed. Only for a locally created, "
+                "trusted legacy checkpoint, explicitly set ROVER_TRUST_LEGACY_CHECKPOINT=1."
+            ) from exc
+        return torch.load(path, map_location="cpu", weights_only=False)
 
 
 def train(config: TrainingConfig, repo_id: str = "rover/approach_v1") -> TrainingSummary:

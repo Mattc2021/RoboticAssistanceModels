@@ -41,6 +41,16 @@ from pathlib import Path
 from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def public_report_path(path: Path) -> str:
+    """Record repository-relative paths; omit external parent directories."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(ROOT).as_posix()
+    except ValueError:
+        return resolved.name
+
 sys.path.insert(0, str(ROOT / "src"))
 
 from analysis.common import descriptive_stats, ensure_dir, pearson_correlation, write_csv_table, write_json
@@ -920,8 +930,8 @@ def main() -> int:
             "episode_count": len(episode_rows),
         },
         "part_b": {
-            "checkpoint": str(args.checkpoint),
-            "dataset_root": str(args.dataset_root),
+            "checkpoint": public_report_path(args.checkpoint),
+            "dataset_root": public_report_path(args.dataset_root),
             "checkpoint_load_time_s": load_time_s,
             "chunk_config": chunk_cfg,
             "sample_inspection": sample_inspection,
