@@ -1,0 +1,12 @@
+# Default maintainer; critical paths explicitly identified.
+* @Mattc2021
+/.github/ @Mattc2021
+/security/ @Mattc2021
+/requirements/ @Mattc2021
+/requirements.txt @Mattc2021
+/environments/ @Mattc2021
+/scripts/ @Mattc2021
+/src/ @Mattc2021
+/tests/ @Mattc2021
+/MODEL_CARD.md @Mattc2021
+/DATA_LICENSES.md @Mattc2021
