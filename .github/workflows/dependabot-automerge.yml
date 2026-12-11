@@ -1,37 +1,36 @@
 name: Dependabot auto-merge
-
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
-
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Inspect candidates without approving or merging
+        type: boolean
+        default: true
 permissions:
   contents: read
-
+concurrency:
+  group: dependabot-trusted-sweep
+  cancel-in-progress: false
 jobs:
   dependabot-automerge:
-    if: >-
-      github.repository == 'Mattc2021/RoboticAssistanceModels' &&
-      github.actor == 'dependabot[bot]' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+    if: github.repository == 'Mattc2021/RoboticAssistanceModels' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
+      checks: read
     steps:
-      # Only the trusted base commit is checked out, never the PR head.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           lfs: false
-      - name: Validate exact patch and enable auto-merge
+      - name: Inspect eligible dependency updates
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: python3 scripts/dependabot_automerge.py
