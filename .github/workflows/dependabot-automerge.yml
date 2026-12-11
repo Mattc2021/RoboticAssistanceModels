@@ -1,0 +1,70 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  dependabot-automerge:
+    if: >-
+      github.repository == 'Mattc2021/RoboticAssistanceModels' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@d7267f607e9d3fb96fc2fbe83e0af444713e90b7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Approve and enable auto-merge
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' &&
+          contains(
+            fromJSON('["asttokens","platformdirs","pygments","jupyter-core","tornado","filelock"]'),
+            steps.metadata.outputs.dependency-names
+          )
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_REPO: ${{ github.repository }}
+
+        run: |
+          set -euo pipefail
+
+          FILES=$(gh api --paginate \
+            "repos/$GH_REPO/pulls/$PR_NUMBER/files" \
+            --jq '.[].filename')
+
+          if [[ "$FILES" != "requirements/windows-cuda128.lock.txt" ]]; then
+            echo "Unexpected changed files. Manual review required."
+            exit 0
+          fi
+
+          gh api \
+            --method POST \
+            "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" \
+            -f event=APPROVE \
+            -f commit_id="$HEAD_SHA" \
+            -f body="Approved under the supporting dependency patch policy."
+
+          gh pr merge "$PR_URL" \
+            --auto \
+            --squash \
+            --match-head-commit "$HEAD_SHA"
