@@ -18,13 +18,29 @@ jobs:
           persist-credentials: false
           lfs: false
       - name: Check commit identities and artifacts
-        run: python3 scripts/check_public_security.py
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          base="${PR_BASE:-${PUSH_BASE:-}}"
+          if [[ -n "$base" && ! "$base" =~ ^0+$ ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            python3 scripts/check_public_security.py --base "$base"
+          elif [[ -n "$PR_BASE" ]]; then
+            echo 'Expected PR base is missing'; exit 1
+          else
+            python3 scripts/check_public_security.py
+          fi
       - name: Install verified Gitleaks
+        id: gitleaks_install
+        if: ${{ !cancelled() }}
         run: |
           curl --fail --silent --show-error --location --proto '=https' https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tar.gz"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       - name: Scan retained history and working tree
+        if: ${{ !cancelled() && steps.gitleaks_install.outcome == 'success' }}
         run: |
-          "$RUNNER_TEMP/gitleaks" git --log-opts='HEAD' --redact=100 .
-          "$RUNNER_TEMP/gitleaks" dir --redact=100 .
+          result=0
+          "$RUNNER_TEMP/gitleaks" git --log-opts='HEAD' --redact=100 . || result=1
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 . || result=1
+          exit "$result"
