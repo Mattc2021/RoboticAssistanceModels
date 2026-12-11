@@ -8,11 +8,36 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+import os
+import sys
+
+def find_bash():
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "Git" / "bin" / "bash.exe",
+
+            Path(os.environ.get("LOCALAPPDATA", ""))
+            / "Programs" / "Git" / "bin" / "bash.exe",
+        ]
+
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+
+    bash = shutil.which("bash")
+
+    # Reject the Windows WSL launcher.
+    if bash and "windowsapps" in bash.lower():
+        return None
+
+    return bash
+
 
 def test_shell_wrappers_have_tracked_helpers_and_help():
-    bash = shutil.which("bash")
+    bash = find_bash()
     if bash is None:
-        pytest.skip("bash not installed")
+        pytest.skip("Compatible Bash installation not found")
     for path in sorted((ROOT / "bin").glob("*.sh")):
         subprocess.run([bash, "-n", str(path)], check=True, cwd=ROOT)
         result = subprocess.run(

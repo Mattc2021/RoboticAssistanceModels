@@ -1,0 +1,3 @@
+# Contributing
+
+Develop from the sanitized public repository on feature branches. Use your own GitHub noreply identity. Never merge the original private repository history or force-add ignored research data. Review staged changes and run `python scripts/check_public_security.py`, `gitleaks git --log-opts="HEAD" --redact .`, `gitleaks dir --redact .` and `python -m pytest -q` before pushing. CI checks are detection after upload, not a guarantee against exposure. Use a private working environment for sensitive research. Review third-party code and data rights. For safety or privacy concerns follow SECURITY.md; never post secrets in public issues.

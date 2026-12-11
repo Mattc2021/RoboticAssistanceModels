@@ -1,0 +1,3 @@
+# Third-party acknowledgments
+
+This research project uses SmolVLA and LeRobot (https://github.com/huggingface/lerobot), SmolVLM2 (https://huggingface.co/HuggingFaceTB/SmolVLM2-500M-Video-Instruct), GroundingDINO (https://github.com/IDEA-Research/GroundingDINO), PyTorch, OpenCV and the RefCOCO family (https://github.com/lichengunc/refer). Consult each upstream project for its license and attribution requirements. This inventory is not a complete legal notice or grant of rights. Preserve applicable upstream notices and confirm redistribution permission before licensing the project or its weights.
