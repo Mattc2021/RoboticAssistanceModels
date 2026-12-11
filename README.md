@@ -1,5 +1,11 @@
 # Seeing-Eye Rover: Robotic Assistance Models
 
+[![Linux regression](https://github.com/Mattc2021/RoboticAssistanceModels/actions/workflows/public-release-regression.yml/badge.svg?branch=main)](https://github.com/Mattc2021/RoboticAssistanceModels/actions/workflows/public-release-regression.yml)
+[![Security](https://github.com/Mattc2021/RoboticAssistanceModels/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/Mattc2021/RoboticAssistanceModels/actions/workflows/security.yml)
+[![Windows regression](https://github.com/Mattc2021/RoboticAssistanceModels/actions/workflows/windows-regression.yml/badge.svg?branch=main)](https://github.com/Mattc2021/RoboticAssistanceModels/actions/workflows/windows-regression.yml)
+
+[Development environment and repository maintenance](docs/maintenance.md). Public visibility is not a redistribution license; see [data rights](DATA_LICENSES.md) and the [model card](MODEL_CARD.md).
+
 A small ground rover that finds objects from spoken-style instructions such as *"find the red
 shoe"*. A fine-tuned **vision-language-action (VLA)** model looks at the rover's camera, reads
 its wheel speeds and the instruction, and outputs a driving command (forward speed and turn

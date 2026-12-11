@@ -1,0 +1,36 @@
+name: Windows regression
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-regression:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GIT_LFS_SKIP_SMUDGE: '1'
+      CUDA_VISIBLE_DEVICES: ''
+      MPLBACKEND: Agg
+      PIP_NO_CACHE_DIR: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install exact Windows lock with CPU torch
+        run: python scripts/install_windows.py --cpu
+      - name: Verify Git Bash
+        shell: pwsh
+        run: |
+          $gitBash = Join-Path $env:ProgramFiles 'Git\bin'
+          if (!(Test-Path (Join-Path $gitBash 'bash.exe'))) { throw 'Git Bash not installed' }
+          $gitBash | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Test Python and shell wrappers
+        run: python -m pytest -q

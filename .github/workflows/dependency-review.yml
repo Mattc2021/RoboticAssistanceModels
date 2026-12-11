@@ -1,0 +1,47 @@
+name: Dependency and code review
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 8 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install audit tooling
+        run: python -m pip install pip-audit==2.9.0
+      - name: Audit pinned Windows packages (base torch versions)
+        run: |
+          sed -E 's/^(torch|torchvision)(==[^+]+)\+cu128$/\1\2/' requirements/windows-cuda128.lock.txt > "$RUNNER_TEMP/audit.txt"
+          python -m pip_audit --no-deps --disable-pip --strict -r "$RUNNER_TEMP/audit.txt"
+  code-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          lfs: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install static analysis tools
+        run: python -m pip install ruff==0.11.13 bandit==1.8.3
+      - name: Check syntax and undefined names
+        run: python -m ruff check src scripts --select E9,F63,F7,F82
+      - name: Check high-confidence high-severity security findings
+        if: ${{ !cancelled() }}
+        run: python -m bandit -r src scripts -lll -iii
