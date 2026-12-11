@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you reference this research software, please cite it using the following metadata."
+title: "Seeing-Eye Rover: Robotic Assistance Models"
+type: software
+authors:
+  - family-names: Reddy
+    given-names: Damon
+  - family-names: Chiaravalloti
+    given-names: Matthew
+version: "0.1.0"
+repository-code: "https://github.com/Mattc2021/RoboticAssistanceModels"
+abstract: "Research prototype for supervised household object-finding assistance using vision-language grounding, persistent tracking, and a fine-tuned vision-language-action policy."
+keywords:
+  - assistive robotics
+  - vision-language-action
+  - object grounding
+  - edge AI
