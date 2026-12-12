@@ -103,6 +103,8 @@ def test_dataset_needs_splits(tmp_path):
     (tmp_path / "data").mkdir()
     (tmp_path / "meta/info.json").write_text("{}")
     (tmp_path / "data/episode.parquet").write_bytes(b"fixture")
+    (tmp_path / "rover_dataset_metadata.yaml").write_text("schema_version: 3.0")
+    (tmp_path / "rover_provenance.json").write_text("{}")
     with pytest.raises(ValueError):
         hub.plan("rover-lerobot", "v1", tmp_path)
     (tmp_path / "splits.yaml").write_text("train: []")
@@ -138,3 +140,20 @@ def test_unpinned_download(monkeypatch):
     monkeypatch.setattr(hub, "hub", lambda: pytest.fail("network for invalid ref"))
     with pytest.raises(ValueError):
         hub.download("smolvla", "v1", "main", "a" * 64)
+
+@pytest.mark.parametrize("missing", ["rover_dataset_metadata.yaml", "rover_provenance.json"])
+def test_dataset_requires_rover_sidecars(tmp_path, missing):
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "data").mkdir()
+    for name in hub.DATASET_REQUIRED:
+        if name != missing:
+            (tmp_path / name).write_text("{}")
+    (tmp_path / "data/episode.parquet").write_bytes(b"fixture")
+    with pytest.raises(ValueError, match="sidecars"):
+        hub.plan("rover-lerobot", "v1", tmp_path)
+
+
+def test_dataset_rejects_unreviewed_yaml():
+    assert not hub.allowed("dataset", "other.yaml")
+    assert not hub.allowed("dataset", "meta/secrets.yaml")
+    assert hub.allowed("dataset", "rover_dataset_metadata.yaml")
