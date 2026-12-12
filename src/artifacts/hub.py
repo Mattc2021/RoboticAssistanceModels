@@ -12,8 +12,8 @@ from pathlib import Path
 
 ENDPOINT = "https://huggingface.co"
 REPOSITORIES = {
-    "smolvla": ("Seeing-Eye-Rover/smolvla", "model"),
-    "smolvla-experimental": ("Seeing-Eye-Rover/smolvla-experimental", "model"),
+    "SmolVLA": ("Seeing-Eye-Rover/SmolVLA", "model"),
+    "SmolVLA-experimental": ("Seeing-Eye-Rover/SmolVLA-experimental", "model"),
     "rover-lerobot": ("Seeing-Eye-Rover/rover-lerobot", "dataset"),
 }
 MANIFEST = "artifact-manifest.json"
