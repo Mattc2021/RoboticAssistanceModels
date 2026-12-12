@@ -12,11 +12,12 @@ from pathlib import Path
 
 ENDPOINT = "https://huggingface.co"
 REPOSITORIES = {
-    "smolvla": ("Seeing-Eye-Rover/smolvla", "model"),
-    "smolvla-experimental": ("Seeing-Eye-Rover/smolvla-experimental", "model"),
+    "SmolVLA": ("Seeing-Eye-Rover/SmolVLA", "model"),
+    "SmolVLA-experimental": ("Seeing-Eye-Rover/SmolVLA-experimental", "model"),
     "rover-lerobot": ("Seeing-Eye-Rover/rover-lerobot", "dataset"),
 }
 MANIFEST = "artifact-manifest.json"
+DATASET_REQUIRED = {"meta/info.json", "splits.yaml", "rover_dataset_metadata.yaml", "rover_provenance.json"}
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -53,7 +54,7 @@ def allowed(kind, path):
     if kind == "model":
         return path in MODEL_REQUIRED or MODEL_PROCESSOR.fullmatch(path) is not None
     parts = path.split("/")
-    return (path == "splits.yaml" or
+    return (path in DATASET_REQUIRED or
             (len(parts) >= 2 and parts[0] in {"meta", "data", "videos"} and
              Path(path).suffix.lower() in {".json", ".jsonl", ".parquet", ".mp4"}))
 
@@ -65,9 +66,9 @@ def check_layout(kind, paths):
         raise ValueError("Duplicate or case-colliding paths")
     if kind == "model" and not MODEL_REQUIRED <= set(paths):
         raise ValueError("Missing required model configuration, processors or weights")
-    if kind == "dataset" and (not {"meta/info.json", "splits.yaml"} <= set(paths) or
+    if kind == "dataset" and (not DATASET_REQUIRED <= set(paths) or
                               not any(p.startswith("data/") and p.endswith(".parquet") for p in paths)):
-        raise ValueError("Dataset requires meta/info.json, data parquet and splits.yaml")
+        raise ValueError("Dataset requires meta/info.json, parquet, splits.yaml and both rover sidecars")
 
 
 def fingerprint(path):

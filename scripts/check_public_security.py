@@ -22,7 +22,7 @@ def blocked(path):
     name = p.rsplit("/", 1)[-1]
     if p.startswith(("datasets/raw/", "datasets/custom/", "outputs/live_grounding/", "outputs/live_tracking/", "outputs/vla/live/")):
         return name not in {"readme.md", "__init__.py", ".gitkeep"}
-    if name in {"training_state.pt", "email-map.txt", "private-replacements.txt", "credentials.json", "secrets.json", "secrets.yaml", "secrets.toml", ".netrc", ".env", ".envrc"}:
+    if name in {"artifacts.local.json", "training_state.pt", "email-map.txt", "private-replacements.txt", "credentials.json", "secrets.json", "secrets.yaml", "secrets.toml", ".netrc", ".env", ".envrc"}:
         return True
     if (name.startswith(".env.") or name.endswith(".env")) and not name.endswith(".example"):
         return True
